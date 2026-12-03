@@ -93,7 +93,8 @@ import (
 	"time"
 
 	// The driver registers itself with `database/sql` as a side effect. It is the ONLY
-	// third-party import in this package and the reason the package exists as its own
+	// third-party MODULE this package imports (`transcriptindex.go` also names it, to read a
+	// cancelled statement's SQLSTATE off `*pq.Error`), and the reason the package exists as its own
 	// unit rather than as files inside `internal/identity`: that package is reached by
 	// `cmd/cairn-server`, whose import closure may not contain a third-party module.
 	_ "github.com/lib/pq"

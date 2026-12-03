@@ -91,7 +91,8 @@ var logNotes = "Actions (the first positional):\n" +
 	"  list            your stored sessions, newest first: id, first and last time, cwd, first prompt\n" +
 	"  search QUERY    full-text search over what was said and done (user and assistant text, tool calls and\n" +
 	"                  bounded tool results; never thinking). QUERY is web-search syntax: words, \"a phrase\",\n" +
-	"                  `or`, -excluded. One hit per block, best first:\n" +
+	"                  `or`, -excluded. One hit per block, best first — the best among the 1000 MOST RECENT\n" +
+	"                  matches, not of all time (narrow with --since/--until to reach older ones):\n" +
 	"                    <session> #<seq>  <ts>  <role>/<kind>[:tool]  cwd=<cwd>\n" +
 	"                        <snippet>\n" +
 	"  read SESSION    the stored records verbatim: --from SEQ [--to SEQ], or --around SEQ [--context N]\n" +
@@ -300,6 +301,9 @@ func renderLog(out *bytes.Buffer, action string, body []byte) error {
 		}
 		if len(b.Hits) == 0 {
 			out.WriteString("no matches\n")
+			if b.Partial {
+				out.WriteString(logPartialNote)
+			}
 			return nil
 		}
 		for _, h := range b.Hits {
@@ -315,6 +319,9 @@ func renderLog(out *bytes.Buffer, action string, body []byte) error {
 		}
 		if b.More {
 			out.WriteString("(more hits: narrow the query or raise --limit)\n")
+		}
+		if b.Partial {
+			out.WriteString(logPartialNote)
 		}
 	case "list":
 		var b transcriptwire.LogListBody
@@ -371,6 +378,9 @@ func renderLog(out *bytes.Buffer, action string, body []byte) error {
 	}
 	return nil
 }
+
+// logPartialNote is what a PARTIAL search answer adds: older matches were not read in time.
+const logPartialNote = "(partial: matches older than the last 7 days were not searched in time; narrow with --since/--until)\n"
 
 // transcriptSnippetChars bounds a hit's printed snippet (the listener already cuts it to 300 bytes).
 const transcriptSnippetChars = 300

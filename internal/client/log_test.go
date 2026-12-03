@@ -28,9 +28,9 @@ func (logStubIndex) Apply(context.Context, transcript.IndexBatch) error        {
 func (logStubIndex) Forget(context.Context, string) error                      { return nil }
 func (logStubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
 
-func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) ([]transcript.IndexHit, error) {
+func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
 	if q.Query == "nothing" || q.Offset > 0 {
-		return nil, nil
+		return transcript.IndexPage{}, nil
 	}
 	all := []transcript.IndexHit{
 		{Root: transcriptStubSession, Stream: "main", Seq: 1, At: logT0, Class: transcript.HumanText, Cwd: "/work/alpha",
@@ -46,7 +46,7 @@ func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) ([]trans
 			out = append(out, h)
 		}
 	}
-	return out, nil
+	return transcript.IndexPage{Hits: out, Partial: q.Query == "partial"}, nil
 }
 
 func (logStubIndex) Sessions(_ context.Context, q transcript.IndexList) ([]transcript.IndexSession, error) {
@@ -80,6 +80,15 @@ func TestTheLogVerbPrintsTheContractFormat(t *testing.T) {
 			"s-cli-01 #3  -  agent/prompt  cwd=-  stream=subagent:a1\n" +
 			"    the parent's prompt\n"},
 		{[]string{"log", "search", "nothing"}, "no matches\n"},
+		// A PARTIAL answer (the all-time step ran out of time) says so after its hits.
+		{[]string{"log", "search", "partial"}, "" +
+			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
+			"    a synthetic **request** with a newline\n" +
+			"s-cli-01 #2  2000-01-02T03:04:06Z  assistant/tool-call:Bash  cwd=/work/alpha\n" +
+			"    Bash ls\n" +
+			"s-cli-01 #3  -  agent/prompt  cwd=-  stream=subagent:a1\n" +
+			"    the parent's prompt\n" +
+			"(partial: matches older than the last 7 days were not searched in time; narrow with --since/--until)\n"},
 		{[]string{"log", "search", "zircon", "--limit", "1"}, "" +
 			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
 			"    a synthetic **request** with a newline\n" +

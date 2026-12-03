@@ -119,6 +119,14 @@ type IndexHit struct {
 	Rank float64
 }
 
+// IndexPage is one page of an index search: its hits, best first, and whether it is PARTIAL — the
+// search's time budget ran out before matches older than the recent window were read, so the hits
+// are the best among the most recent matches only (`internal/pgstore`'s `TranscriptIndex.Search`).
+type IndexPage struct {
+	Hits    []IndexHit
+	Partial bool
+}
+
 // IndexList is one listing the index answers, for ONE owner's sessions.
 type IndexList struct {
 	Owner, Session, Cwd string
@@ -139,7 +147,7 @@ type Index interface {
 	Forget(ctx context.Context, root string) error
 	// Roots is every root the index holds a row for.
 	Roots(ctx context.Context) ([]string, error)
-	Search(ctx context.Context, q IndexSearch) ([]IndexHit, error)
+	Search(ctx context.Context, q IndexSearch) (IndexPage, error)
 	Sessions(ctx context.Context, q IndexList) ([]IndexSession, error)
 }
 

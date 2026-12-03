@@ -104,6 +104,9 @@ type LogHit struct {
 type LogSearchBody struct {
 	Hits []LogHit `json:"hits"`
 	More bool     `json:"more"`
+	// Partial is true when the search's time budget ran out before matches older than the recent
+	// window were read: the hits are the best among the most recent matches only.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // LogSession is one session a list names.

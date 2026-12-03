@@ -13,6 +13,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/ZacxDev/cairn/internal/transcript"
 )
 
 // OpenThroughForTest is [Open] that stops migrating after version `through`.
@@ -72,4 +74,30 @@ func ShortenMemoTransactionTimeoutForTest(d time.Duration) func() {
 	prev := memoTransactionTimeout
 	memoTransactionTimeout = d
 	return func() { memoTransactionTimeout = prev }
+}
+
+// ShrinkSearchCandidatesForTest sets the search's candidate bound K to `k` so a test can watch it bite
+// with a handful of rows, and returns the restore.
+func ShrinkSearchCandidatesForTest(k int) func() {
+	prev := searchCandidates
+	searchCandidates = k
+	return func() { searchCandidates = prev }
+}
+
+// HookSearchTransactionForTest runs `hook` inside every search transaction once its settings are made,
+// and returns the function that removes it.
+func HookSearchTransactionForTest(hook func(*sql.Tx)) func() {
+	searchTxHook = hook
+	return func() { searchTxHook = nil }
+}
+
+// StallTheAllTimeStepForTest makes the all-time step a statement that outlives any budget (a
+// `pg_sleep`), so the statement timeout fires for real, and returns the restore.
+func StallTheAllTimeStepForTest() func() {
+	prev := searchAllTime
+	searchAllTime = func(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time) ([]transcript.IndexHit, int64, error) {
+		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(30)`)
+		return nil, 0, err
+	}
+	return func() { searchAllTime = prev }
 }

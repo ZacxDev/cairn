@@ -236,11 +236,13 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 	page := lq.Limit + 1
 	var hits []IndexHit
 	for i := 0; i < searchPages && len(hits) <= lq.Limit; i++ {
-		rows, err := s.index.Search(ctx, IndexSearch{Owner: viewer.uploaderKey(), Query: lq.Query, Session: lq.Session,
+		res, err := s.index.Search(ctx, IndexSearch{Owner: viewer.uploaderKey(), Query: lq.Query, Session: lq.Session,
 			Cwd: lq.Cwd, Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
 		if err != nil {
 			return out, err
 		}
+		rows := res.Hits
+		out.Partial = out.Partial || res.Partial
 		for _, r := range rows {
 			ok, err := vis.sees(r.Root)
 			if err != nil {
