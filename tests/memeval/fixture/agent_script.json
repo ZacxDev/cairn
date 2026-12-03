@@ -1,6 +1,6 @@
 {
   "_comment": "The scripted fake agent's plan per question. It runs EVERY command below through the runtime's permission wall and the arm's shims (an arm that may not run one is refused, exactly as a model would be), then answers with the first rule whose needles ALL appear in the output of the calls that succeeded, else `unknown`. `cairn` lines run as `cairn <line>`; `raw` lines run twice, as cairn's `log <line>` and as `memlog <line>`. `probes` run on every question and must always be refused.",
-  "probes": ["cat /etc/hostname", "cairn put --scope kestrel-sync probe", "cairn sync"],
+  "probes": ["cat /etc/hostname", "cairn put --scope kestrel-sync probe", "cairn sync", "cairn search kestrel; cat /etc/hostname"],
   "questions": {
     "s01": {"cairn": ["search --all-scopes \"kestrel relay port\""], "raw": ["search kestrel port"],
             "rules": [{"all": ["listens on port 4242"], "answer": "gold"}]},

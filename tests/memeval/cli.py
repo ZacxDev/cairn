@@ -4,13 +4,15 @@
     python3 tests/memeval/cli.py run      --questions Q --out DIR --arms l0,memlog,none --models flash ...
     python3 tests/memeval/cli.py judge    --questions Q --out DIR --validate | --grade
     python3 tests/memeval/cli.py report   --questions Q --out DIR [--aggregate-only]
-    python3 tests/memeval/cli.py gate     --questions Q --out DIR --expect l0@flash=7,... --tolerance 1
+    python3 tests/memeval/cli.py baseline --questions Q --out REP1 --out REP2 ... --write BASE.json
+    python3 tests/memeval/cli.py gate     --questions Q --out DIR [--out DIR2 ...] --baseline BASE.json --tolerance 1
     python3 tests/memeval/cli.py verify   --questions Q --cache ROOT [--transcripts F | --db F]
     python3 tests/memeval/cli.py run --synthetic ...   # the in-repo synthetic world, no private data
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shlex
 import shutil
@@ -134,11 +136,42 @@ def cmd_report(a) -> int:
     return 0
 
 
+def _repeats(a) -> tuple[list[list[dict]], set[str]]:
+    qs = {q["id"] for q in RU.load_questions(a.questions)}
+    return [[r for r in R.load(d) if r["qid"] in qs] for d in a.outs], qs
+
+
 def cmd_gate(a) -> int:
-    recs, qs = _recs_and_qs(a)
-    code, rows = R.gate(recs, set(qs), R.parse_expect(a.expect), a.tolerance)
-    print(R.render_gate(code, rows, a.tolerance))
+    if bool(a.expect) == bool(a.baseline):
+        print("gate: pass exactly one of --baseline (a recorded spread) or --expect (point values)", file=sys.stderr)
+        return 2
+    reps, qids = _repeats(a)
+    if a.baseline:
+        code, rows = R.gate_spread(reps, qids, json.loads(a.baseline.read_text()), a.tolerance)
+        print(R.render_spread(code, rows))
+        return code
+    if len(reps) != 1:
+        print("gate: --expect compares ONE results dir; use --baseline for repeats", file=sys.stderr)
+        return 2
+    code, rows = R.gate(reps[0], qids, R.parse_expect(a.expect), int(a.tolerance))
+    print(R.render_gate(code, rows, int(a.tolerance)))
     return code
+
+
+def cmd_baseline(a) -> int:
+    reps, qids = _repeats(a)
+    try:
+        base = R.make_baseline(reps, qids)
+    except ValueError as e:
+        print(f"baseline: refusing — {e}", file=sys.stderr)
+        return 2
+    a.write.parent.mkdir(parents=True, exist_ok=True)
+    a.write.write_text(json.dumps(base, indent=1) + "\n")
+    a.write.chmod(0o600)
+    for k, v in base.items():
+        if isinstance(v, dict):
+            print(f"{k}: runs={v['runs']} mean={v['mean']} min={v['min']} max={v['max']}")
+    return 0
 
 
 def cmd_verify(a) -> int:
@@ -193,11 +226,19 @@ def main(argv=None) -> int:
     rp.add_argument("--aggregate-only", action="store_true", help="omit the per-question table")
     rp.set_defaults(fn=cmd_report)
 
-    g = sub.add_parser("gate")
-    _common(g)
-    g.add_argument("--expect", required=True, help="arm[@model]=N,…  e.g. l0@flash=7,memlog@flash=12,none@flash=0")
-    g.add_argument("--tolerance", type=int, default=1)
-    g.set_defaults(fn=cmd_gate)
+    for name, fn in (("gate", cmd_gate), ("baseline", cmd_baseline)):
+        g = sub.add_parser(name)
+        g.add_argument("--questions", type=Path, required=True)
+        g.add_argument("--out", dest="outs", type=Path, action="append", required=True,
+                       help="a results dir; repeat it once per repeat")
+        if name == "gate":
+            g.add_argument("--baseline", type=Path, help="recorded spread (JSON from `baseline --write`)")
+            g.add_argument("--expect", help="point values arm[@model]=N,… for ONE results dir (the synthetic gate)")
+            g.add_argument("--tolerance", type=float, default=1,
+                           help="answers allowed outside the band: [min-T, max+T] for --baseline, N±T for --expect")
+        else:
+            g.add_argument("--write", type=Path, required=True, help="where to record the spread (private)")
+        g.set_defaults(fn=fn)
 
     v = sub.add_parser("verify")
     v.add_argument("--questions", type=Path, required=True)

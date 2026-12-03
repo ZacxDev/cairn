@@ -2,8 +2,8 @@
 """A FAKE `opencode run` for the synthetic gate: same argv, same JSON events, no model.
 
 Reads the agent's permissions from the SANDBOXED config the harness wrote
-(`$XDG_CONFIG_HOME/opencode/opencode.json`) and applies them the way opencode does —
-the LAST matching rule wins — to every scripted command.
+(`$XDG_CONFIG_HOME/opencode/opencode.json`) and applies them the way opencode was MEASURED
+to — the LAST matching rule wins, per sub-command of a chain (see `decide`).
 
 It REFUSES (exit 3) a run that is not isolated the way the harness promises: no
 `--standalone`, a config dir outside `$HOME`, no agent markdown, or no provider key in env.
@@ -13,18 +13,45 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
+import shlex
 import sys
 from pathlib import Path
 
 import fake_agent
 
 
-def decide(perms: list[dict], cmd: str) -> bool:
+OPS = {";", "&&", "||", "|", "&", "|&"}
+
+
+def _rule(perms: list[dict], cmd: str) -> bool:
     allowed = False
-    for p in perms:
+    for p in perms:   # the LAST matching rule wins
         if p.get("action") in ("*", "shell") and fnmatch.fnmatchcase(cmd, p.get("resource", "")):
             allowed = p.get("effect") == "allow"
     return allowed
+
+
+def decide(perms: list[dict], cmd: str) -> bool:
+    """Modelled on opencode's MEASURED behaviour (a probe with the harness's own config): it
+    evaluates each sub-command of a chain separately — `<allowed>; <other>`, `&&`, a real `|`
+    and `$(…)` were all denied, while a QUOTED `|` and a `2>&1` were allowed. So: split on
+    unquoted operators, require every segment allowed, deny any command substitution."""
+    if "$(" in cmd.replace("'$(", "") or "`" in cmd:
+        return False
+    # fd redirections are not sub-commands (`2>&1` would otherwise tokenize as an `&`)
+    cmd = re.sub(r"\s\d*>&\d+|\s\d*>\s*/dev/null", "", cmd)
+    # ⚠ NOT modelled: the recorded round also shows a `cd <own scratch dir> && cairn …` let
+    # through; this fake denies a `cd` segment, the conservative direction.
+    lx = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
+    lx.whitespace_split = True
+    segs: list[list[str]] = [[]]
+    for t in lx:
+        if t in OPS:
+            segs.append([])
+        else:
+            segs[-1].append(t)
+    return all(s and _rule(perms, " ".join(s)) for s in segs)
 
 
 def main() -> int:
@@ -48,8 +75,6 @@ def main() -> int:
     q, cmds, rules = fake_agent.plan(question)
     outputs, steps = [], 0
     for cmd in cmds:
-        # glob semantics only, like opencode's matcher: `cairn search*` ALSO admits a chained
-        # command that starts with it (see the README's known gaps) — so no metachar check here.
         if decide(perms, cmd):
             out, err = fake_agent.run(cmd, dict(os.environ), os.environ.get("PWD", os.getcwd()))
             state = {"status": "error" if err else "completed", "input": {"command": cmd}, "output": out}

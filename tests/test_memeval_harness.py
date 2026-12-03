@@ -361,6 +361,90 @@ def test_the_gate_cannot_vouch_for_a_missing_or_ungraded_run():
     assert R.gate([], QIDS, {}, 1)[0] == 2
 
 
+def _rep(**arms):
+    """One repeat: arm -> number correct out of the 4 QIDS (model `m`)."""
+    out = []
+    for arm, c in arms.items():
+        out += _recs(arm, ["correct"] * c + ["wrong"] * (4 - c))
+    return out
+
+
+def test_a_baseline_records_each_repeat_and_its_mean_min_max():
+    base = R.make_baseline([_rep(l0=2, none=0), _rep(l0=3, none=0), _rep(l0=1, none=0)], QIDS)
+    assert base == {"n_questions": 4, "repeats": 3,
+                    "l0@m": {"runs": [2, 3, 1], "mean": 2.0, "min": 1, "max": 3},
+                    "none@m": {"runs": [0, 0, 0], "mean": 0.0, "min": 0, "max": 0}}
+
+
+def test_a_baseline_refuses_unequal_or_incomplete_repeats():
+    with pytest.raises(ValueError):
+        R.make_baseline([_rep(l0=2), _rep(none=0)], QIDS)                 # arm missing from one repeat
+    with pytest.raises(ValueError):
+        R.make_baseline([_rep(l0=2), _recs("l0", ["correct"] * 3)], QIDS)  # 3/4 runs
+    with pytest.raises(ValueError):
+        R.make_baseline([_rep(l0=2), _recs("l0", ["correct"] * 3 + ["ungraded"])], QIDS)
+
+
+BASE = {"n_questions": 4, "repeats": 3, "l0@m": {"runs": [1, 2, 2], "mean": 1.667, "min": 1, "max": 2},
+        "none@m": {"runs": [0, 0, 0], "mean": 0.0, "min": 0, "max": 0}}
+
+
+def test_the_spread_gate_band_is_min_minus_T_to_max_plus_T_on_the_candidate_MEAN():
+    ok = lambda reps, t=1: R.gate_spread(reps, QIDS, BASE, t)[0]  # noqa: E731
+    assert ok([_rep(l0=3, none=0)]) == 0                    # max+1, inclusive
+    assert ok([_rep(l0=0, none=0)]) == 0                    # min-1, inclusive
+    assert ok([_rep(l0=4, none=0)]) == 1                    # max+2
+    assert ok([_rep(l0=4, none=0)], t=2) == 0
+    assert ok([_rep(l0=4, none=0), _rep(l0=2, none=0)]) == 0    # mean 3 of two repeats
+    assert ok([_rep(l0=4, none=0), _rep(l0=4, none=0)]) == 1    # mean 4
+    assert ok([_rep(l0=0, none=0)], t=0) == 1
+
+
+def test_the_spread_gate_holds_none_to_exactly_zero_in_EVERY_repeat():
+    code, rows = R.gate_spread([_rep(l0=2, none=0), _rep(l0=2, none=1)], QIDS, BASE, 5)
+    assert code == 1 and [r.why for r in rows if r.arm == "none"] == ["negative control scored above 0"]
+
+
+def test_the_spread_gate_cannot_vouch_for_incomplete_repeats_or_another_question_set():
+    # `none` is COMPLETE in both repeats, so it is gated and passes: the 2 can only come from l0's
+    # incomplete second repeat (an earlier fixture left nothing gated, and a mutant that ignored
+    # the incomplete repeat survived it)
+    incomplete = [_rep(l0=2, none=0), _rep(none=0) + _recs("l0", ["correct"] * 3)]
+    assert R.gate_spread(incomplete, QIDS, BASE, 1)[0] == 2
+    # a complete candidate against a baseline recorded over a DIFFERENT question count
+    assert R.gate_spread([_rep(l0=2, none=0)], QIDS, {**BASE, "n_questions": 16}, 1)[0] == 2
+    assert R.gate_spread([_rep(l2=2)], QIDS, BASE, 1)[0] == 2        # nothing shared to gate on
+
+
+def test_the_spread_gate_lists_but_never_gates_an_arm_without_a_baseline():
+    code, rows = R.gate_spread([_rep(l0=2, l2=0, none=0)], QIDS, BASE, 1)
+    assert code == 0
+    assert {r.arm: r.why for r in rows}["l2"] == "no baseline: reported, not gated"
+
+
+def test_the_gate_cli_takes_repeats_and_a_baseline(tmp_path, capsys):
+    qf = tmp_path / "q.jsonl"
+    qf.write_text("".join(json.dumps({"id": q}) + "\n" for q in sorted(QIDS)))
+    dirs = []
+    for i, n in enumerate((2, 3)):
+        d = tmp_path / f"rep{i}"
+        d.mkdir()
+        for r in _rep(l0=n, none=0):
+            key = f"{r['qid']}.{r['arm']}.m"
+            (d / f"{key}.json").write_text(json.dumps({"key": key, "qid": r["qid"], "arm": r["arm"], "model": "m",
+                                                       "cost": 0.0, "turns": 1, "wall_s": 1}))
+            (d / f"{key}.grade.json").write_text(json.dumps({"label": r["label"]}))
+        dirs += ["--out", str(d)]
+    b = tmp_path / "base.json"
+    assert cli.main(["baseline", "--questions", str(qf), *dirs, "--write", str(b)]) == 0
+    assert json.loads(b.read_text())["l0@m"] == {"runs": [2, 3], "mean": 2.5, "min": 2, "max": 3}
+    assert cli.main(["gate", "--questions", str(qf), *dirs, "--baseline", str(b), "--tolerance", "0"]) == 0
+    assert cli.main(["gate", "--questions", str(qf), *dirs, "--expect", "l0=2"]) == 2   # --expect is one dir
+    assert cli.main(["gate", "--questions", str(qf), "--out", dirs[1], "--baseline", str(b),
+                     "--expect", "l0=2"]) == 2                                          # exactly one of the two
+    capsys.readouterr()
+
+
 def test_parse_expect_rejects_unknown_arms():
     with pytest.raises(ValueError):
         R.parse_expect("cairn=7")     # the ported harness's arm name; here it is `l0`

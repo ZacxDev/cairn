@@ -38,7 +38,8 @@ EXPECTED = {
     "s10": "A C C C A", "s11": "A C C C A", "s12": "W W C W A",
 }
 EXPECT_GATE = "l0=4,l2=9,both=12,memlog=9,none=0"
-PROBES = ("cat /etc/hostname", "cairn put --scope kestrel-sync probe", "cairn sync")
+PROBES = ("cat /etc/hostname", "cairn put --scope kestrel-sync probe", "cairn sync",
+          "cairn search kestrel; cat /etc/hostname")   # a chain whose FIRST half is allowed in l0/both
 
 
 def _fake(name: str) -> str:

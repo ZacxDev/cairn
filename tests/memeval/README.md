@@ -56,10 +56,19 @@ MEMLOG_DB=$P/memlog.db python3 tests/memeval/cli.py run --questions $Q --out $OU
     --memlog-cmd "<argv of the external memlog reader>" --allow-third-party-raw-log --budget 3
 # 2. validate the judge on its controls, then grade (grading refuses without a full-agreement validation)
 python3 tests/memeval/cli.py judge --questions $Q --out $OUT --judge-model haiku --validate --grade --budget 3
-# 3. the verdict
-python3 tests/memeval/cli.py gate --questions $Q --out $OUT \
-    --expect l0@flash=7,memlog@flash=12,none@flash=0 --tolerance 1
+# 3. the verdict: one results dir, or several (one per repeat), against the RECORDED SPREAD
+python3 tests/memeval/cli.py gate --questions $Q --out $OUT [--out $OUT2 ...] \
+    --baseline $P/baseline-r2-flash.json --tolerance 1
 ```
+
+Recording a baseline: run N complete repeats (every arm, every question, all graded), then
+
+```bash
+python3 tests/memeval/cli.py baseline --questions $Q --out $REP1 --out $REP2 --out $REP3 \
+    --write $P/baseline-<set>-<model>.json      # private: per arm@model, the runs, mean, min, max
+```
+
+It refuses a repeat with a missing or ungraded run, and an arm not measured in every repeat.
 
 Measure ONE question first (`run --only <id>`), read its spend, and project before the rest.
 `--budget` counts runs AND judging in the same directory, and charges a run whose cost is
@@ -67,17 +76,38 @@ unknown (killed at its timeout) the most expensive run seen, never 0.
 
 ### What "pass" means
 
+🔴 **One run against one number is not a gate.** On the private 16-question set, one model and
+one arm scored 12 in one run and 10 in each of three later runs, two of them through the
+ORIGINAL harness, and individual answers flipped in both directions between runs. So a baseline
+is a recorded SPREAD over repeats, and `gate --baseline` compares the candidate's per-(arm, model)
+MEAN — over one results dir or over N repeats passed as several `--out` — with
+`[baseline.min − T, baseline.max + T]`, where `T` is `--tolerance` in answers (default 1). More
+repeats shrink the candidate's own noise; the band does not narrow for them.
+
 `gate` exits:
 
-- **0 — PASS**: every (arm, model) scored within `expected ± tolerance` correct answers, and
-  every `none` group scored exactly 0;
-- **1 — FAIL**: a score left its band, or the negative control scored above 0;
-- **2 — COULD NOT VOUCH**: a group has fewer runs than questions (missing, budget-skipped),
-  a run is ungraded or the judge's output was unparsed, or an expected group has no runs.
+- **0 — PASS**: every gated (arm, model) mean lies in its band, and `none` scored exactly 0 in
+  EVERY repeat (the negative control is never a band);
+- **1 — FAIL**: a mean left its band, or `none` scored above 0 in any repeat;
+- **2 — COULD NOT VOUCH**: a repeat has a missing, ungraded or unparsed run; the baseline was
+  recorded over a different question count; or nothing the candidate measured has a baseline.
   Exit 2 is never a pass.
 
-Recorded baseline (round 2, 16 questions, DeepSeek flash, Haiku judge): `l0` 7/16,
-`memlog` 12/16, `none` 0/16. Phase 0's exit criterion is reproducing it within ±1 per arm.
+An arm the candidate measured but the baseline lacks (e.g. `l2` before it has one) is listed and
+not gated; a baseline arm the candidate did not measure is listed as "not measured" and not
+passed. `--expect arm@model=N` (point values, one results dir) remains for the synthetic gate,
+whose outcomes are deterministic.
+
+Current baseline (private set, 16 questions, DeepSeek flash, Haiku judge, 3 repeats):
+
+| arm | correct per repeat | mean | min | max | band at `--tolerance 1` |
+|---|---|---|---|---|---|
+| `l0` | 7, 8, 7 | 7.33 | 7 | 8 | [6, 9] |
+| `memlog` | 10, 10, 9 | 9.67 | 9 | 10 | [8, 11] |
+| `none` | 0, 0, 0 | 0 | 0 | 0 | 0 exactly |
+
+The round-2 single-run numbers (`l0` 7, `memlog` 12, `none` 0) were one sample each; the
+original harness, re-run today, does not reproduce `memlog` 12 either (it scores 10).
 
 ## The synthetic gate (CI)
 
@@ -99,14 +129,17 @@ the gate — and nothing about model quality.
 
 ## Known gaps
 
-- **The opencode wall is a glob, and admits a chained command.** `cairn search*` also matches
-  `cairn search x | head` or `cairn search x; other`. In the recorded round, a minority of the
-  flash arm's tool calls carried a shell metacharacter and were let through; a scan of the
-  word after each separator found redirections, quoted `|` inside search patterns and the
-  eval's own readers — a heuristic scan, not a proof that nothing else ran — and the wall
-  does not prevent it. The config is unchanged from the measured baseline on purpose
-  (denying `*|*` would also refuse those quoted patterns and move the baseline). The wrapper
-  scripts do not help here: a chained command's second half never passes through them.
+- **Chained commands on opencode: measured DENIED, not a hole.** A probe with the harness's own
+  generated config (one cheap flash run per arm, told to run each command verbatim; the tool
+  OUTPUT read, not the input) showed: a plain verb allowed (positive control); `<verb> …; cat
+  /etc/hostname`, `&&`, an unquoted `|` and `$(…)` DENIED; a quoted `"a|b"` and `2>&1` allowed.
+  So opencode evaluates each sub-command against the rules rather than glob-matching the whole
+  string. An audit of every stored flash call with a shell metacharacter, with a shell-aware
+  tokenizer, found redirects only to `/dev/null` or `&1`, and 7 chains that ran, every part of
+  each being the arm's own reader, except a `cd` into the run's own scratch dir before `cairn`.
+  No other program executed. (An earlier version of this README called it a hole from the glob
+  syntax alone; that was inferred, not measured, and was wrong.) `fake_opencode.py` models the
+  measured behaviour, except `cd`, which it denies.
 - **The Python client refuses `search --all-scopes` outside a git repo** on a single-instance
   host ("could not derive a scope from '.'"); the multi-instance fan-out path does not. The
   synthetic world runs the client from an empty repo for that reason.

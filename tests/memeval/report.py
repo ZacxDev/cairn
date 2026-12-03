@@ -140,6 +140,122 @@ def gate(recs: list[dict], qids: set[str], expect: dict[tuple[str, str], int], t
     return (0 if all(r.ok for r in rows) else 1), rows
 
 
+# --------------------------------------------------------------------------- the spread gate
+#
+# 🔴 ONE RUN AGAINST ONE NUMBER IS NOT A GATE. Measured on the private 16-question set with one
+# model, the same arm scored 12 in one run and 10, 10 and 10 in three later runs (two of them
+# through the ORIGINAL harness), and per-question outcomes flipped in both directions between
+# runs. So a baseline is a RECORDED SPREAD over N repeats, and a candidate — one run or the mean
+# of several — is compared against that spread.
+
+def _repeat_scores(recs: list[dict], qids: set[str]) -> dict[tuple[str, str], tuple[int, int, int]]:
+    """(arm, model) -> (correct, runs, ungraded-or-unparsed) for ONE repeat."""
+    out: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in recs:
+        if r["qid"] in qids:
+            out[(r["arm"], r["model"])].append(r)
+    return {k: (sum(r["label"] == "correct" for r in g), len(g),
+                sum(r["label"] in ("ungraded", "unparsed") for r in g)) for k, g in out.items()}
+
+
+def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
+    """`{"<arm>@<model>": {"runs": [...], "mean", "min", "max"}, "n_questions": N, "repeats": R}`.
+
+    Refuses (ValueError) a repeat with a missing, ungraded or unparsed run, and an (arm, model)
+    not measured in EVERY repeat: a spread over unequal samples is not a spread."""
+    per = [_repeat_scores(r, qids) for r in repeats]
+    keys = set().union(*per) if per else set()
+    base: dict = {"n_questions": len(qids), "repeats": len(repeats)}
+    for k in sorted(keys):
+        runs = []
+        for i, p in enumerate(per):
+            if k not in p:
+                raise ValueError(f"{k[0]}@{k[1]} is missing from repeat {i + 1}")
+            c, n, bad = p[k]
+            if n != len(qids) or bad:
+                raise ValueError(f"{k[0]}@{k[1]} repeat {i + 1}: {n}/{len(qids)} runs, {bad} ungraded/unparsed")
+            runs.append(c)
+        base[f"{k[0]}@{k[1]}"] = {"runs": runs, "mean": round(sum(runs) / len(runs), 3),
+                                  "min": min(runs), "max": max(runs)}
+    return base
+
+
+@dataclass
+class SpreadRow:
+    arm: str
+    model: str
+    runs: list[int]
+    mean: float | None
+    band: tuple[float, float] | None
+    ok: bool
+    why: str
+
+
+def gate_spread(repeats: list[list[dict]], qids: set[str], baseline: dict, tolerance: float
+                ) -> tuple[int, list[SpreadRow]]:
+    """`(exit, rows)` — the candidate is one run or N repeats; its per-(arm, model) MEAN must lie in
+    `[baseline.min - tolerance, baseline.max + tolerance]`.
+
+    * `none` is never a band: EVERY candidate repeat must score exactly 0.
+    * exit 2 (could not vouch) for: a candidate repeat with a missing/ungraded/unparsed run; a
+      baseline for a different question count; no (arm, model) shared with the baseline.
+    * an (arm, model) the candidate measured but the baseline lacks is listed, never gated; one the
+      baseline has but the candidate did not measure is listed as "not measured", never passed.
+    """
+    if baseline.get("n_questions") != len(qids):
+        return 2, [SpreadRow("*", "*", [], None, None, False,
+                             f"COULD NOT VOUCH: baseline is over {baseline.get('n_questions')} questions, "
+                             f"this set has {len(qids)}")]
+    per = [_repeat_scores(r, qids) for r in repeats]
+    keys = sorted(set().union(*per)) if per else []
+    rows: list[SpreadRow] = []
+    vouch, gated = True, 0
+    for k in keys:
+        name = f"{k[0]}@{k[1]}"
+        runs, bad = [], False
+        for p in per:
+            c, n, nb = p.get(k, (0, 0, 0))
+            bad |= n != len(qids) or nb > 0
+            runs.append(c)
+        mean = sum(runs) / len(runs)
+        b = baseline.get(name)
+        if bad:
+            vouch = False
+            rows.append(SpreadRow(k[0], k[1], runs, mean, None, False,
+                                  "COULD NOT VOUCH: a repeat has missing, ungraded or unparsed runs"))
+            continue
+        if k[0] == "none":
+            gated += 1
+            ok = all(c == 0 for c in runs)
+            rows.append(SpreadRow(k[0], k[1], runs, mean, (0, 0), ok, "" if ok else "negative control scored above 0"))
+            continue
+        if b is None:
+            rows.append(SpreadRow(k[0], k[1], runs, mean, None, True, "no baseline: reported, not gated"))
+            continue
+        gated += 1
+        lo, hi = b["min"] - tolerance, b["max"] + tolerance
+        ok = lo <= mean <= hi
+        rows.append(SpreadRow(k[0], k[1], runs, mean, (lo, hi), ok, "" if ok else f"mean outside [{lo:g}, {hi:g}]"))
+    measured = {f"{a}@{m}" for a, m in keys}
+    for name in sorted(k for k in baseline if "@" in k and k not in measured):
+        a, _, m = name.partition("@")
+        rows.append(SpreadRow(a, m, [], None, None, True, "not measured"))
+    if not vouch or not gated:
+        return 2, rows
+    return (0 if all(r.ok for r in rows) else 1), rows
+
+
+def render_spread(code: int, rows: list[SpreadRow]) -> str:
+    lines = ["| arm | model | correct per repeat | mean | band | verdict |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        band = "-" if r.band is None else ("0 exactly" if r.arm == "none" else f"[{r.band[0]:g}, {r.band[1]:g}]")
+        mean = "-" if r.mean is None else f"{r.mean:.2f}"
+        lines.append(f"| {r.arm} | {r.model} | {', '.join(map(str, r.runs)) or '-'} | {mean} | {band} | "
+                     f"{r.why or 'ok'} |")
+    lines.append({0: "GATE: PASS", 1: "GATE: FAIL", 2: "GATE: COULD NOT VOUCH"}[code])
+    return "\n".join(lines)
+
+
 def render_gate(code: int, rows: list[GateRow], tolerance: int) -> str:
     lines = ["| arm | model | correct | expected | verdict |", "|---|---|---|---|---|"]
     for r in rows:
