@@ -369,6 +369,15 @@ func CreateEntry(path string, data []byte, scope, filename string, interleave fu
 // into `AppendBullet`, which looks symmetrical and is not — makes every append to an
 // entry already carrying one fail, which is the outage this design exists to avoid
 // wearing a different hat.
+// CheckEntryBytes is `validateEntryBytes` for a caller outside this package: the client's
+// offline `validate --file`, which asks "would `create`/`put` accept these bytes" BEFORE sending
+// them. It is the same predicate on purpose — a pre-write check built from a second spelling
+// would bless drafts the pod then refuses. It writes nothing and is NOT a write primitive, so the
+// closed tag vocabulary refusing a draft here is the answer the caller asked for, not an outage.
+func CheckEntryBytes(data []byte, scope, filename string) error {
+	return validateEntryBytes(data, scope, filename)
+}
+
 func validateEntryBytes(data []byte, scope, filename string) error {
 	if !utf8.Valid(data) {
 		return &BodyNotUTF8Error{Offset: firstInvalidUTF8(data)}

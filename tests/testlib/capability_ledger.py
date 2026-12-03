@@ -357,6 +357,22 @@ LEDGER: tuple[Capability, ...] = (
         go_only_why="Phase 1 of the v1 event-log plan: L2 search is Go-only and the Python oracle is not "
                     "extended — P8 retires it",
     ),
+    # PATH -> ENTRY association over the local cache (Phase 5 of the v1 event-log plan): which entries
+    # of a scope a list of repo-relative paths names, through `store.AssociatePaths` — the matcher
+    # `recall`'s focus window already runs. It reads the cache only, so it has no route.
+    Capability(
+        name="associate",
+        effect=READS,
+        cli="associate",
+        route=None,
+        no_route_because="matches paths against the entries already cached on this host; it never "
+                         "asks the pod anything the cache does not already hold",
+        note="`--paths-from FILE|-`, `--min-paths N`, `--json` (the versioned `associate` document); "
+             "records the resolved scope in the read ledger",
+        go_only=True,
+        go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
+                    "is Go-only by construction",
+    ),
     Capability(
         name="cache-validate",
         effect=READS,

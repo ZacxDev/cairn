@@ -343,7 +343,9 @@ func TestTheVocabularyIsExactlyTheDeclaredThreeTerms(t *testing.T) {
 func TestTheWriteTimeValidatorHasExactlyTheDeclaredCallers(t *testing.T) {
 	// The LEDGER. Every function in this package that may hand caller-supplied
 	// whole-file bytes to the write-time validator, and no other.
-	declared := map[string]bool{"CreateEntry": true, "ReplaceEntry": true}
+	// `CheckEntryBytes` is the client's offline pre-write check (`cairn validate --file`): it
+	// writes nothing, so refusing an off-vocabulary tag there is the answer it exists to give.
+	declared := map[string]bool{"CreateEntry": true, "ReplaceEntry": true, "CheckEntryBytes": true}
 
 	fset := token.NewFileSet()
 	pkg, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool {

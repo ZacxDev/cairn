@@ -2000,9 +2000,11 @@
           # first, `sessions`, is the arcs/sessions S2 slice; the arc registry is S3; the four
           # `memo-*` verbs are scope mail's S3 (decision 8 of the scope-mail plan); `sources`
           # is the scope-refs plan's S3 and `audit-refs` its S5; `transcript` is the transcripts
-          # plan's S8 (its decision 17); `log` is Phase 1 of the v1 event-log plan.
+          # plan's S8 (its decision 17); `log` is Phase 1 of the v1 event-log plan; `associate` is its
+          # Phase 5 (the Python client's last consumers move to the Go one).
           cat > want-go-only-verbs.txt <<'EOF'
           arc-register writes
+          associate reads
           arc-show reads
           arcs reads
           audit-refs reads
