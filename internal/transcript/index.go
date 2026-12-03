@@ -125,7 +125,26 @@ type IndexHit struct {
 type IndexPage struct {
 	Hits    []IndexHit
 	Partial bool
+	// Truncated is set when the search matched MORE units than it ranked (the candidate cap): the
+	// hits are the best among the Ranked most recent matches, which span Oldest..Newest. Matches is
+	// how many it matched — exact when MatchesExact, else a LOWER BOUND (counted inside the recent
+	// window only, since counting every match is what made a search slow).
+	Truncated    bool
+	Matches      int64
+	MatchesExact bool
+	Ranked       int64
+	Oldest       time.Time
+	Newest       time.Time
 }
+
+// The index's two refusals of a QUERY (never of a session): answered as a 400 naming why.
+var (
+	// ErrQueryUnsearchable is a query with no term the index can match — only exclusions (`-word`)
+	// — which would have to read every unit to answer.
+	ErrQueryUnsearchable = errors.New("has no term the index can match (only exclusions): add a word to look for")
+	// ErrQueryTooBroad is a query whose recent-window step outlived the statement timeout.
+	ErrQueryTooBroad = errors.New("is too broad to search in time: add terms, or use --since/--until")
+)
 
 // IndexList is one listing the index answers, for ONE owner's sessions.
 type IndexList struct {

@@ -40,7 +40,7 @@ func NewTranscriptIndex(db *DB) *TranscriptIndex { return &TranscriptIndex{db: d
 
 // searchStatementTimeout bounds one search or list statement (the plan's §3.3 cap): a pathological
 // query costs at most this, whatever the index holds.
-const searchStatementTimeout = "5s"
+var searchStatementTimeout = "5s"
 
 // Cursors is how far each stream of `root` is indexed.
 func (x *TranscriptIndex) Cursors(ctx context.Context, root string) (map[string]int64, error) {
@@ -240,6 +240,10 @@ const (
 // searchCandidates is [SearchCandidates]; the Postgres tier shrinks it to watch the bound bite.
 var searchCandidates = SearchCandidates
 
+// searchWindow is the window step — [searchStep]; the Postgres tier replaces it to make the statement
+// timeout fire deterministically.
+var searchWindow = searchStep
+
 // searchAllTime is the all-time step — [searchStep]; the Postgres tier replaces it to make the
 // budget run out deterministically.
 var searchAllTime = searchStep
@@ -261,10 +265,11 @@ func searchSQL(windowed bool) string {
 				                            AND ($3 = '' OR root = $3) AND ($6 = '' OR starts_with(cwd, $6))))`
 	}
 	return `
-		SELECT h.root, h.stream, h.seq, h.at, h.class, h.tool_name, h.cwd, h.text_bytes, h.rank, h.n,
+		SELECT h.root, h.stream, h.seq, h.at, h.class, h.tool_name, h.cwd, h.text_bytes, h.rank, h.n, h.ranked, h.oldest, h.newest,
 		       ts_headline('english', h.text, websearch_to_tsquery('english', $1), '` + headlineOptions + `')
 		FROM (
 			SELECT c.root, c.stream, c.seq, c.unit, c.at, u.class, u.tool_name, c.cwd, u.text_bytes, u.text, c.n,
+			       count(*) OVER () AS ranked, min(c.at) OVER () AS oldest, max(c.at) OVER () AS newest,
 			       ts_rank(u.tsv_en, websearch_to_tsquery('english', $1)) AS rank
 			FROM (
 				SELECT u.root, u.stream, u.ukey, u.seq, u.unit, u.at, s.cwd, count(*) OVER () AS n
@@ -286,30 +291,55 @@ func searchSQL(windowed bool) string {
 		ORDER BY h.rank DESC, h.at DESC NULLS LAST, h.root, h.stream, h.seq, h.unit`
 }
 
-// searchStep runs one step of the search and returns its page and how many matches it found.
-func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windowed bool, since time.Time) ([]transcript.IndexHit, int64, error) {
+// stepResult is one step's page and what it counted: how many units it matched (n) and, of the
+// candidates it ranked, how many and their time span.
+type stepResult struct {
+	hits           []transcript.IndexHit
+	n, ranked      int64
+	oldest, newest time.Time
+}
+
+// searchStep runs one step of the search.
+func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windowed bool, since time.Time) (stepResult, error) {
+	var r stepResult
 	rows, err := tx.QueryContext(ctx, searchSQL(windowed),
 		q.Query, q.Owner, q.Session, nullTime(since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, searchCandidates)
 	if err != nil {
-		return nil, 0, err
+		return r, err
 	}
 	defer rows.Close()
-	var out []transcript.IndexHit
-	var n int64
 	for rows.Next() {
 		var h transcript.IndexHit
-		var at sql.NullTime
+		var at, oldest, newest sql.NullTime
 		var class string
-		if err := rows.Scan(&h.Root, &h.Stream, &h.Seq, &at, &class, &h.Tool, &h.Cwd, &h.TextBytes, &h.Rank, &n, &h.Snippet); err != nil {
-			return nil, 0, err
+		if err := rows.Scan(&h.Root, &h.Stream, &h.Seq, &at, &class, &h.Tool, &h.Cwd, &h.TextBytes, &h.Rank, &r.n, &r.ranked,
+			&oldest, &newest, &h.Snippet); err != nil {
+			return r, err
 		}
 		h.Class = transcript.Class(class)
 		if at.Valid {
 			h.At = at.Time.UTC()
 		}
-		out = append(out, h)
+		r.oldest, r.newest = oldest.Time.UTC(), newest.Time.UTC()
+		r.hits = append(r.hits, h)
 	}
-	return out, n, rows.Err()
+	return r, rows.Err()
+}
+
+// truncation marks `page` truncated when step `r` matched more than it ranked; `exact` says whether
+// its match count covers every match (the all-time step) or only the window (a lower bound).
+func truncation(page *transcript.IndexPage, r stepResult, exact bool) {
+	if r.n > r.ranked && r.ranked > 0 {
+		page.Truncated, page.Matches, page.MatchesExact = true, r.n, exact
+		page.Ranked, page.Oldest, page.Newest = r.ranked, r.oldest, r.newest
+	}
+}
+
+// canceled is a statement Postgres cancelled for its `statement_timeout` (SQLSTATE 57014) while the
+// caller's own context is still live.
+func canceled(ctx context.Context, err error) bool {
+	var pqErr *pq.Error
+	return errors.As(err, &pqErr) && pqErr.Code == queryCanceled && ctx.Err() == nil
 }
 
 // Search is one page of `q.Owner`'s units matching `q.Query`: the best — rank, then newest, then
@@ -339,12 +369,29 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 		if covered {
 			lower = q.Since
 		}
-		hits, n, err := searchStep(ctx, tx, q, true, lower)
+		// 🔴 A QUERY WITH NOTHING TO LOOK FOR IS REFUSED BEFORE IT RUNS. `-word` alone parses to the
+		// querytree `T` ("everything but"), which the text index cannot narrow: measured, a pure
+		// negation read the whole table for 9.5 s and ended in a 500.
+		var tree string
+		if err := tx.QueryRowContext(ctx, `SELECT querytree(websearch_to_tsquery('english', $1))`, q.Query).Scan(&tree); err != nil {
+			return err
+		}
+		if tree == "T" {
+			return transcript.ErrQueryUnsearchable
+		}
+		win, err := searchWindow(ctx, tx, q, true, lower)
+		if canceled(ctx, err) {
+			// The window step is under the statement timeout, not the budget: a query broad enough to
+			// outlive it (a long OR, measured at 9.7 s) is answered "narrow it", never a 500.
+			return transcript.ErrQueryTooBroad
+		}
 		if err != nil {
 			return err
 		}
+		hits, n := win.hits, win.n
 		if n >= int64(searchCandidates) || covered {
 			page.Hits = hits
+			truncation(&page, win, false)
 			return nil
 		}
 		budget := max(SearchBudget-time.Since(start), searchStepFloor)
@@ -354,9 +401,8 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, budget.Milliseconds())); err != nil {
 			return err
 		}
-		all, _, err := searchAllTime(ctx, tx, q, false, q.Since)
-		var pqErr *pq.Error
-		if errors.As(err, &pqErr) && pqErr.Code == queryCanceled && ctx.Err() == nil {
+		all, err := searchAllTime(ctx, tx, q, false, q.Since)
+		if canceled(ctx, err) {
 			if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT search_all_time`); err != nil {
 				return err
 			}
@@ -366,9 +412,13 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 		if err != nil {
 			return err
 		}
-		page.Hits = all
+		page.Hits = all.hits
+		truncation(&page, all, true)
 		return nil
 	})
+	if errors.Is(err, transcript.ErrQueryUnsearchable) || errors.Is(err, transcript.ErrQueryTooBroad) {
+		return transcript.IndexPage{}, err
+	}
 	if err != nil {
 		return transcript.IndexPage{}, fmt.Errorf("pgstore: transcript search: %w", err)
 	}

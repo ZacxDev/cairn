@@ -175,6 +175,11 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
   the window holds fewer — under the rest of a 4 s budget (`SearchBudget`); if that runs out the answer is the
   window's hits, marked `partial`, never an error. The search transaction sets `work_mem` to 64MB (at 4MB a
   common word's bitmap went lossy). Narrow with `--since/--until` to reach older matches.
+- 🔴 **Every truncation is flagged** (operator decision): when a search matched more than it ranked, the answer
+  carries `truncated` — the match count (`matches_exact: false` = a lower bound counted inside the window), how
+  many were ranked and their `oldest_at`..`newest_at` span — and the CLI prints it after the hits or after
+  `no matches`. `partial` is different: the budget ran out. A query with nothing to look for (only `-word`s,
+  querytree `T`) and one whose window step outlives the statement timeout are each a 400 naming `q` and why.
 - **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
   by `websearch_to_tsquery` (never spliced), a 4 s search budget; the `log` verb also cuts every printed
   record at 16 KiB.

@@ -671,3 +671,17 @@ func TestAFailedPassIsRetriedWithoutANewUpload(t *testing.T) {
 		t.Errorf("%d failure line(s) and %d retry(ies) still scheduled, want 1 and 0", failures, left)
 	}
 }
+
+// TestAQueryTheIndexRefusesIsA400NamingWhy — the index's two refusals of a QUERY (nothing to look for;
+// too broad to finish in time) are the caller's to fix: a 400 naming `q` and why, never a 500 and never
+// the session miss. RED with either mapping removed from `AnswerLog` (measured: 500).
+func TestAQueryTheIndexRefusesIsA400NamingWhy(t *testing.T) {
+	a := transcripttest.Open(t)
+	_, _, s := newIdx(t, a)
+	for q, why := range map[string]string{"-only": "has no term the index can match", "too broad": "is too broad to search in time"} {
+		code, body, _ := s.AnswerLog(context.Background(), idxViewer, transcriptwire.RouteLogSearch, url.Values{"q": {q}})
+		if code != http.StatusBadRequest || !strings.Contains(string(body), `"detail":"q: `+why) {
+			t.Errorf("q=%q answered %d %s, want 400 naming q: %s", q, code, body, why)
+		}
+	}
+}

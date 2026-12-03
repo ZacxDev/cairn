@@ -95,9 +95,19 @@ func HookSearchTransactionForTest(hook func(*sql.Tx)) func() {
 // `pg_sleep`), so the statement timeout fires for real, and returns the restore.
 func StallTheAllTimeStepForTest() func() {
 	prev := searchAllTime
-	searchAllTime = func(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time) ([]transcript.IndexHit, int64, error) {
-		_, err := tx.ExecContext(ctx, `SELECT pg_sleep(30)`)
-		return nil, 0, err
-	}
+	searchAllTime = stall
 	return func() { searchAllTime = prev }
+}
+
+func stall(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time) (stepResult, error) {
+	_, err := tx.ExecContext(ctx, `SELECT pg_sleep(30)`)
+	return stepResult{}, err
+}
+
+// StallTheWindowStepForTest makes the WINDOW step outlive a statement timeout shortened to 200ms, so
+// Postgres cancels it for real (57014), and returns the restore.
+func StallTheWindowStepForTest() func() {
+	prevStep, prevTimeout := searchWindow, searchStatementTimeout
+	searchWindow, searchStatementTimeout = stall, "200ms"
+	return func() { searchWindow, searchStatementTimeout = prevStep, prevTimeout }
 }

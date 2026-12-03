@@ -166,6 +166,10 @@ DECLARED_TESTS = {
         "TestARareWordOutsideTheWindowIsStillFound",
         "TestAnAllTimeStepThatRunsOutAnswersTheWindowPartial",
         "TestTheSearchTransactionSetsWorkMemAndItsTimeout",
+        "TestATruncatedSearchSaysHowMuchItLeftUnranked",
+        "TestAQueryWithNothingToLookForIsRefused",
+        "TestAWindowStepThatRunsOutIsTooBroadNotAnError",
+        "TestALongSessionThatStartedBeforeTheWindowIsInIt",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",
