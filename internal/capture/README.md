@@ -169,7 +169,8 @@ exactly as implemented:
    link to a SIBLING volume inside BASE (`TestAnIntermediateLinkToASiblingVolumeIsRefused`).
 2. **The run's handle is made from that fd, never from the path again**: `os.OpenRoot` on
    `/proc/self/fd/<n>` (the stdlib has no fd-to-Root constructor), required to be the same inode as
-   the fd (`TestRootFromDirIsThePinnedInode`). Each root is opened ONCE per run, and every listing
+   the fd — a Root that is not is refused (`TestRootFromDirIsThePinnedInode`,
+   `TestRootFromDirRefusesARootThatIsNotTheFdsInode`). Each root is opened ONCE per run, and every listing
    and every read goes through that handle (`TestEachProjectsRootIsOpenedOncePerRun`,
    `TestNoCodeOpensAProjectsRootByPathButTheOneOpener`); a root swapped for a link after it was
    resolved reaches nothing (`TestARootSwappedForAHostLinkAfterItsCheckShipsNoHostStream`, `…NoHostBlob`,
@@ -184,7 +185,9 @@ exactly as implemented:
    (`TestASymlinkedSessionFileUnderAForeignRootIsRefusedNotFollowed`,
    `TestOpenInRefusesLinksAndNonRegularFiles`, `TestOpenInRefusesAFileSwappedForALinkAfterItsLstat`).
 4. The HOST root (`-claude-root`) is opened as configured — its path is the operator's — and gets
-   point 3. An absent foreign root is logged, not refused.
+   point 3. An absent foreign root is logged, not refused; an absent or non-directory BASE is one log
+   line and every root beneath it counted `refused=` (`TestAMissingForeignRootBaseIsRefusedNotReportedAsAbsentRoots`).
+   On MIPS (where 437 is not openat2) and on kernels without openat2 (ENOSYS) the walk is used.
 
 ⚠ Not covered: a HARDLINK. A container can only link files visible in its own mount namespace, which
 holds no host file; and BASE itself is trusted — a host whose BASE is writable by a container has no

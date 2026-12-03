@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"syscall"
 	"unsafe"
 )
 
-// openat2(2) is not in package syscall. Its number is the same on every Linux architecture
-// (it was added after the syscall tables were unified), and `struct open_how` is three u64s.
+// openat2(2) is not in package syscall. 437 is its number on every Linux architecture that uses the
+// unified syscall table — amd64, arm64, 386, arm, riscv64, ppc64, s390x — but NOT on MIPS (4437 /
+// 5437 / 6437 by ABI), where 437 is a different call. So on MIPS openat2 is never issued and the
+// O_NOFOLLOW walk is used; anywhere else an ENOSYS (a kernel before 5.6) falls back to the walk too.
+// `struct open_how` is three u64s.
 const sysOpenat2 = 437
 
 const (
@@ -89,10 +93,13 @@ func openDirBeneath(base, rel string) (*os.File, error) {
 	}
 	defer b.Close()
 	bfd := int(b.Fd())
-	fd, err := openat2Fn(bfd, rel, &openHow{
-		Flags:   uint64(syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC),
-		Resolve: resolveNoSymlinks | resolveNoMagiclinks | resolveBeneath,
-	})
+	fd, err := -1, error(syscall.ENOSYS)
+	if !strings.HasPrefix(runtime.GOARCH, "mips") {
+		fd, err = openat2Fn(bfd, rel, &openHow{
+			Flags:   uint64(syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC),
+			Resolve: resolveNoSymlinks | resolveNoMagiclinks | resolveBeneath,
+		})
+	}
 	if errors.Is(err, syscall.ENOSYS) {
 		fd, err = walkBeneath(bfd, rel)
 	}

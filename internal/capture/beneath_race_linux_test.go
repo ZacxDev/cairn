@@ -214,7 +214,26 @@ func TestTheWalkHoldsEachComponentItOpened(t *testing.T) {
 	}
 }
 
-// TestRootFromDirIsThePinnedInode: the /proc/self/fd route lands on the directory the fd holds,
+// TestRootFromDirRefusesARootThatIsNotTheFdsInode reaches the identity refusal itself: the
+// /proc/self/fd open is answered with a DIFFERENT directory (as a /proc that lies, or a reused fd,
+// would), and the Root must be refused rather than trusted.
+func TestRootFromDirRefusesARootThatIsNotTheFdsInode(t *testing.T) {
+	base, _, _, _ := raceWorld(t)
+	f, err := openDirBeneath(base, "vol/claude/projects")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	elsewhere := t.TempDir()
+	openRootFn = func(dir string) (*os.Root, error) { return os.OpenRoot(elsewhere) }
+	t.Cleanup(func() { openRootFn = os.OpenRoot })
+	if r, err := rootFromDir(f); err == nil {
+		r.Close()
+		t.Fatal("a Root that is not the fd's directory was accepted")
+	}
+}
+
+// TestRootFromDirIsThePinnedInode:the /proc/self/fd route lands on the directory the fd holds,
 // even after that directory's PATH was replaced by a link to somewhere else.
 func TestRootFromDirIsThePinnedInode(t *testing.T) {
 	base, root, claude, alt := raceWorld(t)

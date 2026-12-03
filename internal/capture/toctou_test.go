@@ -203,6 +203,30 @@ func TestNoCodeOpensAProjectsRootByPathButTheOneOpener(t *testing.T) {
 	}
 }
 
+// TestAMissingForeignRootBaseIsRefusedNotReportedAsAbsentRoots: a mistyped base would make every
+// root beneath it read "absent" — the report a removed volume gets. It is one clear log line and
+// every root it covers counted `refused=`; the host root still ships.
+func TestAMissingForeignRootBaseIsRefusedNotReportedAsAbsentRoots(t *testing.T) {
+	e := repoEnv(t)
+	claudeIn(t, e, "s-host", "/nowhere", 2)
+	// The roots are named beneath the base the operator MEANT; the base given does not exist, so
+	// neither do they — exactly what a removed volume looks like, root by root.
+	base := filepath.Join(t.TempDir(), "storge") // mistyped
+	var log bytes.Buffer
+	a := newAgent(t, e, repoRouting, &fakeRunner{}, &log)
+	a.ForeignClaudeRoots = []string{filepath.Join(base, "pv1_ns_claim", "claude", "projects"),
+		"acme=" + filepath.Join(base, "pv2_ns_claim", "claude", "projects")}
+	a.ForeignRootBase = base
+	sum := mustRun(t, a)
+	if sum.Refused != 2 || strings.Contains(log.String(), "is absent") ||
+		!strings.Contains(log.String(), "refused -foreign-root-base "+a.ForeignRootBase) {
+		t.Fatalf("refused=%d log=%q — want 2 refusals and one base line, no 'absent'", sum.Refused, log.String())
+	}
+	if len(spooled(t, e, "personal", "s-host", "main")) != 2 {
+		t.Fatal("CONTROL: the host root must still ship")
+	}
+}
+
 // TestAForeignRootThatIsItselfALinkIsRefused: the swap done BEFORE the run — `projects` already a
 // link to a host directory when the run starts.
 func TestAForeignRootThatIsItselfALinkIsRefused(t *testing.T) {

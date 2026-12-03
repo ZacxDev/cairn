@@ -291,6 +291,19 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, func(), error) {
 	for _, cs := range out {
 		seen[cs.Root] = true
 	}
+	// 🔴 A MISSING OR MISTYPED BASE IS THE OPERATOR'S ERROR, NOT N REMOVED VOLUMES: every root
+	// beneath it would otherwise read "absent", which is how a deleted volume is reported — silent
+	// in effect. Said once, and every root it would have opened is counted `refused=`.
+	if len(a.ForeignClaudeRoots) > 0 && a.ForeignRootBase != "" {
+		if info, err := os.Stat(a.ForeignRootBase); err != nil || !info.IsDir() {
+			if err == nil {
+				err = errors.New("not a directory")
+			}
+			a.logf("refused -foreign-root-base %s: %v — none of its %d foreign root(s) is read", a.ForeignRootBase, err,
+				len(a.ForeignClaudeRoots))
+			return out, refused + len(a.ForeignClaudeRoots), closeAll, nil
+		}
+	}
 	for _, spec := range a.ForeignClaudeRoots {
 		owner, root, err := parseForeignRoot(spec)
 		var pr projectsRoot
