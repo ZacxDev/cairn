@@ -154,13 +154,12 @@ original harness, re-run today, does not reproduce `memlog` 12 either (it scores
 
 ## Grading by key facts (the rubric) — 🔴 EXPERIMENTAL, NOT A VALID GATE GRADER YET
 
-`rubric.py` / `judge --rubric` grades deterministically by key facts, with the LLM judge only as a
-tie-breaker for a fact no pattern can express. 🔴 **Do not gate on its grades yet.** Hand-checked on a
-private set it was wrong on every one of ten records read (0/10), through four failure modes the
-controls cannot see — negation passing a match, a forbid firing on a refutation, a paraphrase missing a
-narrow match, and a guessable yes/no essential (details under "Measured limits" below). The code, the
-format and the tests stay so the approach can be improved; a gate result still needs a validated LLM
-judge. Each question carries 1–3 `key_facts`:
+`rubric.py` / `judge --rubric` grades deterministically by key-fact patterns; no LLM is consulted.
+🔴 **Do not gate on its grades yet** — `gate --compare` refuses them unless `--allow-experimental-grader`.
+Hand-checked on a private set it was wrong on every one of ten records read (0/10), through five failure
+modes the controls cannot see (the "Measured limits" below). The code, the format and the tests stay so
+the approach can be improved; a gate result still needs a validated LLM judge. Each question carries
+1–3 `key_facts`:
 
 ```json
 {"id": "s08", "question": "How does the kestrel relay handle a failed batch?",
@@ -176,25 +175,31 @@ judge. Each question carries 1–3 `key_facts`:
 
 A `match` alternative is a case-insensitive substring, or `{"re": PATTERN}` (case-insensitive regex).
 Label rule, in order: **abstain** if the answer is "unknown"-shaped; **stale** if a stale `forbid`
-hits; **wrong** if a wrong `forbid` hits; **correct** if every fact matched; **undecided** if the only
-unmatched facts are `judge_ok: true` — the validated LLM judge then decides each such fact alone (yes/no),
-and only then; **wrong** otherwise. A forbid therefore beats matched facts. An `undecided` grade is never
-vouched for.
+hits; **wrong** if a wrong `forbid` hits; **correct** if every fact matched; **wrong** otherwise. A forbid
+therefore beats matched facts. It is PATTERNS ONLY: there is no LLM tie-breaker, and a fact marked
+`judge_ok` is refused.
 
 The rubric is validated on six control classes per question before it grades — gold → correct,
 stale → stale, unknown → abstain, wrong → wrong, plausible_wrong → wrong, and `terse_correct` (only the
-essentials, stated briefly) → correct — and a grade records its GRADER (`rubric:<sha>+judge:<id>`);
-`gate --compare` refuses grades from more than one grader.
+essentials, stated briefly) → correct — and a grade records its GRADER (`rubric:<sha>`). `gate --compare`
+refuses grades from more than one grader, and refuses `rubric:` grades outright unless
+`--allow-experimental-grader` is passed.
 
 🔴 **Measured limits — read before trusting a rubric grade.** Applied to a private 16-question set (rubrics
-written from the golds only, 85/85 on all six control classes) and hand-checked on the records where the
-rubric disagreed with BOTH LLM judges, the rubric was wrong on all ten read. Its failure modes, each of
-which the controls cannot see because the controls are written to the patterns:
-- **negation passes a match**: "NOT still crash-looping" matched a "still crash" fact;
-- **a forbid fires on a refutation**: "not CPU starvation" hit a stale forbid on "cpu starvation";
-- **paraphrase misses a narrow match**: "orphaned harness" against `e2e-harness`;
-- **a guessable yes/no essential** lets a no-tools guess with an invented reason score `correct`;
-- **the right key noun with the wrong mechanism** (the PR number, but a wrong description of the fix).
+written from the golds only, passing all six control classes) and hand-checked on the records where the
+rubric disagreed with BOTH LLM judges, the rubric was wrong on all ten read. The controls cannot see its
+failure modes, because they are written to the same patterns. The five modes, each shown here with an
+INVENTED example from the synthetic world:
+- **negation passes a match**: a fact `match: ["restarted"]` accepts "the heron gateway was never
+  restarted";
+- **a forbid fires on a refutation**: a stale forbid on `"clock skew"` turns "it was a lease leak, not
+  clock skew" into `stale`;
+- **a paraphrase misses a narrow match**: `match: ["idempotency key"]` rejects "each batch carries a dedupe
+  token";
+- **a guessable yes/no essential**: for "was the otter worker really failing?", a fact `match: ["not
+  failing"]` credits a no-tools guess that invents its reason;
+- **the right key noun with the wrong mechanism**: a fact matching the fix's PR number credits an answer
+  that describes a different fix.
 That sample is selected for disagreement, so it bounds nothing about the rest; it does show that a
 substring rubric is not a safer grader than a validated LLM judge by default.
 

@@ -6,6 +6,7 @@ one output of a private-set run that may be quoted outside the results directory
 from __future__ import annotations
 
 import json
+import re
 import statistics as st
 from collections import defaultdict
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ def load(runs: Path) -> list[dict]:
         rec["judge_validated"] = gd.get("validated") is True
         rec["judge_forced"] = gd.get("forced") is True
         # the GRADER: a rubric grade names itself; an LLM-only grade is its judge
-        rec["grader"] = gd.get("grader") or (f"llm:{gd['judge']}" if gd.get("judge") else None)
+        rec["grader"] = gd.get("grader")      # no fallback: a grade without one is legacy (gate refuses)
         out.append(rec)
     return out
 
@@ -43,7 +44,7 @@ def unvouchable(r: dict) -> bool:
     result)" for such a run and grades it `abstain`, so a broken reader (a reference arm whose tool
     is missing, a runtime that crashed) scored 0 and counted as COMPLETE — and a relative gate
     then vouched for whatever it was compared with."""
-    return (r.get("label") in ("ungraded", "unparsed", "undecided") or r.get("rc") != 0
+    return (r.get("label") in ("ungraded", "unparsed") or r.get("rc") != 0
             or bool(r.get("is_error")) or not r.get("result"))
 
 
@@ -295,9 +296,17 @@ class CompareResult:
     runs: dict[str, list[int]]
     clauses: list[tuple[str, bool, str]]   # (name, ok, detail)
     why: str = ""
+    grader: str | None = None
 
 
-def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = None) -> CompareResult:
+#: An LLM grader id is `llm:<model>|prompt=<p>|thinking=<t>` (judge.JudgeConfig.id). Anything else under
+#: `llm:` is a LEGACY bare judge id from before the judge identity — and its grade-time `validated` flag
+#: came from a validation WITHOUT the plausible_wrong class, so it is not trusted.
+LLM_GRADER = re.compile(r"^llm:[^|]+\|prompt=[a-z]+\|thinking=\S+$")
+
+
+def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = None,
+                 allow_experimental: bool = False) -> CompareResult:
     """Exit 0 only if ALL hold, over the repeats:
       (1) mean(l2) >= mean(memlog) − (max(memlog) − min(memlog))
       (2) mean(both) >= mean(l0)
@@ -305,11 +314,15 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
     Exit 2 (could not vouch): no repeats; the same results dir passed twice; more than one model;
     any of the five arms missing from a repeat; a repeat with a missing, ungraded, unparsed or
     ERRORED run (`unvouchable`); a grade from a judge that was not validated or was `--force`d;
-    grades from more than one GRADER (rubric+judge id, or LLM judge id): a regrade must be uniform;
+    grades from more than one GRADER: a regrade must be uniform; a grade with NO grader, or a legacy
+    bare judge id (its `validated` flag predates the plausible_wrong class); a `rubric:` grader —
+    EXPERIMENTAL, not a valid gate grader — unless `allow_experimental`;
     or reference arms that do not beat the negative control — `min(memlog) > max(none)` and
     `mean(l0) > 0` must both hold, because every arm at 0 satisfies clauses 1 and 2 trivially."""
+    grader: str | None = None
+
     def refuse(why: str, model=None) -> CompareResult:
-        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}")
+        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}", grader)
 
     if not repeats:
         return refuse("no repeats")
@@ -325,6 +338,15 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
     graders = {r.get("grader") for rep in repeats for r in rep if r["qid"] in qids and r.get("label") != "ungraded"}
     if len(graders) > 1:
         return refuse(f"the grades come from {len(graders)} different graders; regrade every repeat with ONE")
+    grader = next(iter(graders), None)
+    if grader is None:
+        return refuse("grades carry no `grader` (legacy grades): regrade with a validated judge")
+    if grader.startswith("rubric:"):
+        if not allow_experimental:
+            return refuse("the rubric grader is EXPERIMENTAL and not a valid gate grader (README); "
+                          "pass --allow-experimental-grader to compute it anyway")
+    elif not LLM_GRADER.match(grader):
+        return refuse(f"grader {grader!r} is a legacy judge id; its validation predates plausible_wrong — regrade")
     per = [_repeat_scores(r, qids) for r in repeats]
     models = {m for p in per for (_, m) in p}
     if len(models) != 1:
@@ -355,13 +377,13 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
         ("both >= l0", c2, f"{mean['both']:.2f} vs {mean['l0']:.2f}"),
         ("none == 0 every repeat", c3, ", ".join(map(str, runs["none"]))),
     ]
-    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses)
+    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses, grader=grader)
 
 
 def render_compare(r: CompareResult) -> str:
     if r.code == 2 and not r.clauses:
-        return f"{r.why}\nGATE: COULD NOT VOUCH"
-    lines = [f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
+        return f"grader: {r.grader or 'none'}\n{r.why}\nGATE: COULD NOT VOUCH"
+    lines = [f"grader: {r.grader}", f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
     lines += [f"| {a} | {', '.join(map(str, r.runs[a]))} | {r.means[a]:.2f} |" for a in COMPARE_ARMS]
     lines += ["", "| clause | verdict | detail |", "|---|---|---|"]
     lines += [f"| {n} | {'ok' if ok else 'FAIL'} | {d} |" for n, ok, d in r.clauses]

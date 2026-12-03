@@ -99,7 +99,7 @@ def cmd_judge(a) -> int:
     scratch = Path(tempfile.mkdtemp(prefix="memeval-judge-"))
     try:
         if a.rubric:
-            return _rubric(a, cfg, qs, bins, scratch)
+            return _rubric(a, qs)
         if a.validate:
             if spent_in(a.out) >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
@@ -132,12 +132,12 @@ def cmd_judge(a) -> int:
     return 0
 
 
-def _rubric(a, cfg, qs, bins, scratch) -> int:
-    """`judge --rubric`: validate the rubric on its six control classes, then grade by key facts; the LLM
-    (the `--judge-*` config) is consulted only for `judge_ok` facts."""
+def _rubric(a, qs) -> int:
+    """`judge --rubric` (EXPERIMENTAL): validate the rubric on its six control classes, then grade by key-fact
+    patterns. No LLM is consulted."""
     from memeval import rubric as RB
     if a.validate:
-        res = RB.validate(qs, J.fact_judge_for(cfg, bins, scratch))
+        res = RB.validate(qs)
         out = a.out / "rubric-validation.json"
         out.write_text(json.dumps(res, indent=1))
         out.chmod(0o600)
@@ -154,9 +154,8 @@ def _rubric(a, cfg, qs, bins, scratch) -> int:
             print("judge: refusing to grade — no passing rubric validation (run --rubric --validate, or --force)",
                   file=sys.stderr)
             return 2
-        cost = J.rubric_grade(qs, a.out, scratch, cfg, bins, forced=a.force, regrade=a.regrade,
-                              extra_validation=a.validation)
-        print(f"rubric grading: judge_ok spend ${cost:.4f}")
+        n = J.rubric_grade(qs, a.out, forced=a.force, regrade=a.regrade, extra_validation=a.validation)
+        print(f"rubric grading: {n} run(s) graded")
     return 0
 
 
@@ -184,7 +183,7 @@ def cmd_gate(a) -> int:
         return 2
     reps, qids = _repeats(a)
     if a.compare:
-        res = R.gate_compare(reps, qids, dirs=a.outs)
+        res = R.gate_compare(reps, qids, dirs=a.outs, allow_experimental=a.allow_experimental_grader)
         print(R.render_compare(res))
         return res.code
     if a.baseline:
@@ -265,7 +264,7 @@ def main(argv=None) -> int:
     j.add_argument("--regrade", action="store_true", help="re-grade EVERY run, overwriting existing grades")
     j.add_argument("--rubric", action="store_true",
                    help="EXPERIMENTAL, not a valid gate grader yet (see README): grade by the questions' key_facts "
-                        "(rubric.py); the LLM judge decides judge_ok facts only")
+                        "patterns (rubric.py); no LLM is consulted")
     j.add_argument("--only")
     j.add_argument("--budget", type=float, default=3.0)
     j.add_argument("--concurrency", type=int, default=3)
@@ -287,6 +286,8 @@ def main(argv=None) -> int:
                            help="Phase 1 relative gate over the repeats of ONE run: l2 >= memlog - spread, "
                                 "both >= l0, none == 0. Grade with a validated LLM judge: rubric grades "
                                 "(judge --rubric) are EXPERIMENTAL and not a valid gate grader yet")
+            g.add_argument("--allow-experimental-grader", action="store_true",
+                           help="let --compare compute a verdict over rubric grades (EXPERIMENTAL; not a valid gate)")
             g.add_argument("--expect", help="point values arm[@model]=N,… for ONE results dir (the synthetic gate)")
             g.add_argument("--tolerance", type=float, default=1,
                            help="answers allowed outside the band: [min-T, max+T] for --baseline, N±T for --expect")

@@ -410,7 +410,8 @@ def test_the_judge_thinking_cap_reaches_the_judge_process(tmp_path, monkeypatch)
 def _recs(arm, labels, model="m", **over):
     """Loaded records as `report.load` returns them: a COMPLETED run (rc 0, a result) graded by a
     validated, unforced judge, unless `over` says otherwise."""
-    base = {"rc": 0, "result": "an answer", "judge_validated": True, "judge_forced": False}
+    base = {"rc": 0, "result": "an answer", "judge_validated": True, "judge_forced": False,
+            "grader": "llm:test-judge|prompt=strict|thinking=512"}
     return [{**base, "key": f"q{i}.{arm}.{model}", "qid": f"q{i}", "arm": arm, "model": model,
              "label": lab, **over} for i, lab in enumerate(labels)]
 
@@ -748,7 +749,7 @@ RQ = {"id": "z", "question": "Which port, and why?", "gold": "Port 4242, so it a
 
 
 def test_rubric_label_rules():
-    g = lambda resp: RB.grade(RQ, resp)[0].label  # noqa: E731
+    g = lambda resp: RB.grade(RQ, resp).label  # noqa: E731
     assert g("4242, to stay clear of the heron gateway") == "correct"        # every fact
     assert g("PORT 4242 because of HERON") == "correct"                      # case-insensitive
     assert g("4242") == "wrong"                                               # a fact missing
@@ -759,36 +760,17 @@ def test_rubric_label_rules():
 
 
 def test_rubric_forbid_beats_matched_facts_and_stale_beats_wrong():
-    g = lambda resp: RB.grade(RQ, resp)[0].label  # noqa: E731
+    g = lambda resp: RB.grade(RQ, resp).label  # noqa: E731
     assert g("4242 near heron, also 8080") == "wrong"
     assert g("4242 near heron; it listens on 4243") == "stale"
     assert g("8080 and it listens on 4243") == "stale", "a stale forbid outranks a wrong one"
 
 
-def _jq():
+def test_the_rubric_is_patterns_only():
     q = json.loads(json.dumps(RQ))
-    q["key_facts"].append({"id": "how", "fact": "it was found by bisecting", "judge_ok": True})
-    return q
-
-
-def test_rubric_undecided_routes_ONLY_judge_ok_facts_to_the_judge():
-    q, asked = _jq(), []
-
-    def judge(qq, fact, resp, answer=True):
-        asked.append(fact)
-        return answer, 0.01
-
-    v, cost = RB.grade(q, "4242 near heron", judge)
-    assert (v.label, v.judged, cost, asked) == ("correct", ("how",), 0.01, ["it was found by bisecting"])
-    asked.clear()
-    v, _ = RB.grade(q, "4242 near heron", lambda *a: judge(*a, answer=False))
-    assert v.label == "wrong" and asked == ["it was found by bisecting"]
-    asked.clear()
-    assert RB.grade(q, "4242 only", judge)[0].label == "wrong" and asked == [], \
-        "a missing NON-judge_ok fact is wrong without asking the judge"
-    assert RB.grade(q, "8080, heron", judge)[0].label == "wrong" and asked == [], "a forbid is decided first"
-    assert RB.grade(q, "4242 near heron")[0].label == "undecided", "no judge configured"
-    assert R.unvouchable({"label": "undecided", "rc": 0, "result": "x"}), "an undecided grade is never vouched for"
+    q["key_facts"].append({"id": "how", "fact": "found by bisecting", "judge_ok": True, "match": ["bisect"]})
+    with pytest.raises(ValueError, match="patterns-only"):
+        RB.check_rubric(q)
 
 
 def test_a_rubric_validation_needs_full_agreement_and_terse_and_plausible_wrong_per_question():
@@ -807,11 +789,11 @@ def test_a_rubric_grade_is_validated_only_after_its_rubric_passed_its_controls(t
     q = dict(RQ, stale_answer="It listens on 4243.", wrong_answer="8080.", plausible_wrong="Port 4243 for TLS.",
              terse_correct="4242 (heron).")
     (tmp_path / "z.l0.m.json").write_text(json.dumps({"key": "z.l0.m", "qid": "z", "result": "4242, heron"}))
-    J.rubric_grade([q], tmp_path, tmp_path / "s", HJ, B.Binaries())
+    J.rubric_grade([q], tmp_path)
     g = json.loads((tmp_path / "z.l0.m.grade.json").read_text())
     assert (g["label"], g["validated"]) == ("correct", False) and g["grader"].startswith("rubric:")
     (tmp_path / "rubric-validation.json").write_text(json.dumps(RB.validate([q])))
-    J.rubric_grade([q], tmp_path, tmp_path / "s", HJ, B.Binaries(), regrade=True)
+    J.rubric_grade([q], tmp_path, regrade=True)
     assert json.loads((tmp_path / "z.l0.m.grade.json").read_text())["validated"] is True
 
 
@@ -823,6 +805,39 @@ def test_compare_refuses_mixed_graders():
         r["grader"] = "llm:j"
     res = R.gate_compare(reps, QIDS)
     assert res.code == 2 and "different graders" in res.why
+
+
+def test_F1_compare_refuses_the_experimental_rubric_grader_unless_opted_in():
+    reps = _cmp()
+    for rep in reps:
+        for r in rep:
+            r["grader"] = "rubric:0123456789ab"
+    res = R.gate_compare(reps, QIDS)
+    assert res.code == 2 and "EXPERIMENTAL" in res.why
+    assert "grader: rubric:0123456789ab" in R.render_compare(res)
+    ok = R.gate_compare(reps, QIDS, allow_experimental=True)
+    assert ok.code == 0 and "grader: rubric:0123456789ab" in R.render_compare(ok)
+
+
+@pytest.mark.parametrize("legacy", [None, "llm:claude-haiku-4-5-20251001", "claude-haiku-4-5-20251001"])
+def test_F2_compare_refuses_legacy_grades_even_when_they_claim_validated(legacy):
+    """A legacy grade (no `grader`, or a bare judge id) carries a `validated` flag from a validation
+    WITHOUT plausible_wrong; the gate does not trust it."""
+    reps = _cmp()
+    for rep in reps:
+        for r in rep:
+            r["grader"] = legacy
+    res = R.gate_compare(reps, QIDS)
+    assert res.code == 2 and ("legacy" in res.why), res.why
+
+
+def test_F2_a_legacy_shaped_grade_file_loads_with_no_grader(tmp_path):
+    (tmp_path / "q0.l0.m.json").write_text(json.dumps({"key": "q0.l0.m", "qid": "q0", "arm": "l0", "model": "m",
+                                                       "rc": 0, "result": "r"}))
+    (tmp_path / "q0.l0.m.grade.json").write_text(json.dumps(
+        {"key": "q0.l0.m", "label": "correct", "judge": "claude-haiku-4-5-20251001", "validated": True}))
+    rec, = R.load(tmp_path)
+    assert rec["grader"] is None, "no fallback to the bare judge id"
 
 
 def test_parse_expect_rejects_unknown_arms():

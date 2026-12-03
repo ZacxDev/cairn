@@ -114,8 +114,8 @@ def test_the_phase_1_compare_gate_passes_on_the_world_and_cannot_vouch_without_l
 
 def test_rubric_grading_of_the_world_matches_the_designed_matrix_and_passes_compare(world_run, tmp_path, capsys):
     """The deterministic grader end to end: validate the synthetic rubrics on their six control classes,
-    regrade a COPY of the world's runs by rubric, and the designed outcome matrix and the Phase 1 gate
-    both hold; every grade names the rubric grader."""
+    regrade a COPY of the world's runs by rubric, and the designed outcome matrix holds; every grade names
+    the rubric grader, and the Phase 1 gate refuses it unless explicitly opted in (EXPERIMENTAL)."""
     import shutil
     backend, out = world_run
     model = "flash" if backend == "opencode" else "haiku"
@@ -136,7 +136,11 @@ def test_rubric_grading_of_the_world_matches_the_designed_matrix_and_passes_comp
         by = {r["arm"]: R.ABBREV[r["label"]] for r in recs if r["qid"] == qid and r["model"] == model}
         got[qid] = " ".join(by.get(a, "?") for a in ARMS.split(","))
     assert got == EXPECTED
-    assert cli.main(["gate", "--questions", str(QUESTIONS), *reps, "--compare"]) == 0
+    # EXPERIMENTAL: refused as a gate grader by default, computed only on explicit opt-in
+    assert cli.main(["gate", "--questions", str(QUESTIONS), *reps, "--compare"]) == 2
+    assert "EXPERIMENTAL" in capsys.readouterr().out
+    assert cli.main(["gate", "--questions", str(QUESTIONS), *reps, "--compare", "--allow-experimental-grader"]) == 0
+    assert "grader: rubric:" in capsys.readouterr().out
     # and a dir graded by rubric next to one graded by the LLM judge is refused
     assert cli.main(["gate", "--questions", str(QUESTIONS), "--out", str(tmp_path / "r1"), "--out", str(out),
                      "--compare"]) == 2

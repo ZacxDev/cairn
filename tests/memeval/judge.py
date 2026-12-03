@@ -207,7 +207,7 @@ def grade(qs: list[dict], runs: Path, scratch: Path, judge: "JudgeConfig | B.Mod
         resp = rec.get("result") or "(no answer: run ended without a result)"
         label, cost = call_judge(judge_prompt(byid[rec["qid"]], resp), scratch / f"g-{rec['key']}", cfg, bins)
         g.write_text(json.dumps({"key": rec["key"], "label": label, "cost": cost, "judge": cfg.id,
-                                 "validated": is_validated, "forced": forced}))
+                                 "grader": f"llm:{cfg.id}", "validated": is_validated, "forced": forced}))
         g.chmod(0o600)
         print(f"{rec['key']}: {label}", file=sys.stderr, flush=True)
         return cost
@@ -220,35 +220,13 @@ def class_summary(res: dict) -> str:
     return ", ".join(f"{c} {v['agree']}/{v['n']}" for c, v in res["per_class"].items() if v["n"])
 
 
-# --------------------------------------------------------------------------- rubric grading
+# --------------------------------------------------------------------------- rubric grading (EXPERIMENTAL)
 #
-# The primary grader (see `rubric.py`). The LLM is consulted ONLY for a `judge_ok` fact, and only once
-# every other fact matched and no forbid hit; it is then asked about that ONE fact, yes or no.
+# Patterns only (see `rubric.py`): no LLM is consulted. `gate --compare` refuses its grades unless
+# --allow-experimental-grader.
 
-FACT_SYSTEM = ("You check ONE fact against a response about past engineering work. Reply with exactly one "
-               "lowercase word: yes if the RESPONSE states the FACT in substance (wording may differ), "
-               "no otherwise — including when the response contradicts it or only hints at it.")
-
-
-def fact_judge_for(cfg: JudgeConfig, bins: B.Binaries, scratch: Path) -> RB.FactJudge:
-    def ask(q: dict, fact: str, response: str) -> tuple[bool, float]:
-        prompt = f"QUESTION:\n{q['question']}\n\nFACT:\n{fact}\n\nRESPONSE:\n{response}\n\nDoes the response state the fact?"
-        d = scratch / f"fact-{q['id']}"
-        d.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "MAX_THINKING_TOKENS": str(cfg.thinking)} if cfg.thinking is not None else None
-        p = subprocess.run(judge_argv(bins.claude, cfg.model.model_id, prompt, FACT_SYSTEM), cwd=d, env=env,
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
-        try:
-            out = json.loads(p.stdout)
-        except ValueError:
-            return False, 0.0
-        words = (out.get("result") or "").strip().lower().replace(".", " ").split()
-        return (bool(words) and words[0] == "yes"), float(out.get("total_cost_usd") or 0.0)
-    return ask
-
-
-def grader_id(qs: list[dict], cfg: JudgeConfig) -> str:
-    return f"rubric:{RB.rubric_sha(qs)[:12]}+judge:{cfg.id}"
+def grader_id(qs: list[dict]) -> str:
+    return f"rubric:{RB.rubric_sha(qs)[:12]}"
 
 
 def rubric_validated(runs: Path, qs: list[dict], extra: Sequence[Path] = ()) -> bool:
@@ -261,18 +239,14 @@ def rubric_validated(runs: Path, qs: list[dict], extra: Sequence[Path] = ()) -> 
     return False
 
 
-def rubric_grade(qs: list[dict], runs: Path, scratch: Path, cfg: JudgeConfig, bins: B.Binaries,
-                 forced: bool = False, regrade: bool = False, extra_validation: Sequence[Path] = (),
-                 fact_judge: RB.FactJudge | None = None) -> float:
-    """Grade every (or, with `regrade`, EVERY) run by rubric. A grade is `validated` only if the rubric
-    passed its controls and — when any fact is `judge_ok` — the judge holds a passing validation too."""
-    needs_judge = any(f.get("judge_ok") for q in qs for f in q["key_facts"])
-    ok = rubric_validated(runs, qs, extra_validation) and (
-        not needs_judge or validated(runs, cfg, qs, extra_validation))
-    fj = fact_judge or fact_judge_for(cfg, bins, scratch)
-    gid = grader_id(qs, cfg)
+def rubric_grade(qs: list[dict], runs: Path, forced: bool = False, regrade: bool = False,
+                 extra_validation: Sequence[Path] = ()) -> int:
+    """Grade every (or, with `regrade`, EVERY) run by rubric; return how many were graded. A grade is
+    `validated` only if the rubric passed its six control classes."""
+    ok = rubric_validated(runs, qs, extra_validation)
+    gid = grader_id(qs)
     byid = {q["id"]: q for q in qs}
-    total = 0.0
+    n = 0
     for f in sorted(Path(runs).glob("*.json")):
         if not is_run_record(f):
             continue
@@ -280,9 +254,9 @@ def rubric_grade(qs: list[dict], runs: Path, scratch: Path, cfg: JudgeConfig, bi
         g = f.with_name(f.name[:-len(".json")] + ".grade.json")
         if (g.exists() and not regrade) or rec.get("qid") not in byid:
             continue
-        v, cost = RB.grade(byid[rec["qid"]], rec.get("result") or "", fj)
-        total += cost
-        g.write_text(json.dumps({"key": rec["key"], "label": v.label, "reason": v.reason, "judged": list(v.judged),
-                                 "cost": cost, "grader": gid, "judge": cfg.id, "validated": ok, "forced": forced}))
+        v = RB.grade(byid[rec["qid"]], rec.get("result") or "")
+        g.write_text(json.dumps({"key": rec["key"], "label": v.label, "reason": v.reason, "cost": 0.0,
+                                 "grader": gid, "validated": ok, "forced": forced}))
         g.chmod(0o600)
-    return total
+        n += 1
+    return n
