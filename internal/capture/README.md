@@ -450,15 +450,51 @@ sessions themselves are two modes:
 
 | mode | what it does |
 |---|---|
-| `--list-held` | prints one line per held session, tab-separated `<root> <runtime> <clearable\|permanent> <instance\|-> <reason>`, then `held=<n> clearable=<n>` on stderr. Reads only |
-| `--clear-held` | clears every CLEARABLE hold and saves the state, under the same run lock a pass takes. Writes; prints `cleared <root> <runtime> <reason>` per session and names every KEPT one on stderr |
+| `--list-held` | prints one line per held session, tab-separated `<root> <runtime> <clearable\|permanent> <instance\|-> <reason> <kept-because\|->`, then `held=<n> clearable=<n>` on stderr. Reads only |
+| `--clear-held` | clears every CLEARABLE hold and saves the state, under the same run lock a pass takes. Writes; prints `cleared <root> <runtime> <reason>` per session and names every KEPT one on stderr as `kept <root> (…): not clearable — <why>` |
 
-**Clearable is exactly `instance` empty.** A hold that names an instance is the record of a prefix
-that landed there (or of a move the instance answered 410 for): clearing it and shipping again can
-strand or duplicate that copy, so it is never cleared, and `--clear-held` reports it instead. A
-routing-only hold (`instance` empty) is a hold on a session nothing of which ever left this host —
-clearing it loses nothing, and the next pass reads the session and routes it under whatever the rules
-now say. 🔴 **A RULE CHANGE ALONE RECOVERS NOTHING**: `held` is final, so fixing a routing rule that
+**Clearable means PROVABLY never left this host — never "`instance` is empty".** 🔴 An empty
+`instance` used to be read as "nothing of this session ever left this host", and that is false after a
+WITHDRAWAL: holding a bound session withdrew it first and emptied `instance`. Clearing such a hold made
+the next pass re-send the session to the instance it was withdrawn from — with no position probe,
+because the probe ran only for a BOUND session — that instance answered 410 (a withdrawal is a final
+deletion for its uploader), and the session was marked `deleted`, for good. Measured on a
+two-instance host: 49 sessions lost this way, every one a `withdrawn` line in the server's deletion
+journal.
+
+So the state now keeps a **shipping history** per session, and a hold is clearable only when it says
+so ([`HeldEntry.Kept`](state.go)):
+
+| state field | meaning | a hold with it is |
+|---|---|---|
+| `instance` non-empty, or `deleted` | a prefix is bound there / an instance answered 410 | kept |
+| `withdrawn_from` | instances that answered a withdrawal `{"deleted": true}` — each holds a FINAL deletion of the root | kept |
+| `bound_ever` | every instance the session was ever bound to (saved before its first upload there) — the "ever shipped" fact | kept |
+| `history_kept` false | the session was first recorded by an agent that kept no history (a LEGACY state) | kept |
+| none of the above, `history_kept` true | never bound, never withdrawn | **clearable** |
+
+⚠ **The legacy default is KEPT, deliberately.** A legacy state cannot tell "never shipped" from
+"withdrawn": a withdrawal resets every watermark, and the state has no counter of what ever shipped,
+so nothing in it proves a legacy empty-`instance` hold safe. The cost is that a legacy hold which
+genuinely never shipped is no longer clearable through `--clear-held`; the alternative is the data
+loss above. A hold recorded by this agent onwards is classified exactly.
+
+**Defence in depth.** A session that may have been withdrawn — `withdrawn_from` names its
+destination, or its state is legacy — is sent the same position probe as a bound session BEFORE it is
+bound: 410 HOLDS it (`HOLD <root>: … where this session's transcript was DELETED (a withdrawal is
+final there)…`, counted `held`), no answer defers it to the next run. And a 410 on an upload to an
+instance in `withdrawn_from` — the agent's own withdrawal answering back — HOLDS the session with that
+reason; it is never marked `deleted`, which is reserved for a deletion this agent did not cause.
+
+**Operator note — which holds `--clear-held` now refuses:**
+
+```sh
+cairn-capture --list-held | awk -F'\t' '$3 == "permanent"'       # $6 is why each is kept
+cairn-capture --list-held | awk -F'\t' '$6 ~ /withdrawn from/'   # the ones a clear would have lost
+```
+
+A routing-only hold this agent recorded (never bound, never withdrawn) is cleared as before, and the
+next pass reads the session and routes it under whatever the rules now say. 🔴 **A RULE CHANGE ALONE RECOVERS NOTHING**: `held` is final, so fixing a routing rule that
 held sessions leaves every one of them held until an operator clears it (`--clear-held`).
 
 ## A session deleted on its instance (410)

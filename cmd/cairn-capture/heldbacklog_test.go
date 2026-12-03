@@ -29,12 +29,17 @@ func heldWorld(t *testing.T) (repoWorld, []string) {
 }
 
 // holdSession marks the world's one session HELD in the state file, as a routing hold leaves it.
+// With no instance it is a hold that never left this host: never bound (`bound_ever` dropped), never
+// withdrawn, its history kept — the one shape `--clear-held` may clear.
 func holdSession(t *testing.T, w repoWorld, instance string) {
 	t.Helper()
 	editSession(t, w, func(ss map[string]any) {
 		ss["held"], ss["held_reason"] = true, "synthetic: an unknown scope (*)"
 		if instance == "" {
 			delete(ss, "instance")
+			delete(ss, "bound_ever")
+			delete(ss, "withdrawn_from")
+			ss["history_kept"] = true
 			return
 		}
 		ss["instance"] = instance
@@ -153,7 +158,46 @@ func TestClearHeldRecoversTheClearableAndKeepsTheRest(t *testing.T) {
 	}
 }
 
-// TestClearHeldRefusesWhileARunHoldsTheLock: a pass and a clear must not interleave — the pass saves
+// TestClearHeldRefusesAWithdrawnOrLegacyHoldAndSaysWhy: an empty `instance` is not "never shipped".
+// A hold withdrawn from an instance, and a hold whose state predates the shipping history, are KEPT
+// by `--clear-held` with the reason on stderr, and `--list-held` prints that reason as its last field.
+func TestClearHeldRefusesAWithdrawnOrLegacyHoldAndSaysWhy(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		edit func(map[string]any)
+		why  string
+	}{
+		{"withdrawn", func(ss map[string]any) { ss["withdrawn_from"] = []string{"client"} }, "it was withdrawn from client"},
+		{"legacy", func(ss map[string]any) { delete(ss, "history_kept") }, "its state predates the shipping history"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, _ := heldWorld(t)
+			holdSession(t, w, "")
+			editSession(t, w, c.edit)
+			var out, errb bytes.Buffer
+			if code := run([]string{"--list-held"}, &out, &errb, w.env); code != exitOK {
+				t.Fatalf("--list-held: exit %d\n%s", code, errb.String())
+			}
+			if !strings.Contains(out.String(), "s-0001\tclaude\tpermanent\t-\tsynthetic: an unknown scope (*)\t"+c.why) {
+				t.Fatalf("--list-held does not print the hold permanent with why:\n%s", out.String())
+			}
+			out.Reset()
+			errb.Reset()
+			if code := run([]string{"--clear-held"}, &out, &errb, w.env); code != exitOK {
+				t.Fatalf("--clear-held: exit %d\n%s", code, errb.String())
+			}
+			if !strings.Contains(errb.String(), "kept s-0001") || !strings.Contains(errb.String(), "not clearable — "+c.why) ||
+				!strings.Contains(errb.String(), "held=1, none clearable") {
+				t.Fatalf("--clear-held did not refuse the hold with why:\n%s", errb.String())
+			}
+			if ss := sessionOf(t, readState(t, w)); ss["held"] != true {
+				t.Fatal("the hold was cleared")
+			}
+		})
+	}
+}
+
+// TestClearHeldRefusesWhileARunHoldsTheLock:a pass and a clear must not interleave — the pass saves
 // the state it loaded, so a clear landing inside one is simply lost.
 func TestClearHeldRefusesWhileARunHoldsTheLock(t *testing.T) {
 	w, _ := heldWorld(t)

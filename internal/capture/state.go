@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 
 	"github.com/ZacxDev/cairn/internal/transcript/scopeuse"
@@ -108,12 +109,27 @@ func (st *StreamState) reconcile(storedTo string) bool {
 // SessionState is everything the agent remembers about one ROOT session.
 type SessionState struct {
 	Runtime string `json:"runtime"`
-	// Instance is where this session's prefix has been shipped, "" when nowhere yet.
+	// Instance is where this session's prefix is bound NOW, "" when nowhere. ⚠ "" does NOT mean
+	// "nothing of it ever left this host": a withdrawal empties it too. That question is answered
+	// by the shipping history below, never by this field.
 	Instance string `json:"instance,omitempty"`
+	// BoundEver is every instance this session was EVER bound to, recorded with the binding — so
+	// saved before its first upload there left. WithdrawnFrom is every instance that answered a
+	// withdrawal of it `{"deleted": true}`: the instance journaled that deletion, and a deletion is
+	// FINAL for this (owner, host) there — any later upload of the root is answered 410.
+	//
+	// 🔴 HistoryKept says both lists are COMPLETE: true only for a session this state first recorded
+	// with an agent that keeps them. A state written by an earlier agent loads with it false, and for
+	// such a session an empty BoundEver/WithdrawnFrom proves NOTHING — the earlier agent withdrew
+	// sessions and set `instance` to "" without a trace. So a legacy hold is never clearable
+	// ([HeldEntry.Clearable]) and a legacy session is probed before its first binding.
+	BoundEver     []string `json:"bound_ever,omitempty"`
+	WithdrawnFrom []string `json:"withdrawn_from,omitempty"`
+	HistoryKept   bool     `json:"history_kept,omitempty"`
 	// Held is FINAL: V only grows, so a held session stays held (decision 16). Nothing in a run
 	// clears it, and a held session is skipped before routing on every later pass — so a rule change
-	// never recovers one. The operator remedy is `cairn-capture --clear-held` (only for a hold whose
-	// Instance is empty), and the level is the run line's `held-backlog=`.
+	// never recovers one. The operator remedy is `cairn-capture --clear-held` (only for a hold
+	// [HeldEntry.Clearable] admits), and the level is the run line's `held-backlog=`.
 	Held       bool   `json:"held,omitempty"`
 	HeldReason string `json:"held_reason,omitempty"`
 	// Deleted names the instance that answered 410 for this session: its transcript was deleted
@@ -241,19 +257,47 @@ func (s *State) Save(path string) error {
 // HeldEntry is one held session, as an operator listing shows it: enough to decide what to do with
 // it and nothing that is transcript content.
 type HeldEntry struct {
-	Root     string
-	Runtime  string
-	Reason   string
-	Instance string
-	Deleted  string
+	Root          string
+	Runtime       string
+	Reason        string
+	Instance      string
+	Deleted       string
+	BoundEver     []string
+	WithdrawnFrom []string
+	HistoryKept   bool
 }
 
-// Clearable reports whether clearing this hold is SAFE. A hold that recorded an INSTANCE is the
-// record of an upload that landed there (or of a move the instance answered 410 for): clearing it
-// and shipping again can strand that copy or duplicate it, so it is never clearable here. A
-// routing-only hold (`instance` empty) is: nothing of the session ever left this host, so the next
-// pass reads it and routes it under whatever the rules now say.
-func (e HeldEntry) Clearable() bool { return e.Instance == "" && e.Deleted == "" }
+// Clearable reports whether clearing this hold is SAFE: [HeldEntry.Kept] has nothing to say.
+func (e HeldEntry) Clearable() bool { return e.Kept() == "" }
+
+// Kept is why clearing this hold is NOT safe, "" when it is. Only a hold that PROVABLY never left
+// this host is clearable: the next pass then reads it and routes it under whatever the rules say.
+//
+//   - an instance answered 410, or a prefix is bound to one: clearing and shipping again can strand
+//     that copy or duplicate it;
+//   - it was WITHDRAWN from an instance: that instance journaled a final deletion, and the next
+//     pass would re-send it there, be answered 410 and mark it deleted — the measured data loss
+//     this guard closes;
+//   - it was bound to an instance at all: something of it may have landed;
+//   - its state predates the shipping history ([SessionState.HistoryKept]): the agent that wrote
+//     it withdrew sessions and emptied `instance` without a trace, so "instance is empty" proves
+//     nothing. The state carries no counter of what ever shipped (a withdrawal resets every
+//     watermark), so no such hold can be proven safe, and it is kept.
+func (e HeldEntry) Kept() string {
+	switch {
+	case e.Deleted != "":
+		return "instance " + e.Deleted + " answered that this session's transcript was deleted there"
+	case e.Instance != "":
+		return "its prefix is bound to instance " + e.Instance
+	case len(e.WithdrawnFrom) != 0:
+		return "it was withdrawn from " + strings.Join(e.WithdrawnFrom, ",") + ", where a re-send is refused for good (410)"
+	case len(e.BoundEver) != 0:
+		return "it was bound to " + strings.Join(e.BoundEver, ",") + ", so something of it may have left this host"
+	case !e.HistoryKept:
+		return "its state predates the shipping history, so nothing proves it never left this host (it may have been withdrawn)"
+	}
+	return ""
+}
 
 // Held lists the sessions the state marks HELD, sorted by root. 🔴 THE RUN SUMMARY'S `held=` CANNOT
 // ANSWER THIS: it counts the holds made BY ONE PASS, so a permanently held session is in this list
@@ -265,7 +309,8 @@ func (s *State) Held() []HeldEntry {
 			continue
 		}
 		out = append(out, HeldEntry{Root: root, Runtime: ss.Runtime, Reason: ss.HeldReason,
-			Instance: ss.Instance, Deleted: ss.Deleted})
+			Instance: ss.Instance, Deleted: ss.Deleted, BoundEver: ss.BoundEver, WithdrawnFrom: ss.WithdrawnFrom,
+			HistoryKept: ss.HistoryKept})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Root < out[j].Root })
 	return out
@@ -303,7 +348,8 @@ func (s *State) ClearHeld() (cleared, kept []HeldEntry) {
 func (s *State) session(root, runtime string) *SessionState {
 	ss := s.Sessions[root]
 	if ss == nil {
-		ss = &SessionState{Runtime: runtime}
+		// First seen by this agent: its shipping history is complete from here on.
+		ss = &SessionState{Runtime: runtime, HistoryKept: true}
 		s.Sessions[root] = ss
 	}
 	if ss.Streams == nil {
