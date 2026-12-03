@@ -31,6 +31,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -165,7 +166,7 @@ def passes(d: dict, judge_id: str, qs_sha: str, n_questions: int) -> bool:
 
 
 def validated(runs: Path, judge: "JudgeConfig | B.Model", qs: list[dict] | None = None,
-              extra: list[Path] = ()) -> bool:
+              extra: Sequence[Path] = ()) -> bool:
     """True iff a passing validation (`passes`) is in `runs` or among `extra` files."""
     cfg = judge if isinstance(judge, JudgeConfig) else JudgeConfig(judge)
     if qs is None:
@@ -182,7 +183,7 @@ def validated(runs: Path, judge: "JudgeConfig | B.Model", qs: list[dict] | None 
 
 
 def grade(qs: list[dict], runs: Path, scratch: Path, judge: "JudgeConfig | B.Model", bins: B.Binaries,
-          conc: int = 3, forced: bool = False, regrade: bool = False, extra_validation: list[Path] = ()) -> float:
+          conc: int = 3, forced: bool = False, regrade: bool = False, extra_validation: Sequence[Path] = ()) -> float:
     """Grade every run (every ungraded run, or ALL of them with `regrade` — uniformly, no arm
     special-cased). Each grade records the judge id, whether that judge held a passing validation,
     and whether `--force` was used; `gate --compare` refuses unvalidated or forced grades."""
