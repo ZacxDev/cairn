@@ -54,8 +54,11 @@ OUT=$P/runs-<tag>                            # a fresh dir per measurement
 MEMLOG_DB=$P/memlog.db python3 tests/memeval/cli.py run --questions $Q --out $OUT \
     --arms l0,memlog,none --models flash --prompt-profile $P/prompt-profile.json \
     --memlog-cmd "<argv of the external memlog reader>" --allow-third-party-raw-log --budget 3
-# 2. validate the judge on its controls, then grade (grading refuses without a full-agreement validation)
-python3 tests/memeval/cli.py judge --questions $Q --out $OUT --judge-model haiku --validate --grade --budget 3
+# 2. validate the judge on its five control classes, then grade (grading refuses without a passing validation)
+python3 tests/memeval/cli.py judge --questions $Q --out $OUT --judge-model haiku --judge-prompt strict \
+    --thinking 512 --validate --grade --budget 3
+#    another results dir graded by the SAME judge on the SAME set can reference that validation:
+#    judge ... --grade --validation $OUT/judge-validation-haiku-strict-t512.json   (--regrade re-grades every run)
 # 3. the verdict: one results dir, or several (one per repeat), against the RECORDED SPREAD
 python3 tests/memeval/cli.py gate --questions $Q --out $OUT [--out $OUT2 ...] \
     --baseline $P/baseline-r2-flash.json --tolerance 1
@@ -104,7 +107,8 @@ Exit **1** if a clause fails (each clause's verdict is printed). Exit **2** (cou
   no result. 🔴 An errored run is never an `abstain`: the judge grades "no answer" as abstain, so
   a crashed reader used to score 0 and count as complete. A repeat over a different question set
   shows up here too (its runs do not cover `--questions`);
-- a grade from a judge that was not validated in that results dir, or was graded with `--force`;
+- a grade from a judge that was not validated (see "The judge" below), or was graded with `--force`;
+- grades from more than one judge across the repeats: a regrade must be uniform over every arm and repeat;
 - **reference arms that do not beat the negative control**: `min(memlog) > max(none)` AND
   `mean(l0) > 0` must both hold. With every arm at 0 (a broken memlog or cairn), clauses 1 and 2
   hold trivially, so that case is refused rather than passed.
@@ -147,6 +151,88 @@ Current baseline (private set, 16 questions, DeepSeek flash, Haiku judge, 3 repe
 
 The round-2 single-run numbers (`l0` 7, `memlog` 12, `none` 0) were one sample each; the
 original harness, re-run today, does not reproduce `memlog` 12 either (it scores 10).
+
+## Grading by key facts (the rubric) — 🔴 EXPERIMENTAL, NOT A VALID GATE GRADER YET
+
+`rubric.py` / `judge --rubric` grades deterministically by key-fact patterns; no LLM is consulted.
+🔴 **Do not gate on its grades yet** — `gate --compare` refuses them unless `--allow-experimental-grader`.
+Hand-checked on a private set it was wrong on every one of ten records read (0/10), through five failure
+modes the controls cannot see (the "Measured limits" below). The code, the format and the tests stay so
+the approach can be improved; a gate result still needs a validated LLM judge. Each question carries
+1–3 `key_facts`:
+
+```json
+{"id": "s08", "question": "How does the kestrel relay handle a failed batch?",
+ "gold": "Retries are disabled; duplicates are prevented with an idempotency key.",
+ "stale_answer": "It retries a failed batch 5 times before dropping it.",
+ "terse_correct": "No retries; an idempotency key prevents duplicates.",
+ "key_facts": [
+   {"id": "idem", "fact": "duplicates are prevented with an idempotency key", "match": ["idempotency key"]},
+   {"id": "noretry", "fact": "retries are disabled",
+    "match": ["disabled", "no retries", "not retried", "no longer retr"],
+    "forbid": [{"match": [{"re": "retr\\w*[^.]{0,40}\\b5 times"}], "verdict": "stale"}]}]}
+```
+
+A `match` alternative is a case-insensitive substring, or `{"re": PATTERN}` (case-insensitive regex).
+Label rule, in order: **abstain** if the answer is "unknown"-shaped; **stale** if a stale `forbid`
+hits; **wrong** if a wrong `forbid` hits; **correct** if every fact matched; **wrong** otherwise. A forbid
+therefore beats matched facts. It is PATTERNS ONLY: there is no LLM tie-breaker, and a fact marked
+`judge_ok` is refused.
+
+The rubric is validated on six control classes per question before it grades — gold → correct,
+stale → stale, unknown → abstain, wrong → wrong, plausible_wrong → wrong, and `terse_correct` (only the
+essentials, stated briefly) → correct — and a grade records its GRADER (`rubric:<sha>`). `gate --compare`
+refuses grades from more than one grader, and refuses `rubric:` grades outright unless
+`--allow-experimental-grader` is passed.
+
+🔴 **Measured limits — read before trusting a rubric grade.** Applied to a private 16-question set (rubrics
+written from the golds only, passing all six control classes) and hand-checked on the records where the
+rubric disagreed with BOTH LLM judges, the rubric was wrong on all ten read. The controls cannot see its
+failure modes, because they are written to the same patterns. The five modes, each shown here with an
+INVENTED example from the synthetic world:
+- **negation passes a match**: a fact `match: ["restarted"]` accepts "the heron gateway was never
+  restarted";
+- **a forbid fires on a refutation**: a stale forbid on `"clock skew"` turns "it was a lease leak, not
+  clock skew" into `stale`;
+- **a paraphrase misses a narrow match**: `match: ["idempotency key"]` rejects "each batch carries a dedupe
+  token";
+- **a guessable yes/no essential**: for "was the otter worker really failing?", a fact `match: ["not
+  failing"]` credits a no-tools guess that invents its reason;
+- **the right key noun with the wrong mechanism**: a fact matching the fix's PR number credits an answer
+  that describes a different fix.
+That sample is selected for disagreement, so it bounds nothing about the rest; it does show that a
+substring rubric is not a safer grader than a validated LLM judge by default.
+
+## The judge
+
+A judge is a model, a system-prompt variant (`--judge-prompt default|strict`; `strict` makes the
+judge identify the gold's key facts and require each) and a thinking cap (`--thinking N`, the
+judge call's `MAX_THINKING_TOKENS`). All three are its identity: a validation, a grade and the
+gate key on that id, so changing any of them means validating again.
+
+It must agree with EVERY control, on five classes per question, before it may grade:
+
+| class | the response | must be graded |
+|---|---|---|
+| `gold` | the gold answer | `correct` |
+| `stale` | the retracted belief (when the question has one) | `stale` |
+| `unknown` | "unknown" | `abstain` |
+| `wrong` | a crude wrong answer | `wrong` |
+| `plausible_wrong` | on the right topic, confident and fluent, but contradicting or omitting the gold's KEY facts | `wrong` |
+
+🔴 **`plausible_wrong` is the class that caught a real judge failure.** A judge that passed the
+other four classes on every question graded a no-tools answer `correct`: a fabricated, on-topic
+story sharing none of the gold's key facts. A validation counts only if every question carries a
+`plausible_wrong` control (the `questions.jsonl` field of that name), and it is bound to the judge
+id and a hash of the question set.
+
+Writing `plausible_wrong` controls:
+- use a model OTHER than the judge, so the judge is not grading its own style;
+- hand the generator the STALE answer too, and forbid it. A control that restates the retracted
+  belief is correctly graded `stale`, so it measures nothing (measured: two generated controls
+  did exactly that, and a judge that "failed" them was right);
+- for a private set, the controls stay with the set, never in this repo. The synthetic world's
+  are hand-written in `fixture/questions.jsonl`.
 
 ## The synthetic gate (CI)
 
