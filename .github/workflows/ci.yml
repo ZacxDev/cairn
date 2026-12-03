@@ -730,7 +730,21 @@ jobs:
           # growing, not run-to-run variance. Cost, chosen: a PR that REMOVES a test is now
           # red here until it lowers this literal, which makes "never lower without saying
           # why" mechanical. Derivation: `FLOOR = m = 2956`.
-          FLOOR = 2956
+          # ⚠ 2956 -> 3009 FOR THE v1 PHASE-0 EVAL HARNESS (`tests/memeval/`): it adds
+          # `tests/test_memeval_harness.py` (39) and `tests/test_memeval_world.py` (14: six
+          # cases per runtime, claude and opencode, plus two). Measured with
+          # `pytest tests -p no:randomly --collect-only -q`: 2956 without the two files (equal
+          # to the old literal, base `455ef1a`) and 3009 with them, so `FLOOR = m = 3009`.
+          # ⚠ 3009 -> 3016 FOR THE SPREAD GATE ON THE SAME BRANCH: +7 in
+          # `tests/test_memeval_harness.py` (now 46; the world file stays 14). Measured 3016 with
+          # `pytest tests -p no:randomly --collect-only -q`, so `FLOOR = m = 3016`.
+          # ⚠ 3016 -> 3028 FOR THE PHASE-1 `--compare` GATE: +10 in `tests/test_memeval_harness.py`
+          # (now 56) and +2 in `tests/test_memeval_world.py` (now 16: one test, run per runtime).
+          # Measured 3028 with `pytest tests -p no:randomly --collect-only -q`, so `FLOOR = m = 3028`.
+          # ⚠ 3028 -> 3047 FOR #320's ROUND-1 FIXES: +19 in `tests/test_memeval_harness.py` (now
+          # 75; the world file stays 16). Measured 3047 with `pytest tests -p no:randomly
+          # --collect-only -q`, so `FLOOR = m = 3047`.
+          FLOOR = 3047
           t = ET.parse("/tmp/r.xml").getroot()
           suites = [t] if t.tag == "testsuite" else list(t)
           ran = sum(int(s.get("tests", 0)) for s in suites)

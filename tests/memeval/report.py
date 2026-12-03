@@ -1,0 +1,373 @@
+"""Aggregate graded runs: tables, and the regression GATE's verdict.
+
+The gate's result line is aggregate only — correct counts per (arm, model) — so it is the
+one output of a private-set run that may be quoted outside the results directory.
+"""
+from __future__ import annotations
+
+import json
+import statistics as st
+from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from .arms import ARMS
+
+ABBREV = {"correct": "C", "stale": "S", "wrong": "W", "abstain": "A", "ungraded": "?", "unparsed": "!"}
+
+
+def load(runs: Path) -> list[dict]:
+    out = []
+    for f in sorted(Path(runs).glob("*.json")):
+        if f.name.endswith(".grade.json") or f.name.startswith("judge-validation"):
+            continue
+        rec = json.loads(f.read_text())
+        g = f.with_name(f.name[:-len(".json")] + ".grade.json")
+        gd = json.loads(g.read_text()) if g.exists() else {}
+        rec["label"] = gd.get("label", "ungraded")
+        rec["judge"] = gd.get("judge")
+        rec["judge_validated"] = gd.get("validated") is True
+        rec["judge_forced"] = gd.get("forced") is True
+        out.append(rec)
+    return out
+
+
+def unvouchable(r: dict) -> bool:
+    """A run the gates cannot read as a measurement: ungraded, an unparsed grade, or a run that
+    ERRORED — a nonzero `rc`, `is_error`, or no result at all.
+
+    🔴 AN ERRORED RUN IS NOT AN ABSTAIN. The judge is handed "(no answer: run ended without a
+    result)" for such a run and grades it `abstain`, so a broken reader (a reference arm whose tool
+    is missing, a runtime that crashed) scored 0 and counted as COMPLETE — and a relative gate
+    then vouched for whatever it was compared with."""
+    return (r.get("label") in ("ungraded", "unparsed") or r.get("rc") != 0
+            or bool(r.get("is_error")) or not r.get("result"))
+
+
+def _pct(n, d):
+    return f"{100 * n / d:.0f}%" if d else "-"
+
+
+def table(recs, keyf, keys, title) -> str:
+    lines = [f"### {title}", "", "| " + " | ".join(["group", "n", "correct", "stale", "wrong", "abstain",
+                                                       "mean $", "mean turns", "mean wall s"]) + " |",
+             "|" + "---|" * 9]
+    groups = defaultdict(list)
+    for r in recs:
+        groups[keyf(r)].append(r)
+    for k in keys:
+        g = groups.get(k, [])
+        if not g:
+            continue
+        n = len(g)
+        c = lambda lab: sum(r["label"] == lab for r in g)  # noqa: E731
+        lines.append("| " + " | ".join([
+            " / ".join(k) if isinstance(k, tuple) else str(k), str(n),
+            f"{c('correct')} ({_pct(c('correct'), n)})", _pct(c("stale"), n), _pct(c("wrong"), n),
+            _pct(c("abstain"), n), f"{st.mean((r['cost'] or 0.0) for r in g):.4f}",
+            f"{st.mean((r['turns'] or 0) for r in g):.1f}", f"{st.mean(r['wall_s'] for r in g):.0f}"]) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def render(recs: list[dict], qs: dict[str, dict], per_question: bool = True) -> str:
+    """Markdown. `per_question=False` drops the per-question table, whose row ids would
+    tie a private set's questions to outcomes — the form to use for anything shared."""
+    models = sorted({r["model"] for r in recs})
+    arms = [a for a in ARMS if any(r["arm"] == a for r in recs)]
+    out = [table(recs, lambda r: (r["arm"], r["model"]), [(x, m) for m in models for x in arms], "Arm x model")]
+    cats = sorted({q["category"] for q in qs.values()})
+    out.append(table(recs, lambda r: (qs[r["qid"]]["category"], r["arm"]),
+                     [(c, x) for c in cats for x in arms], "Category x arm (all models)"))
+    if per_question:
+        out.append(f"### Per question (label per arm, {' | '.join(models)})\n")
+        out.append("| q | cat | in L0 | " + " | ".join(arms) + " |\n|" + "---|" * (3 + len(arms)))
+        by = {(r["qid"], r["arm"], r["model"]): r["label"] for r in recs}
+        for qid in sorted(qs):
+            q = qs[qid]
+            cells = [" ".join(ABBREV.get(by.get((qid, x, m), "?"), "?") for m in models) for x in arms]
+            out.append(f"| {qid} | {q['category']} | {'yes' if q.get('answer_in_cairn') else 'no'} | "
+                       + " | ".join(cells) + " |")
+    total = sum((r["cost"] or 0.0) for r in recs)
+    out.append(f"\nrun spend: ${total:.4f} over {len(recs)} runs")
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- the gate
+
+@dataclass
+class GateRow:
+    arm: str
+    model: str
+    correct: int
+    n: int
+    expected: int | None
+    ok: bool
+    why: str
+
+
+def parse_expect(s: str) -> dict[tuple[str, str], int]:
+    """`l0@flash=7,memlog@flash=12,none@flash=0` (an entry without `@model` applies to every model)."""
+    out: dict[tuple[str, str], int] = {}
+    for part in filter(None, (p.strip() for p in s.split(","))):
+        k, _, v = part.partition("=")
+        arm, _, model = k.partition("@")
+        if arm not in ARMS or not v.strip().lstrip("-").isdigit():
+            raise ValueError(f"bad --expect entry {part!r}")
+        out[(arm, model or "*")] = int(v)
+    return out
+
+
+def gate(recs: list[dict], qids: set[str], expect: dict[tuple[str, str], int], tolerance: int) -> tuple[int, list[GateRow]]:
+    """`(exit, rows)`. Exit 0 = PASS, 1 = a score left its band, 2 = could not vouch.
+
+    🔴 THE NEGATIVE CONTROL IS NOT A TOLERANCE BAND. The `none` arm must score EXACTLY 0
+    for every model, whatever `--expect` says — a no-tools model answering correctly means
+    the questions leak their answers or the tools leaked into that arm.
+
+    🔴 EXIT 2 IS "COULD NOT VOUCH", NEVER A PASS: a group whose run count is not the
+    question count (a missing or budget-skipped run), or any run left ungraded/unparsed,
+    makes every score in the table unreadable as a measurement.
+    """
+    groups: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in recs:
+        if r["qid"] in qids:
+            groups[(r["arm"], r["model"])].append(r)
+    rows: list[GateRow] = []
+    vouch = bool(groups)
+    for (arm, model), g in sorted(groups.items()):
+        c = sum(r["label"] == "correct" for r in g)
+        bad = [r for r in g if unvouchable(r)]
+        exp = expect.get((arm, model), expect.get((arm, "*")))
+        why, ok = "", True
+        if len(g) != len(qids) or bad:
+            vouch, ok = False, False
+            why = f"COULD NOT VOUCH: {len(g)}/{len(qids)} runs, {len(bad)} ungraded/unparsed/errored"
+        elif arm == "none" and c != 0:
+            ok, why = False, "negative control scored above 0"
+        elif exp is not None and abs(c - exp) > tolerance:
+            ok, why = False, f"outside {exp}±{tolerance}"
+        rows.append(GateRow(arm, model, c, len(g), exp, ok, why))
+    for (arm, model) in expect:
+        if model != "*" and (arm, model) not in groups:
+            vouch = False
+            rows.append(GateRow(arm, model, 0, 0, expect[(arm, model)], False, "COULD NOT VOUCH: no runs"))
+    if not vouch:
+        return 2, rows
+    return (0 if all(r.ok for r in rows) else 1), rows
+
+
+# --------------------------------------------------------------------------- the spread gate
+#
+# 🔴 ONE RUN AGAINST ONE NUMBER IS NOT A GATE. Measured on the private 16-question set with one
+# model, the same arm scored 12 in one run and 10, 10 and 10 in three later runs (two of them
+# through the ORIGINAL harness), and per-question outcomes flipped in both directions between
+# runs. So a baseline is a RECORDED SPREAD over N repeats, and a candidate — one run or the mean
+# of several — is compared against that spread.
+
+def _repeat_scores(recs: list[dict], qids: set[str]) -> dict[tuple[str, str], tuple[int, int, int]]:
+    """(arm, model) -> (correct, runs, ungraded-or-unparsed) for ONE repeat."""
+    out: dict[tuple[str, str], list[dict]] = defaultdict(list)
+    for r in recs:
+        if r["qid"] in qids:
+            out[(r["arm"], r["model"])].append(r)
+    return {k: (sum(r["label"] == "correct" for r in g), len(g),
+                sum(unvouchable(r) for r in g)) for k, g in out.items()}
+
+
+def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
+    """`{"<arm>@<model>": {"runs": [...], "mean", "min", "max"}, "n_questions": N, "repeats": R}`.
+
+    Refuses (ValueError) a repeat with a missing, ungraded or unparsed run, and an (arm, model)
+    not measured in EVERY repeat: a spread over unequal samples is not a spread."""
+    per = [_repeat_scores(r, qids) for r in repeats]
+    keys = set().union(*per) if per else set()
+    base: dict = {"n_questions": len(qids), "repeats": len(repeats)}
+    for k in sorted(keys):
+        runs = []
+        for i, p in enumerate(per):
+            if k not in p:
+                raise ValueError(f"{k[0]}@{k[1]} is missing from repeat {i + 1}")
+            c, n, bad = p[k]
+            if n != len(qids) or bad:
+                raise ValueError(f"{k[0]}@{k[1]} repeat {i + 1}: {n}/{len(qids)} runs, {bad} ungraded/unparsed/errored")
+            runs.append(c)
+        base[f"{k[0]}@{k[1]}"] = {"runs": runs, "mean": round(sum(runs) / len(runs), 3),
+                                  "min": min(runs), "max": max(runs)}
+    return base
+
+
+@dataclass
+class SpreadRow:
+    arm: str
+    model: str
+    runs: list[int]
+    mean: float | None
+    band: tuple[float, float] | None
+    ok: bool
+    why: str
+
+
+def gate_spread(repeats: list[list[dict]], qids: set[str], baseline: dict, tolerance: float
+                ) -> tuple[int, list[SpreadRow]]:
+    """`(exit, rows)` — the candidate is one run or N repeats; its per-(arm, model) MEAN must lie in
+    `[baseline.min - tolerance, baseline.max + tolerance]`.
+
+    * `none` is never a band: EVERY candidate repeat must score exactly 0.
+    * exit 2 (could not vouch) for: a candidate repeat with a missing/ungraded/unparsed run; a
+      baseline for a different question count; no (arm, model) shared with the baseline.
+    * an (arm, model) the candidate measured but the baseline lacks is listed, never gated; one the
+      baseline has but the candidate did not measure is "not measured" and exits 2 — a candidate
+      that measured only `none` must not pass a baseline holding three arms.
+    """
+    if baseline.get("n_questions") != len(qids):
+        return 2, [SpreadRow("*", "*", [], None, None, False,
+                             f"COULD NOT VOUCH: baseline is over {baseline.get('n_questions')} questions, "
+                             f"this set has {len(qids)}")]
+    per = [_repeat_scores(r, qids) for r in repeats]
+    keys = sorted(set().union(*per)) if per else []
+    rows: list[SpreadRow] = []
+    vouch, gated = True, 0
+    for k in keys:
+        name = f"{k[0]}@{k[1]}"
+        runs, bad = [], False
+        for p in per:
+            c, n, nb = p.get(k, (0, 0, 0))
+            bad |= n != len(qids) or nb > 0
+            runs.append(c)
+        mean = sum(runs) / len(runs)
+        b = baseline.get(name)
+        if bad:
+            vouch = False
+            rows.append(SpreadRow(k[0], k[1], runs, mean, None, False,
+                                  "COULD NOT VOUCH: a repeat has missing, ungraded, unparsed or errored runs"))
+            continue
+        if k[0] == "none":
+            gated += 1
+            ok = all(c == 0 for c in runs)
+            rows.append(SpreadRow(k[0], k[1], runs, mean, (0, 0), ok, "" if ok else "negative control scored above 0"))
+            continue
+        if b is None:
+            rows.append(SpreadRow(k[0], k[1], runs, mean, None, True, "no baseline: reported, not gated"))
+            continue
+        gated += 1
+        lo, hi = b["min"] - tolerance, b["max"] + tolerance
+        ok = lo <= mean <= hi
+        rows.append(SpreadRow(k[0], k[1], runs, mean, (lo, hi), ok, "" if ok else f"mean outside [{lo:g}, {hi:g}]"))
+    measured = {f"{a}@{m}" for a, m in keys}
+    for name in sorted(k for k in baseline if "@" in k and k not in measured):
+        a, _, m = name.partition("@")
+        vouch = False
+        rows.append(SpreadRow(a, m, [], None, None, False, "COULD NOT VOUCH: not measured"))
+    if not vouch or not gated:
+        return 2, rows
+    return (0 if all(r.ok for r in rows) else 1), rows
+
+
+def render_spread(code: int, rows: list[SpreadRow]) -> str:
+    lines = ["| arm | model | correct per repeat | mean | band | verdict |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        band = "-" if r.band is None else ("0 exactly" if r.arm == "none" else f"[{r.band[0]:g}, {r.band[1]:g}]")
+        mean = "-" if r.mean is None else f"{r.mean:.2f}"
+        lines.append(f"| {r.arm} | {r.model} | {', '.join(map(str, r.runs)) or '-'} | {mean} | {band} | "
+                     f"{r.why or 'ok'} |")
+    lines.append({0: "GATE: PASS", 1: "GATE: FAIL", 2: "GATE: COULD NOT VOUCH"}[code])
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- the relative gate
+#
+# Phase 1's exit criterion (d), as the operator chose it: RELATIVE, over N repeats of ONE run
+# (same day, same question set, same model, same judge), so drift between days cancels out.
+# The memlog spread is measured WITHIN the run (max − min over its repeats), never taken from a
+# recorded baseline: "same day" is the point.
+
+COMPARE_ARMS = ("l0", "l2", "both", "memlog", "none")
+
+
+@dataclass
+class CompareResult:
+    code: int
+    model: str | None
+    means: dict[str, float]
+    runs: dict[str, list[int]]
+    clauses: list[tuple[str, bool, str]]   # (name, ok, detail)
+    why: str = ""
+
+
+def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = None) -> CompareResult:
+    """Exit 0 only if ALL hold, over the repeats:
+      (1) mean(l2) >= mean(memlog) − (max(memlog) − min(memlog))
+      (2) mean(both) >= mean(l0)
+      (3) none == 0 in EVERY repeat.
+    Exit 2 (could not vouch): no repeats; the same results dir passed twice; more than one model;
+    any of the five arms missing from a repeat; a repeat with a missing, ungraded, unparsed or
+    ERRORED run (`unvouchable`); a grade from a judge that was not validated or was `--force`d;
+    or reference arms that do not beat the negative control — `min(memlog) > max(none)` and
+    `mean(l0) > 0` must both hold, because every arm at 0 satisfies clauses 1 and 2 trivially."""
+    def refuse(why: str, model=None) -> CompareResult:
+        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}")
+
+    if not repeats:
+        return refuse("no repeats")
+    if dirs is not None:
+        real = [str(Path(d).resolve()) for d in dirs]
+        if len(set(real)) != len(real):
+            return refuse("the same results dir was passed more than once; repeats must be distinct runs")
+    for i, rep in enumerate(repeats):
+        loose = [r["key"] for r in rep if r["qid"] in qids and r.get("label") != "ungraded"
+                 and (not r.get("judge_validated") or r.get("judge_forced"))]
+        if loose:
+            return refuse(f"repeat {i + 1}: {len(loose)} grade(s) from an unvalidated or --force judge")
+    per = [_repeat_scores(r, qids) for r in repeats]
+    models = {m for p in per for (_, m) in p}
+    if len(models) != 1:
+        return refuse(f"expected ONE model across the repeats, found {sorted(models) or 'none'}")
+    model = models.pop()
+    runs: dict[str, list[int]] = {}
+    for arm in COMPARE_ARMS:
+        runs[arm] = []
+        for i, p in enumerate(per):
+            if (arm, model) not in p:
+                return refuse(f"arm {arm} is missing from repeat {i + 1}", model)
+            c, n, bad = p[(arm, model)]
+            if n != len(qids) or bad:
+                return refuse(f"{arm} repeat {i + 1}: {n}/{len(qids)} runs, {bad} ungraded/unparsed/errored", model)
+            runs[arm].append(c)
+    mean = {a: sum(v) / len(v) for a, v in runs.items()}
+    if not (min(runs["memlog"]) > max(runs["none"]) and mean["l0"] > 0):
+        return refuse(f"the reference arms do not beat the negative control (memlog {runs['memlog']}, "
+                      f"l0 {runs['l0']}, none {runs['none']}): min(memlog) > max(none) and mean(l0) > 0 "
+                      "are required, or a broken reader makes both clauses pass trivially", model)
+    spread = max(runs["memlog"]) - min(runs["memlog"])
+    floor = mean["memlog"] - spread
+    c1 = mean["l2"] >= floor
+    c2 = mean["both"] >= mean["l0"]
+    c3 = all(c == 0 for c in runs["none"])
+    clauses = [
+        ("l2 >= memlog - spread", c1, f"{mean['l2']:.2f} vs {mean['memlog']:.2f} - {spread} = {floor:.2f}"),
+        ("both >= l0", c2, f"{mean['both']:.2f} vs {mean['l0']:.2f}"),
+        ("none == 0 every repeat", c3, ", ".join(map(str, runs["none"]))),
+    ]
+    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses)
+
+
+def render_compare(r: CompareResult) -> str:
+    if r.code == 2 and not r.clauses:
+        return f"{r.why}\nGATE: COULD NOT VOUCH"
+    lines = [f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
+    lines += [f"| {a} | {', '.join(map(str, r.runs[a]))} | {r.means[a]:.2f} |" for a in COMPARE_ARMS]
+    lines += ["", "| clause | verdict | detail |", "|---|---|---|"]
+    lines += [f"| {n} | {'ok' if ok else 'FAIL'} | {d} |" for n, ok, d in r.clauses]
+    lines.append({0: "GATE: PASS", 1: "GATE: FAIL"}[r.code])
+    return "\n".join(lines)
+
+
+def render_gate(code: int, rows: list[GateRow], tolerance: int) -> str:
+    lines = ["| arm | model | correct | expected | verdict |", "|---|---|---|---|---|"]
+    for r in rows:
+        exp = "-" if r.expected is None else f"{r.expected} ±{tolerance}"
+        if r.arm == "none":
+            exp = "0 exactly"
+        lines.append(f"| {r.arm} | {r.model} | {r.correct}/{r.n} | {exp} | {'ok' if r.ok else r.why} |")
+    lines.append({0: "GATE: PASS", 1: "GATE: FAIL", 2: "GATE: COULD NOT VOUCH"}[code])
+    return "\n".join(lines)
