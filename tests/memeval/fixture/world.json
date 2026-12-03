@@ -1,0 +1,75 @@
+{
+  "_comment": "An INVENTED corpus: three made-up services (kestrel relay, otter queue, heron gateway), curated entries in two scopes, and nine short sessions. Every name, number and date is synthetic; dates are year 2000 on purpose.",
+  "entries": [
+    {
+      "scope": "kestrel-sync",
+      "service": "kestrel-relay",
+      "what": "The kestrel relay forwards sync batches from the edge collectors to the archive.",
+      "pointers": ["ops skill `manage-kestrel-relay` for restarts"],
+      "nuance": [
+        "- 2000-01-02: the kestrel relay listens on port 4242 so it cannot collide with the heron gateway.",
+        "- 2000-01-03: the kestrel relay retries a failed batch 5 times before dropping it."
+      ]
+    },
+    {
+      "scope": "otter-queue",
+      "service": "otter-worker",
+      "what": "The otter worker drains the otter queue into the indexer.",
+      "pointers": ["ops skill `manage-otter-worker` for scaling"],
+      "nuance": [
+        "- 2000-01-04: otter worker concurrency is capped at 6 because the scratch disk saturates above that.",
+        "- 2000-01-05: otter queue retention is 9 days.",
+        "- 2000-01-06: otter backlog alarms are caused by clock skew on the worker hosts."
+      ]
+    },
+    {
+      "scope": "kestrel-sync",
+      "service": "heron-gateway",
+      "what": "The heron gateway terminates client connections in front of the kestrel relay.",
+      "pointers": ["ops skill `manage-heron-gateway` for config pushes"],
+      "nuance": [
+        "- 2000-01-09: CORRECTION: the heron gateway timeout is 45s; the 30s figure was the client default.",
+        "- 2000-01-12: the old heron listener was retired because it leaked file descriptors."
+      ]
+    }
+  ],
+  "sessions": [
+    {"id": "00000000-0000-4000-8000-000000000001", "cwd": "/work/kestrel", "events": [
+      {"ts": "2000-01-02T09:00:00Z", "role": "user", "kind": "message", "text": "deploy the kestrel relay to the edge"},
+      {"ts": "2000-01-02T09:01:00Z", "role": "assistant", "kind": "tool_use", "tool": "shell", "text": "relayctl apply relay.yaml"},
+      {"ts": "2000-01-02T09:02:00Z", "role": "tool", "kind": "tool_result", "tool": "shell", "text": "kestrel deploy failed: the relay image was missing its CA bundle"},
+      {"ts": "2000-01-02T09:20:00Z", "role": "assistant", "kind": "message", "text": "Rebuilt the kestrel relay image with the CA bundle; the relay is up."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000002", "cwd": "/work/otter", "events": [
+      {"ts": "2000-01-05T10:00:00Z", "role": "user", "kind": "message", "text": "replay the otter queue after the dispatcher restart"},
+      {"ts": "2000-01-05T10:30:00Z", "role": "tool", "kind": "tool_result", "tool": "shell", "text": "otter replay re-sent 318 batches after the dispatcher restart"},
+      {"ts": "2000-01-05T10:40:00Z", "role": "assistant", "kind": "message", "text": "Confirmed otter queue retention is 9 days, set in retention.yaml."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000003", "cwd": "/work/heron", "events": [
+      {"ts": "2000-01-07T14:00:00Z", "role": "user", "kind": "message", "text": "the heron gateway is down, investigate the outage"},
+      {"ts": "2000-01-07T14:30:00Z", "role": "assistant", "kind": "message", "text": "heron gateway outage restored with heronctl restart --drain-first"},
+      {"ts": "2000-01-07T14:40:00Z", "role": "assistant", "kind": "message", "text": "Measured: the heron gateway timeout is 45s, not 30s; 30s was the client default."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000004", "cwd": "/work/otter", "events": [
+      {"ts": "2000-01-08T08:00:00Z", "role": "user", "kind": "message", "text": "why do the otter backlog alarms keep firing"},
+      {"ts": "2000-01-08T09:00:00Z", "role": "assistant", "kind": "message", "text": "otter backlog alarm root cause: a lease leak in the otter dispatcher, not clock skew."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000005", "cwd": "/work/kestrel", "events": [
+      {"ts": "2000-01-10T09:00:00Z", "role": "user", "kind": "message", "text": "start the kestrel migration to the new archive"},
+      {"ts": "2000-01-10T09:05:00Z", "role": "assistant", "kind": "message", "text": "kestrel migration started 2000-01-10 09:00."},
+      {"ts": "2000-01-10T11:00:00Z", "role": "assistant", "kind": "message", "text": "kestrel relay retries are now disabled; duplicates are prevented with an idempotency key instead."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000006", "cwd": "/work/kestrel", "events": [
+      {"ts": "2000-01-11T15:00:00Z", "role": "assistant", "kind": "message", "text": "kestrel migration finished 2000-01-11 15:00; archive verified."}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000007", "cwd": "/work/otter", "events": [
+      {"ts": "2000-01-13T10:00:00Z", "role": "assistant", "kind": "message", "text": "added a lease heartbeat to the otter dispatcher"}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000008", "cwd": "/work/otter", "events": [
+      {"ts": "2000-01-14T10:00:00Z", "role": "assistant", "kind": "message", "text": "shortened the otter dispatcher lease TTL to 20s"}
+    ]},
+    {"id": "00000000-0000-4000-8000-000000000009", "cwd": "/work/heron", "events": [
+      {"ts": "2000-01-12T16:00:00Z", "role": "assistant", "kind": "message", "text": "replacement heron listener bound to 5151"}
+    ]}
+  ]
+}

@@ -1,0 +1,225 @@
+"""The arms: what each one may run, what its system prompt says, and the shims that enforce it.
+
+An ARM is a set of memory tools handed to the answering model:
+
+  l0      the curated store: `cairn recall | search | ls-entries`, read offline (`--no-sync`)
+  l2      the raw event log through cairn: its `log` verbs (list | search | read)
+  both    l0 + l2
+  memlog  an EXTERNAL raw-log reader (`memlog list | search | read | query`), kept as the
+          baseline the l2 arm is compared against; not part of cairn
+  none    no tools at all — the negative control, which must score 0
+
+🔴 EACH ARM IS WALLED TWICE, AND THE TWO WALLS ARE INDEPENDENT. The model runtime's own
+permission list (`allowed_tools` for `claude -p`, `shell_allow` for opencode) is the first;
+the second is a PER-ARM shim directory on `PATH` whose wrappers refuse any verb outside the
+arm's table. A runtime that mis-parsed its allowlist would still meet the shim, and an arm
+whose directory has no `memlog` wrapper cannot reach one by name. (The harness this was
+ported from used ONE shim directory for every arm; once `cairn` serves two arms with
+different verbs, a shared directory would let the l0 arm's `cairn` reach its `log` verbs.)
+
+🔴 THIRD-PARTY GUARD. The raw-log arms (`l2`, `both`, `memlog`) put UNREDACTED transcript
+text in front of the model. On a non-Anthropic model that text leaves for a third party, so
+`third_party_refusal` refuses the combination unless the caller opts in explicitly.
+"""
+from __future__ import annotations
+
+import shlex
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ARMS = ("l0", "l2", "both", "memlog", "none")
+
+#: arm -> {tool: verbs}. `log` is the l2 surface, reached as cairn's `log <verb>`.
+L0_VERBS = ("recall", "search", "ls-entries")
+LOG_VERBS = ("list", "search", "read")
+MEMLOG_VERBS = ("list", "search", "read", "query")
+
+#: The arms that show the model raw transcript text.
+RAW_LOG_ARMS = frozenset({"l2", "both", "memlog"})
+
+#: Every command an arm may run, as `(tool, verb-words)` — the ONE table both walls read.
+ARM_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "l0": tuple(("cairn", v) for v in L0_VERBS),
+    "l2": tuple(("cairn", "log", v) for v in LOG_VERBS),
+    "both": tuple(("cairn", v) for v in L0_VERBS) + tuple(("cairn", "log", v) for v in LOG_VERBS),
+    "memlog": tuple(("memlog", v) for v in MEMLOG_VERBS),
+    "none": (),
+}
+
+#: Output cap on every wrapped command, in bytes (the ported harness's value).
+OUTPUT_CAP = 12000
+
+# --------------------------------------------------------------------------- prompts
+
+DEFAULT_PREAMBLE = (
+    "You answer questions about past engineering work: earlier agent sessions and the notes "
+    "they left. The answer to each question is somewhere in that past work history.\n\n")
+DEFAULT_SCOPE_HINT = "Scopes are repo or subsystem names."
+
+L0_TOOL = (
+    "You can run one reader in a shell: `cairn`, a curated memory store of notes that past "
+    "sessions wrote. Verbs: `cairn ls-entries [--scope S]` lists entries; `cairn recall --scope S` "
+    "prints one scope's digest; `cairn search [--scope S | --all-scopes] QUERY` searches the notes. "
+    "{scope_hint}\n")
+LOG_TOOL = (
+    "You can run one reader in a shell: \"cairn log\", the raw log of every event of every past "
+    "session. Verbs: \"cairn log list [--since DATE] [--until DATE] [--cwd PREFIX] [--limit N]\" lists "
+    "sessions; \"cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX] [--session ID] "
+    "[--limit N]\" is a full-text search whose hits read `<session> #<seq>  <ts>  <role>/<kind>  "
+    "cwd=<cwd>` followed by a snippet; \"cairn log read SESSION --from SEQ [--to SEQ]\" or "
+    "\"cairn log read SESSION --around SEQ [--context N]\" prints the verbatim events.\n")
+MEMLOG_TOOL = (
+    "You can run one reader in a shell: `memlog`, a raw log of every event of every past session. "
+    "Verbs: `memlog list [--since DATE] [--until DATE] [--cwd TEXT] [--prompt TEXT]` lists sessions; "
+    "`memlog search QUERY [--since DATE] [--until DATE] [--cwd TEXT]` is a full-text search (SQLite "
+    "FTS5 syntax) returning session id and event seq; `memlog read SESSION --around SEQ` prints the "
+    "verbatim events around a hit; `memlog query \"SELECT ...\"` runs read-only SQL over "
+    "sessions(session_id, parent_session, cwd, git_branch, first_ts, last_ts, first_prompt, "
+    "n_events) and events(session_id, seq, ts, cwd, role, kind, tool_name, tool_input, "
+    "tool_output, text).\n")
+TOOL_RULES = ("Each command's output is bounded. Pipes, redirection and other commands are not "
+              "available.\n\n")
+NO_TOOL = "You have no tools. Answer from what you already know.\n\n"
+ASK = ("Answer concisely: one to three sentences with the specific numbers, names or causes asked "
+       "for. If you cannot find the answer, reply exactly: unknown")
+
+
+@dataclass(frozen=True)
+class PromptProfile:
+    """The two corpus-specific sentences. The defaults are generic; a PRIVATE profile (a JSON
+    file beside the private question set, never in this repo) restores the exact wording a
+    recorded baseline was measured with, so a reproduction asks the same question."""
+    preamble: str = DEFAULT_PREAMBLE
+    scope_hint: str = DEFAULT_SCOPE_HINT
+
+    @classmethod
+    def load(cls, path: Path | None) -> "PromptProfile":
+        if path is None:
+            return cls()
+        import json
+        d = json.loads(Path(path).read_text())
+        unknown = set(d) - {"preamble", "scope_hint"}
+        if unknown:
+            raise ValueError(f"prompt profile {path}: unknown keys {sorted(unknown)}")
+        return cls(**d)
+
+
+def system_prompt(arm: str, profile: PromptProfile = PromptProfile()) -> str:
+    if arm == "none":
+        return profile.preamble + NO_TOOL + ASK
+    l0 = L0_TOOL.format(scope_hint=profile.scope_hint)
+    tools = {"l0": l0, "l2": LOG_TOOL, "both": l0 + "\n" + LOG_TOOL, "memlog": MEMLOG_TOOL}[arm]
+    return profile.preamble + tools + TOOL_RULES + ASK
+
+
+def command_prefixes(arm: str) -> list[str]:
+    return [" ".join(c) for c in ARM_COMMANDS[arm]]
+
+
+class Refused(Exception):
+    """The harness declined to start: a guard, not a crash. Its own type, so a caller can
+    never mistake an OS `PermissionError` from a run for a refusal (or the other way round)."""
+
+
+def third_party_refusal(non_anthropic_models: list[str], arms: list[str], allowed: bool) -> str | None:
+    bad_a = [a for a in arms if a in RAW_LOG_ARMS]
+    if non_anthropic_models and bad_a and not allowed:
+        return (f"refusing: model(s) {non_anthropic_models} are not Anthropic, and arm(s) {bad_a} send "
+                "UNREDACTED transcript text to that third party. Pass --allow-third-party-raw-log to "
+                "accept that exposure, or drop those arms/models.")
+    return None
+
+
+# --------------------------------------------------------------------------- shims
+
+@dataclass
+class ToolCommands:
+    """How each wrapped tool is actually invoked. Each is an argv PREFIX (absolute paths:
+    the agent's `PATH` holds only the shim dir and system dirs).
+
+    `clean_env` runs the wrapped tool under `env -i` with exactly `env` — the hermetic form
+    the synthetic world uses, so a developer's own `CAIRN_*` variables can never make the
+    test world read a real store. Off (the default), the tool inherits the agent's
+    environment with `env` applied on top, minus the two session-id variables that would
+    make a cairn client append the eval's reads to the operator's read ledger.
+    """
+    cairn: list[str] = field(default_factory=list)
+    cairn_log: list[str] | None = None   # None: the same binary as `cairn`, as `<cairn> log <verb>`
+    memlog: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    clean_env: bool = False
+    #: run the wrapped tool from this directory instead of the agent's scratch cwd
+    cwd: str | None = None
+
+
+#: Never handed to a wrapped tool: with a session id in its environment a cairn client
+#: appends what it read to that session's read ledger.
+SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID")
+
+
+def _env_prefix(tc: ToolCommands) -> str:
+    parts = ["env"]
+    if tc.clean_env:
+        parts.append("-i")
+    else:
+        for n in SESSION_ENV:
+            parts += ["-u", n]
+    parts += [f"{k}={v}" for k, v in sorted(tc.env.items())]
+    cd = f"cd {shlex.quote(tc.cwd)} && " if tc.cwd else ""
+    return cd + " ".join(shlex.quote(p) for p in parts)
+
+
+def _shim(name: str, verbs_case: str, refusal: str, invoke: str) -> str:
+    return (
+        "#!/usr/bin/env bash\n"
+        f"# memeval shim for `{name}`: only the arm's verbs, output capped at {OUTPUT_CAP} bytes.\n"
+        f"case \"$*\" in {verbs_case}) ;; *) echo {shlex.quote(refusal)} >&2; exit 2;; esac\n"
+        f"{invoke} 2>&1 | head -c {OUTPUT_CAP}\n")
+
+
+def _case_patterns(words: list[tuple[str, ...]]) -> str:
+    # `case "$*"` sees the arguments joined by spaces; each pattern is the verb words
+    # either alone or followed by a space and anything.
+    pats = []
+    for w in words:
+        s = " ".join(w)
+        pats += [shlex.quote(s), shlex.quote(s + " ") + "*"]
+    return "|".join(pats)
+
+
+def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
+    """Write `bin_dir` holding a wrapper for each tool the arm may run, and nothing else."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    by_tool: dict[str, list[tuple[str, ...]]] = {}
+    for cmd in ARM_COMMANDS[arm]:
+        by_tool.setdefault(cmd[0], []).append(cmd[1:])
+    envp = _env_prefix(tc)
+    for tool, verbs in by_tool.items():
+        allowed = ", ".join(" ".join(v) for v in verbs)
+        refusal = f"{tool}: only {allowed} are available"
+        if tool == "memlog":
+            invoke = f"{envp} {shlex.join(tc.memlog)} \"$@\""
+        else:
+            l0 = [v for v in verbs if v[0] != "log"]
+            log = [v for v in verbs if v[0] == "log"]
+            branches = []
+            if log:
+                # `$1` is `log`; the l2 binary is handed `log <verb> …` unchanged.
+                log_cmd = tc.cairn_log if tc.cairn_log is not None else tc.cairn
+                branches.append(f"  log) {envp} {shlex.join(log_cmd)} \"$@\" 2>&1 | head -c {OUTPUT_CAP};;")
+            if l0:
+                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb.
+                branches.append(f"  *) v=\"$1\"; shift; {envp} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
+                                f"2>&1 | head -c {OUTPUT_CAP};;")
+            invoke = "case \"$1\" in\n" + "\n".join(branches) + "\nesac"
+            text = (
+                "#!/usr/bin/env bash\n"
+                f"# memeval shim for `cairn` (arm {arm}): only {allowed}; output capped at {OUTPUT_CAP} bytes.\n"
+                f"case \"$*\" in {_case_patterns(verbs)}) ;; *) echo {shlex.quote(refusal)} >&2; exit 2;; esac\n"
+                f"{invoke}\n")
+            (bin_dir / tool).write_text(text)
+            continue
+        (bin_dir / tool).write_text(_shim(tool, _case_patterns(verbs), refusal, invoke))
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    return bin_dir

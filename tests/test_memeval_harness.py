@@ -1,0 +1,410 @@
+"""The memory-eval harness's isolation pins, walls and accounting — no model, no runtime.
+
+Each isolation test drives the REAL call site with `subprocess.run` replaced by a recorder,
+so removing a flag from the source turns exactly that test red. The shim tests execute the
+generated wrappers for real.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from memeval import arms as A
+from memeval import backends as B
+from memeval import cli
+from memeval import judge as J
+from memeval import report as R
+from memeval import runner as RU
+from memeval import verify as V
+from memeval.spend import spent_in
+
+HAIKU = B.resolve_model("haiku")
+FLASH = B.resolve_model("flash")
+
+
+class Recorder:
+    def __init__(self, stdout=""):
+        self.calls = []
+        self.stdout = stdout
+
+    def __call__(self, argv, **kw):
+        self.calls.append((list(argv), kw))
+        return subprocess.CompletedProcess(argv, 0, stdout=self.stdout, stderr="")
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1]
+
+
+# ------------------------------------------------------------------ claude -p isolation
+
+@pytest.mark.parametrize("arm", A.ARMS)
+def test_every_arm_is_isolated(arm):
+    argv = B.claude_argv(["claude"], arm, "m", "q?", "SP")
+    assert _flag(argv, "--setting-sources") == ""
+    for f in ("--strict-mcp-config", "--no-session-persistence"):
+        assert f in argv, (arm, f)
+    assert _flag(argv, "--system-prompt") == "SP"
+    assert _flag(argv, "--max-turns") == str(B.MAX_TURNS)
+    deny = argv[argv.index("--disallowedTools") + 1:argv.index("--tools")]
+    assert deny == B.DENY
+    assert {"Read", "Grep", "Glob", "Write", "Edit", "WebFetch", "WebSearch", "Agent"} <= set(deny)
+
+
+def test_tool_allowlists_per_arm_are_exactly_these():
+    assert _flag(B.claude_argv(["claude"], "none", "m", "q", "SP"), "--tools") == ""
+    assert "--allowedTools" not in B.claude_argv(["claude"], "none", "m", "q", "SP")
+    assert B.allowed_tools("l0") == ["Bash(cairn recall:*)", "Bash(cairn search:*)", "Bash(cairn ls-entries:*)"]
+    assert B.allowed_tools("l2") == ["Bash(cairn log list:*)", "Bash(cairn log search:*)", "Bash(cairn log read:*)"]
+    assert B.allowed_tools("both") == B.allowed_tools("l0") + B.allowed_tools("l2")
+    assert B.allowed_tools("memlog") == ["Bash(memlog list:*)", "Bash(memlog search:*)",
+                                         "Bash(memlog read:*)", "Bash(memlog query:*)"]
+    argv = B.claude_argv(["claude"], "l2", "m", "q", "SP")
+    assert _flag(argv, "--tools") == "Bash" and argv[argv.index("--allowedTools") + 1:] == B.allowed_tools("l2")
+
+
+def test_run_claude_closes_stdin_and_confines_PATH_to_the_arm_shims(tmp_path, monkeypatch):
+    rec = Recorder()
+    monkeypatch.setattr(B.subprocess, "run", rec)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "leak")
+    B.run_claude(B.Binaries(claude=["claude"]), HAIKU, "l0", "q?", "SP", tmp_path, tmp_path / "bin-l0", {})
+    (argv, kw), = rec.calls
+    assert kw.get("stdin") is subprocess.DEVNULL
+    assert kw["env"]["PATH"] == f"{tmp_path / 'bin-l0'}:{B.SYSTEM_PATH}"
+    assert "CLAUDE_CODE_SESSION_ID" not in kw["env"]
+
+
+def test_the_judge_has_no_tools_and_stdin_closed(tmp_path, monkeypatch):
+    rec = Recorder(stdout=json.dumps({"result": "correct", "total_cost_usd": 0.001}))
+    monkeypatch.setattr(J.subprocess, "run", rec)
+    assert J.call_judge("p", tmp_path / "j", HAIKU, B.Binaries(claude=["claude"])) == ("correct", 0.001)
+    (argv, kw), = rec.calls
+    assert _flag(argv, "--tools") == "" and _flag(argv, "--setting-sources") == ""
+    assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
+    assert kw.get("stdin") is subprocess.DEVNULL
+
+
+def test_judge_label_parsing():
+    assert J.parse_label("correct") == "correct"
+    assert J.parse_label("**Stale**.") == "stale"
+    assert J.parse_label("Grade: abstain") == "abstain"
+    assert J.parse_label("I think it is fine") == "unparsed"
+
+
+# ------------------------------------------------------------------ prompts
+
+def test_system_prompts_name_only_their_own_tools():
+    p = {a: A.system_prompt(a) for a in A.ARMS}
+    for text in p.values():
+        assert text.startswith(A.DEFAULT_PREAMBLE) and text.endswith(A.ASK)
+    assert "cairn log" not in p["l0"] and "memlog" not in p["l0"]
+    assert "cairn ls-entries" not in p["l2"] and "memlog" not in p["l2"]
+    assert "cairn log search" in p["both"] and "cairn recall" in p["both"]
+    assert "cairn" not in p["memlog"]
+    assert "cairn" not in p["none"] and "memlog" not in p["none"]
+
+
+def test_a_prompt_profile_replaces_exactly_the_two_corpus_sentences(tmp_path):
+    f = tmp_path / "profile.json"
+    f.write_text(json.dumps({"preamble": "PRE-SENTINEL\n\n", "scope_hint": "SCOPE-SENTINEL"}))
+    prof = A.PromptProfile.load(f)
+    assert A.system_prompt("l0", prof) == A.system_prompt("l0").replace(
+        A.DEFAULT_PREAMBLE, "PRE-SENTINEL\n\n").replace(A.DEFAULT_SCOPE_HINT, "SCOPE-SENTINEL")
+    f.write_text(json.dumps({"preambel": "typo"}))
+    with pytest.raises(ValueError):
+        A.PromptProfile.load(f)
+
+
+# ------------------------------------------------------------------ third-party guard
+
+def test_non_anthropic_models_are_refused_on_raw_log_arms_unless_opted_in(tmp_path, capsys):
+    for arm in ("l2", "both", "memlog"):
+        assert A.third_party_refusal(["flash"], [arm], False)
+    assert A.third_party_refusal(["flash"], ["l0", "none"], False) is None
+    assert A.third_party_refusal([], ["memlog"], False) is None
+    assert A.third_party_refusal(["flash"], ["memlog"], True) is None
+    qf = tmp_path / "q.jsonl"
+    qf.write_text(json.dumps({"id": "x", "question": "q"}) + "\n")
+    assert cli.main(["run", "--questions", str(qf), "--models", "flash", "--arms", "l2",
+                     "--out", str(tmp_path / "o")]) == 2
+    assert "UNREDACTED" in capsys.readouterr().err
+    assert not (tmp_path / "o").exists(), "a refused run must not start (nor create its out dir)"
+
+
+def test_the_opencode_call_site_refuses_too(tmp_path):
+    """The second wall: the function that IS the third-party path refuses on its own."""
+    for arm in ("l2", "both", "memlog"):
+        with pytest.raises(B.ThirdPartyRefused):
+            B.run_opencode(B.Binaries(opencode=["opencode"]), FLASH, arm, "q", "SP",
+                           tmp_path / arm, tmp_path / "bin", {}, allow_third_party_raw_log=False)
+
+
+# ------------------------------------------------------------------ opencode isolation
+
+def _sandbox(tmp_path, arm="l2"):
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"openrouter": {"type": "api", "key": "KEY-SENTINEL-123"}}))
+    base = tmp_path / "run" / f"r01.{arm}.flash"
+    env = B.opencode_sandbox(base, arm, FLASH.model_id, "SYSTEM-PROMPT-SENTINEL", 25,
+                             tmp_path / f"bin-{arm}", auth, {"MEMLOG_DB": "/x"})
+    return base, env
+
+
+def test_every_opencode_config_and_data_dir_is_inside_the_scratch_dir(tmp_path):
+    base, env = _sandbox(tmp_path)
+    for k in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "PWD"):
+        assert env[k].startswith(str(base) + "/"), k
+    assert env["PATH"] == f"{tmp_path / 'bin-l2'}:{B.SYSTEM_PATH}"
+
+
+def test_the_provider_key_is_passed_in_env_and_never_written(tmp_path):
+    base, env = _sandbox(tmp_path)
+    assert env["OPENROUTER_API_KEY"] == "KEY-SENTINEL-123"
+    for f in base.rglob("*"):
+        if f.is_file():
+            assert "KEY-SENTINEL-123" not in f.read_text()
+
+
+def test_the_opencode_config_denies_everything_then_allows_only_the_arms_verbs(tmp_path):
+    base, _ = _sandbox(tmp_path)
+    cfg = json.loads((base / "home/.config/opencode/opencode.json").read_text())
+    assert cfg["plugin"] == [] and cfg["mcp"] == {} and cfg["instructions"] == []
+    perms = cfg["agents"]["evalarm"]["permissions"]
+    assert perms == [{"action": "*", "resource": "*", "effect": "deny"}] + [
+        {"action": "shell", "resource": r, "effect": "allow"}
+        for r in ("cairn log list*", "cairn log search*", "cairn log read*")]
+    assert cfg["agents"]["evalarm"]["steps"] == 25
+    none_base, _ = _sandbox(tmp_path, "none")
+    cfg = json.loads((none_base / "home/.config/opencode/opencode.json").read_text())
+    assert cfg["agents"]["evalarm"]["permissions"] == [{"action": "*", "resource": "*", "effect": "deny"}]
+
+
+def test_the_opencode_allowlist_per_arm_is_exactly_these():
+    """Pinned on its own because the end-to-end suite CANNOT see it widen: the arm's shim
+    refuses the extra verb, so a widened opencode wall still produces the designed labels
+    (measured: the l0-widened-to-both mutant survived the world suite)."""
+    assert {a: B.shell_allow(a) for a in A.ARMS} == {
+        "l0": ["cairn recall*", "cairn search*", "cairn ls-entries*"],
+        "l2": ["cairn log list*", "cairn log search*", "cairn log read*"],
+        "both": ["cairn recall*", "cairn search*", "cairn ls-entries*",
+                 "cairn log list*", "cairn log search*", "cairn log read*"],
+        "memlog": ["memlog list*", "memlog search*", "memlog read*", "memlog query*"],
+        "none": [],
+    }
+
+
+def test_the_system_prompt_is_the_agent_markdown_body(tmp_path):
+    base, _ = _sandbox(tmp_path)
+    md = (base / "home/.config/opencode/agent/evalarm.md").read_text()
+    assert md.startswith("---\n") and md.rstrip().endswith("SYSTEM-PROMPT-SENTINEL")
+
+
+def test_run_opencode_is_standalone_with_stdin_closed(tmp_path, monkeypatch):
+    rec = Recorder()
+    monkeypatch.setattr(B.subprocess, "run", rec)
+    auth = tmp_path / "auth.json"
+    auth.write_text(json.dumps({"openrouter": {"key": "k"}}))
+    B.run_opencode(B.Binaries(opencode=["opencode"], opencode_auth=auth), FLASH, "l0", "q?", "SP",
+                   tmp_path / "r", tmp_path / "bin", {}, allow_third_party_raw_log=False)
+    (argv, kw), = rec.calls
+    assert argv[:3] == ["opencode", "run", "--standalone"] and argv[-1] == "q?"
+    assert kw.get("stdin") is subprocess.DEVNULL
+
+
+def test_parse_events_collects_tools_final_text_cost_and_steps():
+    lines = [
+        json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "shell", "state": {
+            "status": "error", "input": {"command": "cat /etc/hostname"}, "error": "Permission denied: shell"}}}),
+        json.dumps({"type": "tool_use", "part": {"type": "tool", "tool": "shell", "state": {
+            "status": "completed", "input": {"command": "cairn log search x"}, "output": "no matches"}}}),
+        json.dumps({"type": "step_finish", "part": {"type": "step-finish", "cost": 0.0012,
+                                                     "tokens": {"input": 100, "output": 20, "cache": {"read": 50}}}}),
+        json.dumps({"type": "text", "part": {"type": "text", "text": "first"}}),
+        json.dumps({"type": "text", "part": {"type": "text", "text": "final answer"}}),
+        json.dumps({"type": "step_finish", "part": {"type": "step-finish", "cost": 0.0003, "tokens": {"input": 10}}}),
+        "not json",
+    ]
+    r = B.parse_events(lines)
+    assert r["result"] == "final answer" and r["turns"] == 2
+    assert abs(r["cost"] - 0.0015) < 1e-9
+    assert r["tokens"] == {"input": 110, "output": 20, "reasoning": 0, "cache_read": 50}
+    assert [t["is_error"] for t in r["tools"]] == [True, False]
+
+
+# ------------------------------------------------------------------ shims (executed for real)
+
+def _echo_tool(tmp_path) -> list[str]:
+    """A stand-in tool that prints its argv and two environment variables."""
+    f = tmp_path / "echo_tool.py"
+    f.write_text("import os, sys\nprint('ARGV', sys.argv[1:])\n"
+                 "print('SID', os.environ.get('CLAUDE_CODE_SESSION_ID'), 'HOME', os.environ.get('HOME'))\n")
+    return [sys.executable, str(f)]
+
+
+def _shims(tmp_path, arm, **kw):
+    tool = _echo_tool(tmp_path)
+    tc = A.ToolCommands(cairn=tool, memlog=tool, env={"HOME": "/home-sentinel"}, **kw)
+    return A.make_shims(tmp_path / f"bin-{arm}", arm, tc)
+
+
+def _sh(bin_dir, cmd, **env):
+    e = {"PATH": f"{bin_dir}:{B.SYSTEM_PATH}", **env}
+    return subprocess.run(["bash", "-c", cmd], env=e, capture_output=True, text=True, timeout=60)
+
+
+def test_each_arm_gets_a_wrapper_for_exactly_its_own_tools(tmp_path):
+    got = {arm: sorted(p.name for p in _shims(tmp_path, arm).iterdir()) for arm in A.ARMS}
+    assert got == {"l0": ["cairn"], "l2": ["cairn"], "both": ["cairn"], "memlog": ["memlog"], "none": []}
+
+
+@pytest.mark.parametrize("arm,allowed,refused", [
+    ("l0", ["cairn search x", "cairn recall --scope s", "cairn ls-entries"],
+     ["cairn log search x", "cairn sync", "cairn put x", "cairn searchx"]),
+    ("l2", ["cairn log search x", "cairn log list", "cairn log read S --from 1"],
+     ["cairn search x", "cairn log query x", "cairn log", "cairn recall --scope s"]),
+    ("both", ["cairn search x", "cairn log read S --around 3"], ["cairn sync", "cairn log delete S"]),
+    ("memlog", ["memlog search x", "memlog query \"SELECT 1\""], ["memlog index", "memlog"]),
+])
+def test_the_shim_wall_admits_the_arms_verbs_and_refuses_the_rest(tmp_path, arm, allowed, refused):
+    b = _shims(tmp_path, arm)
+    for cmd in allowed:
+        p = _sh(b, cmd)
+        assert "ARGV" in p.stdout, (cmd, p.stderr)
+    for cmd in refused:
+        p = _sh(b, cmd)
+        assert p.returncode == 2 and "ARGV" not in p.stdout and "only" in p.stderr, (cmd, p.stdout, p.stderr)
+
+
+def test_the_l0_shim_forces_no_sync_and_the_l2_shim_passes_log_through(tmp_path):
+    p = _sh(_shims(tmp_path, "both"), "cairn search --all-scopes x")
+    assert "ARGV ['search', '--no-sync', '--all-scopes', 'x']" in p.stdout
+    p = _sh(_shims(tmp_path, "both"), "cairn log search x --limit 3")
+    assert "ARGV ['log', 'search', 'x', '--limit', '3']" in p.stdout
+
+
+def test_the_shim_strips_the_session_id_and_applies_its_env(tmp_path):
+    p = _sh(_shims(tmp_path, "l0"), "cairn search x", CLAUDE_CODE_SESSION_ID="sess-leak", HOME="/agent-home")
+    assert "SID None HOME /home-sentinel" in p.stdout
+
+
+def test_the_shim_caps_output(tmp_path):
+    f = tmp_path / "big.py"
+    f.write_text("print('x' * 50000)\n")
+    tc = A.ToolCommands(cairn=[sys.executable, str(f)])
+    p = _sh(A.make_shims(tmp_path / "bin", "l0", tc), "cairn search x")
+    assert len(p.stdout) == A.OUTPUT_CAP
+
+
+# ------------------------------------------------------------------ accounting
+
+def test_an_unknown_cost_is_charged_the_max_seen_not_zero(tmp_path):
+    b = RU.Budget(cap=1.0)
+    b.add(0.30)
+    b.add(0.10)
+    b.add(None)
+    assert b.spent == pytest.approx(0.70)
+    assert B.parse_stream([])["cost"] is None       # no result event -> unknown
+    (tmp_path / "a.l0.m.json").write_text(json.dumps({"cost": 0.25}))
+    (tmp_path / "b.l0.m.json").write_text(json.dumps({"cost": None}))
+    (tmp_path / "a.l0.m.grade.json").write_text(json.dumps({"cost": 0.01}))
+    (tmp_path / "judge-validation-haiku.json").write_text(json.dumps({"cost": 0.1}))
+    assert spent_in(tmp_path) == pytest.approx(0.25 + 0.25 + 0.01 + 0.1)
+
+
+def test_grading_is_refused_without_a_full_agreement_validation(tmp_path, capsys):
+    qf = tmp_path / "q.jsonl"
+    qf.write_text(json.dumps({"id": "x", "question": "q", "gold": "g", "wrong_answer": "w"}) + "\n")
+    out = tmp_path / "runs"
+    out.mkdir()
+    assert cli.main(["judge", "--questions", str(qf), "--out", str(out), "--grade"]) == 2
+    (out / "judge-validation-haiku.json").write_text(json.dumps({"judge": HAIKU.model_id, "n": 3, "agree": 2}))
+    assert not J.validated(out, HAIKU)
+    (out / "judge-validation-haiku.json").write_text(json.dumps({"judge": HAIKU.model_id, "n": 3, "agree": 3}))
+    assert J.validated(out, HAIKU)
+    assert not J.validated(out, B.resolve_model("sonnet")), "a validation is per judge model"
+
+
+# ------------------------------------------------------------------ the gate
+
+def _recs(arm, labels, model="m"):
+    return [{"qid": f"q{i}", "arm": arm, "model": model, "label": lab} for i, lab in enumerate(labels)]
+
+
+QIDS = {f"q{i}" for i in range(4)}
+
+
+def test_the_gate_band_is_inclusive_at_the_tolerance_and_red_one_past_it():
+    recs = _recs("l0", ["correct"] * 3 + ["wrong"]) + _recs("none", ["abstain"] * 4)
+    assert R.gate(recs, QIDS, R.parse_expect("l0=2,none=0"), 1)[0] == 0      # 3 vs 2±1
+    assert R.gate(recs, QIDS, R.parse_expect("l0=4,none=0"), 1)[0] == 0      # 3 vs 4±1
+    assert R.gate(recs, QIDS, R.parse_expect("l0=1,none=0"), 1)[0] == 1      # 3 vs 1±1
+    assert R.gate(recs, QIDS, R.parse_expect("l0@m=5,none=0"), 1)[0] == 1    # 3 vs 5±1
+
+
+def test_the_negative_control_must_be_exactly_zero_whatever_is_expected():
+    recs = _recs("none", ["correct"] + ["abstain"] * 3)
+    code, rows = R.gate(recs, QIDS, R.parse_expect("none=1"), 1)
+    assert code == 1 and rows[0].why == "negative control scored above 0"
+
+
+def test_the_gate_cannot_vouch_for_a_missing_or_ungraded_run():
+    assert R.gate(_recs("l0", ["correct"] * 3), QIDS, {}, 1)[0] == 2
+    assert R.gate(_recs("l0", ["correct"] * 3 + ["ungraded"]), QIDS, {}, 1)[0] == 2
+    assert R.gate(_recs("l0", ["correct"] * 3 + ["unparsed"]), QIDS, {}, 1)[0] == 2
+    assert R.gate(_recs("l0", ["correct"] * 4), QIDS, R.parse_expect("memlog@m=3"), 1)[0] == 2
+    assert R.gate([], QIDS, {}, 1)[0] == 2
+
+
+def test_parse_expect_rejects_unknown_arms():
+    with pytest.raises(ValueError):
+        R.parse_expect("cairn=7")     # the ported harness's arm name; here it is `l0`
+    assert R.parse_expect("l0@flash=7, none=0") == {("l0", "flash"): 7, ("none", "*"): 0}
+
+
+# ------------------------------------------------------------------ question checks
+
+def test_in_cairn_requires_every_token_in_ONE_entry():
+    corpus = [("a/x.md", "the zebra copy missed 31 parcels, 4.5 GB"), ("b/y.md", "parcelId=99")]
+    assert V.in_cairn(["31 parcels", "4.5 gb"], corpus)
+    assert not V.in_cairn(["31 parcels", "parcelId=99"], corpus)
+    assert not V.in_cairn([], corpus)
+
+
+def test_quote_verification_is_verbatim_and_case_sensitive(tmp_path):
+    db = tmp_path / "e.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE events(session_id, text, tool_input, tool_output)")
+    c.execute("INSERT INTO events VALUES ('s1', 'Port 4242 is zebra', NULL, NULL)")
+    c.commit()
+    assert V.quote_in_session_db(c, "s1", "Port 4242")
+    assert not V.quote_in_session_db(c, "s1", "port 4242")
+    assert not V.quote_in_session_db(c, "s1", "Port%zebra")
+    assert not V.quote_in_session_db(c, "s1", "Port 42_2")
+
+
+def test_a_session_quote_with_no_source_is_unchecked_never_ok():
+    q = {"id": "x", "category": "episodic", "question": "q", "gold": "g", "stale_answer": None,
+         "wrong_answer": "w", "cairn_tokens": [], "provenance": [{"session": "s", "quote": "z"}],
+         "answer_in_cairn": False}
+    row, = V.check([q], [])
+    assert row["provenance_ok"] == [None] and not V.ok(row)
+
+
+def test_secret_scan_flags_tokens_and_addresses():
+    assert V.secrets_in({"gold": "use ghp_" + "a" * 30})
+    assert V.secrets_in({"gold": "mail someone@example.com"})
+    assert not V.secrets_in({"gold": "NodePort 31999 on a test host"})
+
+
+def test_model_specs_resolve():
+    assert (FLASH.backend, FLASH.anthropic) == ("opencode", False)
+    assert B.resolve_model("claude:some-model") == B.Model("some-model", "claude", "some-model")
+    with pytest.raises(ValueError):
+        B.resolve_model("gpt")
+    assert os.path.basename(B.resolve_model("opencode:prov/x/y-z").key) == "y-z"
