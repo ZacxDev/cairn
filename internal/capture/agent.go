@@ -21,11 +21,17 @@ import (
 
 // Agent is one capture run's configuration.
 type Agent struct {
-	ClaudeRoot   string
-	OpencodeDirs []string
-	Runner       OpencodeRunner
-	LedgerDir    string
-	Routing      client.Routing
+	ClaudeRoot string
+	// ForeignClaudeRoots is `-foreign-claude-root`: more Claude Code projects roots, each holding
+	// sessions that ran on ANOTHER filesystem (a container's volume, read from the host). They are
+	// discovered and shipped exactly like [Agent.ClaudeRoot]'s, with one difference: the `cwd` such a
+	// session recorded names a directory on the machine it RAN on, so it is never resolved here
+	// ([claudeSession.Foreign]).
+	ForeignClaudeRoots []string
+	OpencodeDirs       []string
+	Runner             OpencodeRunner
+	LedgerDir          string
+	Routing            client.Routing
 	// OwnerRoutes is `-route-origin-owner`: where a session that recorded no scope goes when the
 	// repo it ran in has that `origin` owner and the routing table does not name the repo's scope
 	// ([Decide]). Nil routes no owner.
@@ -214,14 +220,13 @@ func (a *Agent) Run() (Summary, error) {
 	var sum Summary
 	// Git's answers are cached for ONE run: an unsettled one (no git to ask) must be asked again.
 	a.repoCache = nil
-	if a.ClaudeRoot != "" {
-		sessions, err := discoverClaude(a.ClaudeRoot)
-		if err != nil {
-			return sum, err
-		}
-		for _, cs := range sessions {
-			a.isolate(cs.Root, &sum, func() error { return a.runClaude(cs, &sum) })
-		}
+	sessions, refused, err := a.claudeSessions()
+	if err != nil {
+		return sum, err
+	}
+	sum.Refused += refused
+	for _, cs := range sessions {
+		a.isolate(cs.Root, &sum, func() error { return a.runClaude(cs, &sum) })
 	}
 	seen := map[string]bool{}
 	for _, dir := range a.OpencodeDirs {
@@ -847,7 +852,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 	// ledger line landed. F1 reaches routing as `res.F1`, for this run only ([DecideRun]).
 	ss.V = union(ss.V, res.Declare)
 	ss.Declared = union(ss.Declared, res.Declare)
-	if len(ss.V) == 0 && ss.Dir == "" {
+	if len(ss.V) == 0 && ss.Dir == "" && !cs.Foreign {
 		ss.Dir = claudeCwd(cs.Streams["main"])
 	}
 

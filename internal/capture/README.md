@@ -137,6 +137,17 @@ session is placed by its repo, first match wins (`decideByRepo`):
 3. **The default instance**, as before — also for a session with no recorded directory, a directory
    that is gone or is not a git repo, or a repo with no `origin`.
 
+**A session found under a `-foreign-claude-root DIR`** (repeatable, `--run` and `--dry-run`) records
+NO directory, so an empty-`V` one reaches rule 3. Such a root holds sessions that ran on ANOTHER
+filesystem — a container's volume read from the host — and the `cwd` they recorded is a path THERE:
+asked of this host it is either absent or, by coincidence, a different repository whose `origin`
+owner would route the session (`TestAForeignSessionsCwdIsNeverResolvedOnThisHost`). A session that
+recorded a scope is placed by its scopes, as everywhere. An unreadable foreign root refuses only
+itself (`refused=`, logged by path) where an unreadable `-claude-root` fails the run
+(`TestAnUnreadableForeignRootRefusesOnlyItself`), and a session id already found under an earlier
+root is skipped and logged rather than interleaved into one stream
+(`TestASessionIdIsCapturedFromTheFirstRootOnly`).
+
 A session that recorded ANY scope is placed by its scopes alone; the repo is not consulted
 (`TestARecordedScopeIsNeverOverruledByTheRepo`).
 

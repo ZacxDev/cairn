@@ -1,0 +1,46 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestARunShipsEveryForeignClaudeRoot is the binary's wiring of `-foreign-claude-root`: repeated,
+// each root's sessions reach the worker beside the host root's, and a missing root is no sessions,
+// not a failure (a volume removed between two passes).
+func TestARunShipsEveryForeignClaudeRoot(t *testing.T) {
+	p := newRunPod(t, true)
+	home, tokenFile, env := runWorld(t, runToken)
+	var roots []string
+	for i, id := range []string{"s-pod-a", "s-pod-b"} {
+		root := filepath.Join(home, fmt.Sprintf("volume-%d", i), "projects")
+		proj := filepath.Join(root, "-work")
+		if err := os.MkdirAll(proj, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var b strings.Builder
+		for j := 0; j <= i+1; j++ { // 2 and 3 records: distinct from the host session's 5
+			fmt.Fprintf(&b, `{"type":"user","sessionId":%q,"cwd":"/work","message":{"role":"user","content":"line %d"}}`+"\n", id, j)
+		}
+		if err := os.WriteFile(filepath.Join(proj, id+".jsonl"), []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, "-foreign-claude-root", root)
+	}
+	roots = append(roots, "-foreign-claude-root", filepath.Join(home, "gone", "projects"))
+	args := append([]string{"--run", "-host", "host-a", "-worker", p.url, "-capture-token-file", tokenFile}, roots...)
+	var errb bytes.Buffer
+	if code := run(args, &bytes.Buffer{}, &errb, env); code != exitOK {
+		t.Fatalf("exit %d: %s", code, errb.String())
+	}
+	for id, want := range map[string]int{"s-0001": 5, "s-pod-a": 2, "s-pod-b": 3} {
+		recs, err := p.arc.ReadStream(id, "main")
+		if err != nil || len(recs) != want {
+			t.Fatalf("%s: stored %d records (%v), want %d\n%s", id, len(recs), err, want, errb.String())
+		}
+	}
+}

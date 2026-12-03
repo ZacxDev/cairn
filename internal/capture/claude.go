@@ -19,6 +19,62 @@ type claudeSession struct {
 	Root    string
 	Streams map[string]string // stream name → path ("main", "subagent:<id>")
 	Blobs   map[string]string // blob name (relative to the session dir) → path
+	// Foreign is a session found under a `-foreign-claude-root`: it ran on another filesystem, so
+	// its recorded `cwd` is never resolved on this one and a session that recorded no scope is
+	// placed on the default instance ([decideByRepo]'s rule 3).
+	//
+	// 🔴 RESOLVING IT HERE WOULD ASK THE WRONG MACHINE. A container's `/work/repo` is a path on the
+	// container's filesystem; asked of the host it is either absent (the zero Repo — harmless) or,
+	// by coincidence, a DIFFERENT repository the host happens to hold at that path, whose `origin`
+	// owner would then route the session. Not reading it removes the coincidence instead of hoping
+	// the path is absent.
+	Foreign bool
+}
+
+// claudeSessions is every root session under [Agent.ClaudeRoot] and then each of
+// [Agent.ForeignClaudeRoots], in that order, and how many foreign roots were refused.
+//
+// 🔴 THE HOST ROOT FAILS THE RUN; A FOREIGN ROOT FAILS ONLY ITSELF. An unreadable host root is what
+// it always was (the run's error). A foreign root is a volume another system creates and deletes —
+// a container removed between two passes takes its volume with it — so one that cannot be read is
+// logged and counted as one refusal, and every other session still ships. A root that does not
+// exist is no sessions, as for the host root.
+//
+// 🔴 A SESSION ID IS CAPTURED FROM THE FIRST ROOT THAT HOLDS IT. The state is keyed by id; two roots
+// holding one id (a copied volume) would otherwise interleave two files' offsets in one stream. The
+// later copy is logged and skipped.
+func (a *Agent) claudeSessions() ([]claudeSession, int, error) {
+	var out []claudeSession
+	if a.ClaudeRoot != "" {
+		s, err := discoverClaude(a.ClaudeRoot)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = s
+	}
+	seen := map[string]bool{}
+	for _, cs := range out {
+		seen[cs.Root] = true
+	}
+	refused := 0
+	for _, root := range a.ForeignClaudeRoots {
+		s, err := discoverClaude(root)
+		if err != nil {
+			a.logf("refused claude root %s: %v", root, err)
+			refused++
+			continue
+		}
+		for _, cs := range s {
+			if seen[cs.Root] {
+				a.logf("skipped %s under %s: the session id is already captured from another root", cs.Root, root)
+				continue
+			}
+			seen[cs.Root] = true
+			cs.Foreign = true
+			out = append(out, cs)
+		}
+	}
+	return out, refused, nil
 }
 
 // discoverClaude lists every root session under a Claude Code projects root.

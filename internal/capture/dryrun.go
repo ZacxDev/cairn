@@ -26,14 +26,12 @@ import (
 // scope names are what `V` is made of. A tool name, a title, a path or a message never reaches the
 // output — the test plants a sentinel in every string field and greps for it.
 func (a *Agent) DryRun(w io.Writer) error {
-	if a.ClaudeRoot != "" {
-		sessions, err := discoverClaude(a.ClaudeRoot)
-		if err != nil {
-			return err
-		}
-		for _, cs := range sessions {
-			a.dryClaude(w, cs)
-		}
+	sessions, _, err := a.claudeSessions()
+	if err != nil {
+		return err
+	}
+	for _, cs := range sessions {
+		a.dryClaude(w, cs)
 	}
 	seen := map[string]bool{}
 	for _, dir := range a.OpencodeDirs {
@@ -166,7 +164,7 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 	res := d.Result()
 	v := res.V
 	dir := ""
-	if len(res.Declare) == 0 { // what `--run` persists as `V` — F1's `*` does not stop it reading the cwd
+	if len(res.Declare) == 0 && !cs.Foreign { // what `--run` persists as `V` — F1's `*` does not stop it reading the cwd
 		dir = claudeCwd(cs.Streams["main"])
 	}
 	fmt.Fprintf(w, "claude %s streams=%d records=%d blobs=%d refused=%d classes=%s redactions=%s v=[%s] decision=%s\n",
