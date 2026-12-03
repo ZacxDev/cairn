@@ -67,12 +67,24 @@ func parseForeignRoot(v string) (owner, dir string, err error) {
 	return owner, filepath.Clean(v), nil
 }
 
-// ParseForeignRoots checks every `-foreign-claude-root` value up front, so a malformed one is a
-// usage error before anything is read.
-func ParseForeignRoots(values []string) error {
+// ParseForeignRoots checks every `-foreign-claude-root` value up front, against the
+// `-foreign-root-base` it must lie beneath, so a malformed one is a usage error before anything is
+// read. Roots without a base, or a base that is not absolute, are refused.
+func ParseForeignRoots(values []string, base string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	if base == "" || !filepath.IsAbs(base) {
+		return fmt.Errorf("-foreign-claude-root needs -foreign-root-base: the absolute, operator-owned directory every foreign root lies beneath")
+	}
 	for _, v := range values {
-		if _, _, err := parseForeignRoot(v); err != nil {
+		_, dir, err := parseForeignRoot(v)
+		if err != nil {
 			return err
+		}
+		rel, err := filepath.Rel(filepath.Clean(base), dir)
+		if err != nil || checkRel(filepath.ToSlash(rel)) != nil {
+			return fmt.Errorf("-foreign-claude-root %q is not beneath -foreign-root-base %s", v, base)
 		}
 	}
 	return nil
@@ -173,44 +185,66 @@ type projectsRoot struct {
 	base string // the path it was opened from: for logs, and to name files relative to it
 }
 
-// openRootFn is [os.OpenRoot], a variable only so a test can see that a run opens each projects
-// root ONCE ([openProjectsRoot] is its only caller).
+// openRootFn is [os.OpenRoot], a variable only so a test can see every open of a projects root
+// ([openProjectsRoot] and [rootFromDir] are its only callers).
 var openRootFn = os.OpenRoot
 
-// openProjectsRoot opens `dir` for this run.
+// openDirBeneathFn is [openDirBeneath], a variable only so a test can see each foreign root
+// resolved ONCE per run.
+var openDirBeneathFn = openDirBeneath
+
+// checkRel accepts a relative path of plain components: no `..`, no `.`, no empty component.
+func checkRel(rel string) error {
+	if rel == "" || strings.HasPrefix(rel, "/") {
+		return fmt.Errorf("capture: %q is not a relative path beneath the foreign root base", rel)
+	}
+	for _, c := range strings.Split(rel, "/") {
+		if c == "" || c == "." || c == ".." {
+			return fmt.Errorf("capture: %q is not a plain path beneath the foreign root base", rel)
+		}
+	}
+	return nil
+}
+
+// openProjectsRoot opens `dir` for this run. `base` is "" for the host root and the
+// `-foreign-root-base` for a foreign one.
 //
-// For a FOREIGN root it also refuses one whose path runs through a symlink anywhere (EvalSymlinks
-// must change nothing, and the last component is lstat'ed as a directory), and requires the opened
-// handle to BE that directory (same dev/inode as the lstat): a swap between the check and the open
-// is refused, and nothing later can move the handle. A host root is opened as configured — its
-// path is the operator's, and a home directory reached through a link is an ordinary layout.
-func openProjectsRoot(dir string, foreign bool) (projectsRoot, error) {
-	var before os.FileInfo
-	if foreign {
-		real, err := filepath.EvalSymlinks(dir)
+// 🔴 A FOREIGN ROOT IS RESOLVED BY THE KERNEL WITH NO SYMLINK FOLLOWED IN ANY COMPONENT BELOW THE
+// BASE ([openDirBeneath]: openat2 RESOLVE_NO_SYMLINKS|RESOLVE_NO_MAGICLINKS|RESOLVE_BENEATH from
+// the base's fd, or an O_NOFOLLOW openat walk where openat2 is absent), and the held [os.Root] is
+// made from THAT fd ([rootFromDir]) — the path is never resolved a second time. Every user-space
+// check this replaced (EvalSymlinks, then lstat, then open, then SameFile) resolved the path more
+// than once, and a container exchanging an INTERMEDIATE component (`<volume>/claude`) between a
+// directory and a link to a host directory in a loop (renameat2 RENAME_EXCHANGE) won that race:
+// measured, host-directory handles out of the old check, and a host-only session shipped through
+// `Agent.Run` (round-3 audit).
+//
+// The base itself is opened as configured — it is the operator's (root-owned on a k3s host), not
+// the container's. A host root is opened as configured too: its path is the operator's, and a home
+// directory reached through a link is an ordinary layout.
+func openProjectsRoot(dir, base string) (projectsRoot, error) {
+	if base == "" {
+		r, err := openRootFn(dir)
 		if err != nil {
 			return projectsRoot{}, err
 		}
-		if real != dir {
-			return projectsRoot{}, fmt.Errorf("capture: foreign root %s runs through a symlink (to %s); refused", dir, real)
-		}
-		if before, err = os.Lstat(dir); err != nil {
-			return projectsRoot{}, err
-		}
-		if !before.IsDir() {
-			return projectsRoot{}, fmt.Errorf("capture: foreign root %s is not a directory; refused", dir)
-		}
+		return projectsRoot{r: r, base: dir}, nil
 	}
-	r, err := openRootFn(dir)
+	rel, err := filepath.Rel(base, dir)
 	if err != nil {
 		return projectsRoot{}, err
 	}
-	if foreign {
-		opened, err := r.Stat(".")
-		if err != nil || !os.SameFile(before, opened) {
-			r.Close()
-			return projectsRoot{}, fmt.Errorf("capture: foreign root %s changed while it was opened; refused", dir)
-		}
+	if err := checkRel(filepath.ToSlash(rel)); err != nil {
+		return projectsRoot{}, fmt.Errorf("capture: foreign root %s is not beneath -foreign-root-base %s", dir, base)
+	}
+	f, err := openDirBeneathFn(base, filepath.ToSlash(rel))
+	if err != nil {
+		return projectsRoot{}, err
+	}
+	defer f.Close()
+	r, err := rootFromDir(f)
+	if err != nil {
+		return projectsRoot{}, err
 	}
 	return projectsRoot{r: r, base: dir}, nil
 }
@@ -238,7 +272,7 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, func(), error) {
 	}
 	refused := 0
 	if a.ClaudeRoot != "" {
-		pr, err := openProjectsRoot(a.ClaudeRoot, false)
+		pr, err := openProjectsRoot(a.ClaudeRoot, "")
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 		case err != nil:
@@ -260,8 +294,11 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, func(), error) {
 	for _, spec := range a.ForeignClaudeRoots {
 		owner, root, err := parseForeignRoot(spec)
 		var pr projectsRoot
+		if err == nil && a.ForeignRootBase == "" {
+			err = errors.New("no -foreign-root-base names the trusted directory it must lie beneath")
+		}
 		if err == nil {
-			pr, err = openProjectsRoot(root, true)
+			pr, err = openProjectsRoot(root, filepath.Clean(a.ForeignRootBase))
 			if errors.Is(err, os.ErrNotExist) {
 				// 🔴 SAID, NOT SILENT: a removed volume is no sessions and no failure, but a root
 				// that is absent reads exactly like one that is empty unless the run says which.

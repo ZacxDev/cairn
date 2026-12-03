@@ -28,10 +28,14 @@ type Agent struct {
 	// session recorded names a directory on the machine it RAN on, so it is never resolved here
 	// ([claudeSession.Foreign]).
 	ForeignClaudeRoots []string
-	OpencodeDirs       []string
-	Runner             OpencodeRunner
-	LedgerDir          string
-	Routing            client.Routing
+	// ForeignRootBase is `-foreign-root-base`: the operator-owned directory every foreign root lies
+	// beneath. A foreign root is resolved from ITS fd with no symlink followed below it
+	// ([openProjectsRoot]); with none, every foreign root is refused.
+	ForeignRootBase string
+	OpencodeDirs    []string
+	Runner          OpencodeRunner
+	LedgerDir       string
+	Routing         client.Routing
 	// OwnerRoutes is `-route-origin-owner`: where a session that recorded no scope goes when the
 	// repo it ran in has that `origin` owner and the routing table does not name the repo's scope
 	// ([Decide]). Nil routes no owner.

@@ -153,18 +153,42 @@ itself (`refused=`, logged by path) where an unreadable `-claude-root` fails the
 root is skipped and logged rather than interleaved into one stream
 (`TestASessionIdIsCapturedFromTheFirstRootOnly`).
 
-🔴 **A projects root may be written by someone else, and the host reads it.** Under ANY root, the
-host one included, no session file is read through a symlink: discovery rejects (logs, counts
-`refused=`) a `<id>.jsonl` or project directory that is a link, and every read re-checks beneath an
-`os.Root` on the projects root — no component may lead outside it, the final one must be a regular
-file when lstat'ed, and the opened descriptor must be that same file
-(`TestASymlinkedSessionFileUnderAForeignRootIsRefusedNotFollowed`, `TestOpenInRefusesLinksAndNonRegularFiles`,
-`TestOpenInRefusesAFileSwappedForALinkAfterItsLstat`). A foreign root whose own path runs through a
-symlink is refused (`TestAForeignRootWhosePathRunsThroughASymlinkIsRefused`); an absent one is logged. 🔴 **Each root is opened ONCE per run and every listing and read goes through that held
-handle** — nothing re-opens a root by its path, so swapping a foreign root for a link after it was
-checked reaches nothing (`TestARootSwappedForAHostLinkAfterItsCheckShipsNoHostStream`,
-`…NoHostBlob`, `TestARootSwappedBetweenItsCheckAndItsOpenIsRefused`,
-`TestEachProjectsRootIsOpenedOncePerRun`).
+🔴 **A projects root may be written by someone else, and the host reads it.** What is guaranteed,
+exactly as implemented:
+
+1. **A foreign root is resolved by the kernel from an operator-owned base, with no symlink followed
+   in ANY component below it.** `-foreign-root-base BASE` (absolute; required with any
+   `-foreign-claude-root`, and every DIR must lie strictly beneath it — else exit 2) is opened as
+   configured; DIR's path below it is resolved from BASE's fd by `openat2(RESOLVE_NO_SYMLINKS |
+   RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH)`, or — only where the kernel answers ENOSYS — by an
+   `openat(O_NOFOLLOW|O_DIRECTORY)` walk, one component at a time, each relative to the fd of the one
+   before. Linux only; elsewhere a foreign root is refused. A link at any component — static, or
+   exchanged in a loop with a real directory (`renameat2 RENAME_EXCHANGE`) — refuses the root or is
+   never reached (`TestAnIntermediateComponentRaceNeverYieldsAHostRoot`, `…OnTheWalk`,
+   `TestAStaticIntermediateLinkIsRefused`, `TestTheWalkHoldsEachComponentItOpened`), including a
+   link to a SIBLING volume inside BASE (`TestAnIntermediateLinkToASiblingVolumeIsRefused`).
+2. **The run's handle is made from that fd, never from the path again**: `os.OpenRoot` on
+   `/proc/self/fd/<n>` (the stdlib has no fd-to-Root constructor), required to be the same inode as
+   the fd (`TestRootFromDirIsThePinnedInode`). Each root is opened ONCE per run, and every listing
+   and every read goes through that handle (`TestEachProjectsRootIsOpenedOncePerRun`,
+   `TestNoCodeOpensAProjectsRootByPathButTheOneOpener`); a root swapped for a link after it was
+   resolved reaches nothing (`TestARootSwappedForAHostLinkAfterItsCheckShipsNoHostStream`, `…NoHostBlob`,
+   `TestARootSwappedAfterItsResolutionReadsThePinnedDirectory`).
+3. **Beneath the handle**, the scope is the root ITSELF — the volume's projects directory, not BASE.
+   `os.Root` follows a link that stays inside the root and refuses one that leads out of it (`..`,
+   absolute, or a relative link escaping — measured: "path escapes from parent"), so nothing under one
+   volume's root can reach a sibling volume or the host. On top of that, under ANY root (the host one
+   included) no session file is read through a symlink: discovery rejects (logs, counts `refused=`) a
+   `<id>.jsonl` or project directory that is a link, and every read lstat's the file beneath the
+   handle, requires a regular file, opens it, and requires the descriptor to be that same file
+   (`TestASymlinkedSessionFileUnderAForeignRootIsRefusedNotFollowed`,
+   `TestOpenInRefusesLinksAndNonRegularFiles`, `TestOpenInRefusesAFileSwappedForALinkAfterItsLstat`).
+4. The HOST root (`-claude-root`) is opened as configured — its path is the operator's — and gets
+   point 3. An absent foreign root is logged, not refused.
+
+⚠ Not covered: a HARDLINK. A container can only link files visible in its own mount namespace, which
+holds no host file; and BASE itself is trusted — a host whose BASE is writable by a container has no
+guarantee here.
 
 A session that recorded ANY scope is placed by its scopes alone; the repo is not consulted
 (`TestARecordedScopeIsNeverOverruledByTheRepo`).

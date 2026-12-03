@@ -241,7 +241,7 @@ func TestABoundSessionIsNeverShippedToAnInstanceItsRepoNoLongerRoutesTo(t *testi
 // heldRoot opens `dir` as a run would hold a projects root, closed with the test.
 func heldRoot(t *testing.T, dir string) projectsRoot {
 	t.Helper()
-	pr, err := openProjectsRoot(dir, false)
+	pr, err := openProjectsRoot(dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -154,17 +154,27 @@ func TestEachProjectsRootIsOpenedOncePerRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var opened []string
+	var opened, beneath []string
 	openRootFn = func(dir string) (*os.Root, error) { opened = append(opened, dir); return os.OpenRoot(dir) }
-	t.Cleanup(func() { openRootFn = os.OpenRoot })
+	openDirBeneathFn = func(base, rel string) (*os.File, error) {
+		beneath = append(beneath, filepath.Join(base, rel))
+		return openDirBeneath(base, rel)
+	}
+	t.Cleanup(func() { openRootFn, openDirBeneathFn = os.OpenRoot, openDirBeneath })
 	a := newAgent(t, e, repoRouting, &fakeRunner{}, &bytes.Buffer{})
 	a.ForeignClaudeRoots = []string{f1, f2}
 	mustRun(t, a)
 	if len(spooled(t, e, "personal", "s-two", "subagent:b")) != 1 || len(e.sink.blobs) != 1 {
 		t.Fatalf("CONTROL: the run must have read streams AND a blob under a foreign root (blobs=%d)", len(e.sink.blobs))
 	}
-	if want := []string{e.claude, f1, f2}; strings.Join(opened, "\n") != strings.Join(want, "\n") {
-		t.Fatalf("projects roots opened by path: %q, want exactly %q (once each)", opened, want)
+	// The host root is opened by its path once; each foreign root is RESOLVED once (beneath the base)
+	// and its Root made from that fd through /proc — never from its path.
+	if len(opened) != 3 || opened[0] != e.claude || !strings.HasPrefix(opened[1], "/proc/self/fd/") ||
+		!strings.HasPrefix(opened[2], "/proc/self/fd/") {
+		t.Fatalf("roots opened: %q — want the host root's path, then two /proc/self/fd handles", opened)
+	}
+	if strings.Join(beneath, "\n") != f1+"\n"+f2 {
+		t.Fatalf("foreign roots resolved: %q, want %q and %q once each", beneath, f1, f2)
 	}
 }
 
@@ -213,15 +223,16 @@ func TestAForeignRootThatIsItselfALinkIsRefused(t *testing.T) {
 	}
 }
 
-// TestARootSwappedBetweenItsCheckAndItsOpenIsRefused: the narrowest window — the root's path is
-// checked (no link, a directory), then swapped for a link to a host directory, THEN opened. Only
-// the identity check (the handle is the lstat'ed directory) can see it.
-func TestARootSwappedBetweenItsCheckAndItsOpenIsRefused(t *testing.T) {
+// TestARootSwappedAfterItsResolutionReadsThePinnedDirectory: the root's last component is swapped
+// for a link to a host directory AFTER the kernel resolved it and BEFORE the Root is made from the
+// fd. The Root is the pinned directory (through /proc/self/fd), so the volume's own session ships
+// and nothing of the host's.
+func TestARootSwappedAfterItsResolutionReadsThePinnedDirectory(t *testing.T) {
 	e := repoEnv(t)
 	root := foreignIn(t, filepath.Join(t.TempDir(), "projects"), "s-pod", "/work", 1)
 	host := hostTree(t, claudeLine("s-pod", "/"+hostMarker, 0)+"\n", nil)
 	openRootFn = func(dir string) (*os.Root, error) {
-		if dir == root {
+		if strings.HasPrefix(dir, "/proc/self/fd/") {
 			if err := os.Rename(root, root+".moved"); err != nil {
 				t.Fatal(err)
 			}
@@ -232,11 +243,11 @@ func TestARootSwappedBetweenItsCheckAndItsOpenIsRefused(t *testing.T) {
 		return os.OpenRoot(dir)
 	}
 	t.Cleanup(func() { openRootFn = os.OpenRoot })
-	var log bytes.Buffer
-	a := newAgent(t, e, repoRouting, &fakeRunner{}, &log)
+	a := newAgent(t, e, repoRouting, &fakeRunner{}, &bytes.Buffer{})
 	a.ForeignClaudeRoots = []string{root}
-	sum := mustRun(t, a)
-	if shippedAnything(e, hostMarker) || sum.Refused != 1 || !strings.Contains(log.String(), "changed while it was opened") {
-		t.Fatalf("a root swapped between its check and its open: refused=%d log=%q", sum.Refused, log.String())
+	mustRun(t, a)
+	if shippedAnything(e, hostMarker) || len(spooled(t, e, "personal", "s-pod", "main")) != 1 {
+		t.Fatalf("host marker shipped=%v, volume records=%d — want false and 1", shippedAnything(e, hostMarker),
+			len(spooled(t, e, "personal", "s-pod", "main")))
 	}
 }

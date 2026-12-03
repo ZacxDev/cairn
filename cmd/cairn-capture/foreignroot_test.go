@@ -32,7 +32,8 @@ func TestARunShipsEveryForeignClaudeRoot(t *testing.T) {
 		roots = append(roots, "-foreign-claude-root", root)
 	}
 	roots = append(roots, "-foreign-claude-root", filepath.Join(home, "gone", "projects"))
-	args := append([]string{"--run", "-host", "host-a", "-worker", p.url, "-capture-token-file", tokenFile}, roots...)
+	args := append([]string{"--run", "-host", "host-a", "-worker", p.url, "-capture-token-file", tokenFile,
+		"-foreign-root-base", home}, roots...)
 	var errb bytes.Buffer
 	if code := run(args, &bytes.Buffer{}, &errb, env); code != exitOK {
 		t.Fatalf("exit %d: %s", code, errb.String())
@@ -50,11 +51,32 @@ func TestARunShipsEveryForeignClaudeRoot(t *testing.T) {
 func TestAMalformedForeignRootIsAUsageError(t *testing.T) {
 	for _, v := range []string{"relative/projects", "=/abs", "a/b=/abs", "owner=relative"} {
 		home := t.TempDir()
-		code := run([]string{"--dry-run", "-claude-root", filepath.Join(home, "none"), "-foreign-claude-root", v},
+		code := run([]string{"--dry-run", "-claude-root", filepath.Join(home, "none"), "-foreign-root-base", "/abs",
+			"-foreign-claude-root", v},
 			&bytes.Buffer{}, &bytes.Buffer{}, envOf(map[string]string{"HOME": home, "XDG_STATE_HOME": filepath.Join(home, "x"),
 				"CAIRN_CONFIG": filepath.Join(home, "cfg")}))
 		if code != exitUsage {
 			t.Fatalf("-foreign-claude-root %q: exit %d, want %d", v, code, exitUsage)
+		}
+	}
+}
+
+// TestAForeignRootNeedsABaseItLiesBeneath: no `-foreign-root-base`, a relative one, or a root
+// outside it is a usage error — a foreign root is only ever resolved from an operator-owned base.
+func TestAForeignRootNeedsABaseItLiesBeneath(t *testing.T) {
+	for _, args := range [][]string{
+		{"-foreign-claude-root", "/vol/projects"},
+		{"-foreign-root-base", "rel/base", "-foreign-claude-root", "/vol/projects"},
+		{"-foreign-root-base", "/base", "-foreign-claude-root", "/elsewhere/projects"},
+		{"-foreign-root-base", "/base", "-foreign-claude-root", "/base"},
+		{"-foreign-root-base", "/base", "-foreign-claude-root", "o=/base/../etc"},
+	} {
+		home := t.TempDir()
+		code := run(append([]string{"--dry-run", "-claude-root", filepath.Join(home, "none")}, args...),
+			&bytes.Buffer{}, &bytes.Buffer{}, envOf(map[string]string{"HOME": home, "XDG_STATE_HOME": filepath.Join(home, "x"),
+				"CAIRN_CONFIG": filepath.Join(home, "cfg")}))
+		if code != exitUsage {
+			t.Fatalf("%v: exit %d, want %d", args, code, exitUsage)
 		}
 	}
 }

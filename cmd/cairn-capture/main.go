@@ -25,7 +25,7 @@
 // of `internal/depspolicy`'s `LinkedBinaryRoots`.
 //
 //	cairn-capture --self-test [-seed N]
-//	cairn-capture --dry-run [-claude-root DIR] [-foreign-claude-root [OWNER=]DIR]... [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
+//	cairn-capture --dry-run [-claude-root DIR] [-foreign-root-base DIR -foreign-claude-root [OWNER=]DIR...] [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
 //	              [-ledger-dir DIR] [-denylist FILE] [-route-origin-owner OWNER=ALIAS]...
 //	cairn-capture --run -host LABEL -worker [ALIAS=]URL -capture-token-file [ALIAS=]FILE [-state FILE]
 //	              [-host-key FILE] [-allow-plaintext-host [ALIAS=]HOST]... [the --dry-run reading flags]
@@ -119,6 +119,8 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		ocDirs       multi
 		ownerRoutes  multi
 		foreignRoots multi
+		foreignBase  = fs.String("foreign-root-base", "", "the absolute, operator-owned directory every -foreign-claude-root "+
+			"lies beneath (required with one); a foreign root is resolved from it with no symlink followed in any component below it")
 	)
 	fs.Var(&foreignRoots, "foreign-claude-root", "[OWNER=]DIR — another Claude Code projects root (absolute) whose "+
 		"sessions ran on ANOTHER filesystem (a container's volume): discovered like -claude-root, but a session's "+
@@ -141,7 +143,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		fmt.Fprintf(stderr, "cairn-capture: unexpected argument %q\n", fs.Arg(0))
 		return exitUsage
 	}
-	if err := capture.ParseForeignRoots(foreignRoots); err != nil {
+	if err := capture.ParseForeignRoots(foreignRoots, *foreignBase); err != nil {
 		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
 		return exitUsage
 	}
@@ -169,7 +171,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runPass(runConfig{host: *host, state: *statePath, hostKey: *hostKey, maxRequest: *maxRequest,
 			workers: workers, tokenFiles: tokenFiles, plaintext: plaintext, stateHome: stateHome, claudeRoot: *claudeRoot,
 			ocDirs: ocDirs, ocDiscover: *ocDisc, ocBin: *ocBin, ledgerDir: *ledgerDir, denylist: *denylist,
-			ownerRoutes: ownerRoutes, foreignRoots: foreignRoots}, stderr, getenv)
+			ownerRoutes: ownerRoutes, foreignRoots: foreignRoots, foreignBase: *foreignBase}, stderr, getenv)
 	}
 	if *listHeld {
 		return listHeldSessions(*statePath, stateHome, stdout, stderr)
@@ -219,6 +221,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		State:              state,
 		ClaudeRoot:         *claudeRoot,
 		ForeignClaudeRoots: foreignRoots,
+		ForeignRootBase:    *foreignBase,
 		OpencodeDirs:       dirs,
 		Runner:             runner,
 		LedgerDir:          *ledgerDir,
@@ -249,6 +252,7 @@ type runConfig struct {
 	ocDiscover                      bool
 	ownerRoutes                     []string
 	foreignRoots                    []string
+	foreignBase                     string
 }
 
 // opencodeDirs is the opencode project directories a pass enumerates: `-opencode-project` alone,
@@ -632,6 +636,7 @@ func runPass(c runConfig, stderr io.Writer, getenv func(string) string) int {
 	agent := &capture.Agent{
 		ClaudeRoot:         c.claudeRoot,
 		ForeignClaudeRoots: c.foreignRoots,
+		ForeignRootBase:    c.foreignBase,
 		OpencodeDirs:       dirs,
 		Runner:             runner,
 		LedgerDir:          c.ledgerDir,
