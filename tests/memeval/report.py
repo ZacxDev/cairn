@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .arms import ARMS
+from .spend import is_run_record
 
 ABBREV = {"correct": "C", "stale": "S", "wrong": "W", "abstain": "A", "ungraded": "?", "unparsed": "!"}
 
@@ -19,7 +20,7 @@ ABBREV = {"correct": "C", "stale": "S", "wrong": "W", "abstain": "A", "ungraded"
 def load(runs: Path) -> list[dict]:
     out = []
     for f in sorted(Path(runs).glob("*.json")):
-        if f.name.endswith(".grade.json") or f.name.startswith("judge-validation"):
+        if not is_run_record(f):
             continue
         rec = json.loads(f.read_text())
         g = f.with_name(f.name[:-len(".json")] + ".grade.json")
@@ -28,6 +29,8 @@ def load(runs: Path) -> list[dict]:
         rec["judge"] = gd.get("judge")
         rec["judge_validated"] = gd.get("validated") is True
         rec["judge_forced"] = gd.get("forced") is True
+        # the GRADER: a rubric grade names itself; an LLM-only grade is its judge
+        rec["grader"] = gd.get("grader") or (f"llm:{gd['judge']}" if gd.get("judge") else None)
         out.append(rec)
     return out
 
@@ -40,7 +43,7 @@ def unvouchable(r: dict) -> bool:
     result)" for such a run and grades it `abstain`, so a broken reader (a reference arm whose tool
     is missing, a runtime that crashed) scored 0 and counted as COMPLETE — and a relative gate
     then vouched for whatever it was compared with."""
-    return (r.get("label") in ("ungraded", "unparsed") or r.get("rc") != 0
+    return (r.get("label") in ("ungraded", "unparsed", "undecided") or r.get("rc") != 0
             or bool(r.get("is_error")) or not r.get("result"))
 
 
@@ -302,7 +305,7 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
     Exit 2 (could not vouch): no repeats; the same results dir passed twice; more than one model;
     any of the five arms missing from a repeat; a repeat with a missing, ungraded, unparsed or
     ERRORED run (`unvouchable`); a grade from a judge that was not validated or was `--force`d;
-    grades from more than one judge (a regrade must be uniform across arms and repeats);
+    grades from more than one GRADER (rubric+judge id, or LLM judge id): a regrade must be uniform;
     or reference arms that do not beat the negative control — `min(memlog) > max(none)` and
     `mean(l0) > 0` must both hold, because every arm at 0 satisfies clauses 1 and 2 trivially."""
     def refuse(why: str, model=None) -> CompareResult:
@@ -319,9 +322,9 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
                  and (not r.get("judge_validated") or r.get("judge_forced"))]
         if loose:
             return refuse(f"repeat {i + 1}: {len(loose)} grade(s) from an unvalidated or --force judge")
-    judges = {r.get("judge") for rep in repeats for r in rep if r["qid"] in qids and r.get("label") != "ungraded"}
-    if len(judges) > 1:
-        return refuse(f"the grades come from {len(judges)} different judges; regrade every repeat with ONE")
+    graders = {r.get("grader") for rep in repeats for r in rep if r["qid"] in qids and r.get("label") != "ungraded"}
+    if len(graders) > 1:
+        return refuse(f"the grades come from {len(graders)} different graders; regrade every repeat with ONE")
     per = [_repeat_scores(r, qids) for r in repeats]
     models = {m for p in per for (_, m) in p}
     if len(models) != 1:

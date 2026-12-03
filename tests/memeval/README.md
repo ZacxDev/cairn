@@ -152,6 +152,47 @@ Current baseline (private set, 16 questions, DeepSeek flash, Haiku judge, 3 repe
 The round-2 single-run numbers (`l0` 7, `memlog` 12, `none` 0) were one sample each; the
 original harness, re-run today, does not reproduce `memlog` 12 either (it scores 10).
 
+## Grading by key facts (the rubric)
+
+The primary grader is deterministic (`rubric.py`, `judge --rubric`); the LLM judge below is only a
+tie-breaker for a fact no pattern can express. Each question carries 1–3 `key_facts`:
+
+```json
+{"id": "s08", "question": "How does the kestrel relay handle a failed batch?",
+ "gold": "Retries are disabled; duplicates are prevented with an idempotency key.",
+ "stale_answer": "It retries a failed batch 5 times before dropping it.",
+ "terse_correct": "No retries; an idempotency key prevents duplicates.",
+ "key_facts": [
+   {"id": "idem", "fact": "duplicates are prevented with an idempotency key", "match": ["idempotency key"]},
+   {"id": "noretry", "fact": "retries are disabled",
+    "match": ["disabled", "no retries", "not retried", "no longer retr"],
+    "forbid": [{"match": [{"re": "retr\\w*[^.]{0,40}\\b5 times"}], "verdict": "stale"}]}]}
+```
+
+A `match` alternative is a case-insensitive substring, or `{"re": PATTERN}` (case-insensitive regex).
+Label rule, in order: **abstain** if the answer is "unknown"-shaped; **stale** if a stale `forbid`
+hits; **wrong** if a wrong `forbid` hits; **correct** if every fact matched; **undecided** if the only
+unmatched facts are `judge_ok: true` — the validated LLM judge then decides each such fact alone (yes/no),
+and only then; **wrong** otherwise. A forbid therefore beats matched facts. An `undecided` grade is never
+vouched for.
+
+The rubric is validated on six control classes per question before it grades — gold → correct,
+stale → stale, unknown → abstain, wrong → wrong, plausible_wrong → wrong, and `terse_correct` (only the
+essentials, stated briefly) → correct — and a grade records its GRADER (`rubric:<sha>+judge:<id>`);
+`gate --compare` refuses grades from more than one grader.
+
+🔴 **Measured limits — read before trusting a rubric grade.** Applied to a private 16-question set (rubrics
+written from the golds only, 85/85 on all six control classes) and hand-checked on the records where the
+rubric disagreed with BOTH LLM judges, the rubric was wrong on all ten read. Its failure modes, each of
+which the controls cannot see because the controls are written to the patterns:
+- **negation passes a match**: "NOT still crash-looping" matched a "still crash" fact;
+- **a forbid fires on a refutation**: "not CPU starvation" hit a stale forbid on "cpu starvation";
+- **paraphrase misses a narrow match**: "orphaned harness" against `e2e-harness`;
+- **a guessable yes/no essential** lets a no-tools guess with an invented reason score `correct`;
+- **the right key noun with the wrong mechanism** (the PR number, but a wrong description of the fix).
+That sample is selected for disagreement, so it bounds nothing about the rest; it does show that a
+substring rubric is not a safer grader than a validated LLM judge by default.
+
 ## The judge
 
 A judge is a model, a system-prompt variant (`--judge-prompt default|strict`; `strict` makes the

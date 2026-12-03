@@ -98,6 +98,8 @@ def cmd_judge(a) -> int:
     a.out.mkdir(parents=True, exist_ok=True, mode=0o700)
     scratch = Path(tempfile.mkdtemp(prefix="memeval-judge-"))
     try:
+        if a.rubric:
+            return _rubric(a, cfg, qs, bins, scratch)
         if a.validate:
             if spent_in(a.out) >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
@@ -127,6 +129,34 @@ def cmd_judge(a) -> int:
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print(f"total spend in {a.out}: ${spent_in(a.out):.4f}")
+    return 0
+
+
+def _rubric(a, cfg, qs, bins, scratch) -> int:
+    """`judge --rubric`: validate the rubric on its six control classes, then grade by key facts; the LLM
+    (the `--judge-*` config) is consulted only for `judge_ok` facts."""
+    from memeval import rubric as RB
+    if a.validate:
+        res = RB.validate(qs, J.fact_judge_for(cfg, bins, scratch))
+        out = a.out / "rubric-validation.json"
+        out.write_text(json.dumps(res, indent=1))
+        out.chmod(0o600)
+        print(f"rubric controls: {res['agree']}/{res['n']} agree [" +
+              ", ".join(f"{c} {v['agree']}/{v['n']}" for c, v in res["per_class"].items() if v["n"]) + "]")
+        for r in res["rows"]:
+            if r["want"] != r["got"]:
+                print(f"  MISS {r['qid']} {r['control']}: want {r['want']} got {r['got']} ({r['reason']})")
+        if not RB.passes(res, qs):
+            print("rubric: this validation does NOT license grading")
+            return 1
+    if a.grade:
+        if not (a.force or J.rubric_validated(a.out, qs, a.validation)):
+            print("judge: refusing to grade — no passing rubric validation (run --rubric --validate, or --force)",
+                  file=sys.stderr)
+            return 2
+        cost = J.rubric_grade(qs, a.out, scratch, cfg, bins, forced=a.force, regrade=a.regrade,
+                              extra_validation=a.validation)
+        print(f"rubric grading: judge_ok spend ${cost:.4f}")
     return 0
 
 
@@ -233,6 +263,8 @@ def main(argv=None) -> int:
     j.add_argument("--validation", type=Path, action="append", default=[],
                    help="a passing validation file from another results dir (same judge, same question set)")
     j.add_argument("--regrade", action="store_true", help="re-grade EVERY run, overwriting existing grades")
+    j.add_argument("--rubric", action="store_true",
+                   help="grade by the questions' key_facts (rubric.py); the LLM judge decides judge_ok facts only")
     j.add_argument("--only")
     j.add_argument("--budget", type=float, default=3.0)
     j.add_argument("--concurrency", type=int, default=3)

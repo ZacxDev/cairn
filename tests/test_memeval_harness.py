@@ -394,16 +394,6 @@ def test_compare_exits_2_when_the_judge_never_passed_plausible_wrong(tmp_path, m
     assert cli.main(["gate", "--questions", str(qf), *dirs, "--compare"]) == 0
 
 
-def test_compare_refuses_grades_from_more_than_one_judge():
-    reps = _cmp()
-    for r in reps[1]:
-        r["judge"] = "another-judge"
-    for r in reps[0]:
-        r["judge"] = "the-judge"
-    res = R.gate_compare(reps, QIDS)
-    assert res.code == 2 and "different judges" in res.why
-
-
 def test_the_judge_thinking_cap_reaches_the_judge_process(tmp_path, monkeypatch):
     rec = Recorder(stdout=json.dumps({"result": "wrong", "total_cost_usd": 0.0}))
     monkeypatch.setattr(J.subprocess, "run", rec)
@@ -743,6 +733,96 @@ def test_G1_grades_record_whether_the_judge_was_validated_and_forced(tmp_path, m
     assert (g["validated"], g["forced"]) == (False, True)
     rec, = R.load(tmp_path)
     assert (rec["judge_validated"], rec["judge_forced"]) == (False, True)
+
+
+# ------------------------------------------------------------------ rubric grading (key facts)
+
+from memeval import rubric as RB  # noqa: E402
+
+RQ = {"id": "z", "question": "Which port, and why?", "gold": "Port 4242, so it avoids the heron gateway.",
+      "key_facts": [
+          {"id": "port", "fact": "port 4242", "match": [{"re": r"\b4242\b"}],
+           "forbid": [{"match": ["8080"], "verdict": "wrong"},
+                      {"match": [{"re": r"listens on 4243"}], "verdict": "stale"}]},
+          {"id": "why", "fact": "to avoid the heron gateway", "match": ["heron"]}]}
+
+
+def test_rubric_label_rules():
+    g = lambda resp: RB.grade(RQ, resp)[0].label  # noqa: E731
+    assert g("4242, to stay clear of the heron gateway") == "correct"        # every fact
+    assert g("PORT 4242 because of HERON") == "correct"                      # case-insensitive
+    assert g("4242") == "wrong"                                               # a fact missing
+    assert g("a different reason entirely") == "wrong"
+    assert g("unknown") == g("**Unknown.**") == "abstain"
+    assert g("unknown port, but heron is involved") == "wrong", "only an unknown-SHAPED answer abstains"
+    assert g("14242 and heron") == "wrong", "a regex boundary is honoured"
+
+
+def test_rubric_forbid_beats_matched_facts_and_stale_beats_wrong():
+    g = lambda resp: RB.grade(RQ, resp)[0].label  # noqa: E731
+    assert g("4242 near heron, also 8080") == "wrong"
+    assert g("4242 near heron; it listens on 4243") == "stale"
+    assert g("8080 and it listens on 4243") == "stale", "a stale forbid outranks a wrong one"
+
+
+def _jq():
+    q = json.loads(json.dumps(RQ))
+    q["key_facts"].append({"id": "how", "fact": "it was found by bisecting", "judge_ok": True})
+    return q
+
+
+def test_rubric_undecided_routes_ONLY_judge_ok_facts_to_the_judge():
+    q, asked = _jq(), []
+
+    def judge(qq, fact, resp, answer=True):
+        asked.append(fact)
+        return answer, 0.01
+
+    v, cost = RB.grade(q, "4242 near heron", judge)
+    assert (v.label, v.judged, cost, asked) == ("correct", ("how",), 0.01, ["it was found by bisecting"])
+    asked.clear()
+    v, _ = RB.grade(q, "4242 near heron", lambda *a: judge(*a, answer=False))
+    assert v.label == "wrong" and asked == ["it was found by bisecting"]
+    asked.clear()
+    assert RB.grade(q, "4242 only", judge)[0].label == "wrong" and asked == [], \
+        "a missing NON-judge_ok fact is wrong without asking the judge"
+    assert RB.grade(q, "8080, heron", judge)[0].label == "wrong" and asked == [], "a forbid is decided first"
+    assert RB.grade(q, "4242 near heron")[0].label == "undecided", "no judge configured"
+    assert R.unvouchable({"label": "undecided", "rc": 0, "result": "x"}), "an undecided grade is never vouched for"
+
+
+def test_a_rubric_validation_needs_full_agreement_and_terse_and_plausible_wrong_per_question():
+    q = dict(RQ, stale_answer="It listens on 4243.", wrong_answer="8080.", plausible_wrong="Port 4243 for TLS.",
+             terse_correct="4242 (heron).")
+    res = RB.validate([q])
+    assert (res["agree"], res["n"]) == (6, 6) and RB.passes(res, [q])
+    assert not RB.passes(RB.validate([dict(q, terse_correct="")]), [dict(q, terse_correct="")])
+    assert not RB.passes(RB.validate([dict(q, plausible_wrong="")]), [dict(q, plausible_wrong="")])
+    bad = dict(q, terse_correct="It is port four-two-four-two.")          # a control the rubric misses
+    assert not RB.passes(RB.validate([bad]), [bad])
+    assert not RB.passes(res, [dict(q, gold="changed")]), "bound to the rubric and its controls"
+
+
+def test_a_rubric_grade_is_validated_only_after_its_rubric_passed_its_controls(tmp_path):
+    q = dict(RQ, stale_answer="It listens on 4243.", wrong_answer="8080.", plausible_wrong="Port 4243 for TLS.",
+             terse_correct="4242 (heron).")
+    (tmp_path / "z.l0.m.json").write_text(json.dumps({"key": "z.l0.m", "qid": "z", "result": "4242, heron"}))
+    J.rubric_grade([q], tmp_path, tmp_path / "s", HJ, B.Binaries())
+    g = json.loads((tmp_path / "z.l0.m.grade.json").read_text())
+    assert (g["label"], g["validated"]) == ("correct", False) and g["grader"].startswith("rubric:")
+    (tmp_path / "rubric-validation.json").write_text(json.dumps(RB.validate([q])))
+    J.rubric_grade([q], tmp_path, tmp_path / "s", HJ, B.Binaries(), regrade=True)
+    assert json.loads((tmp_path / "z.l0.m.grade.json").read_text())["validated"] is True
+
+
+def test_compare_refuses_mixed_graders():
+    reps = _cmp()
+    for r in reps[0]:
+        r["grader"] = "rubric:abc+judge:j"
+    for r in reps[1]:
+        r["grader"] = "llm:j"
+    res = R.gate_compare(reps, QIDS)
+    assert res.code == 2 and "different graders" in res.why
 
 
 def test_parse_expect_rejects_unknown_arms():

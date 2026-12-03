@@ -21,6 +21,7 @@ import pytest
 from memeval import backends as B
 from memeval import cli
 from memeval import report as R
+from memeval.spend import is_run_record
 
 HERE = Path(__file__).resolve().parent
 FIX = HERE / "memeval" / "fixture"
@@ -111,6 +112,37 @@ def test_the_phase_1_compare_gate_passes_on_the_world_and_cannot_vouch_without_l
     assert "arm l2 is missing from repeat 1" in capsys.readouterr().out
 
 
+def test_rubric_grading_of_the_world_matches_the_designed_matrix_and_passes_compare(world_run, tmp_path, capsys):
+    """The deterministic grader end to end: validate the synthetic rubrics on their six control classes,
+    regrade a COPY of the world's runs by rubric, and the designed outcome matrix and the Phase 1 gate
+    both hold; every grade names the rubric grader."""
+    import shutil
+    backend, out = world_run
+    model = "flash" if backend == "opencode" else "haiku"
+    reps = []
+    for name in ("r1", "r2"):
+        d = tmp_path / name
+        shutil.copytree(out, d)
+        base = ["judge", "--questions", str(QUESTIONS), "--out", str(d), "--claude-bin", _fake("fake_claude.py"),
+                "--rubric"]
+        assert cli.main([*base, "--validate", "--grade", "--regrade"]) == 0, capsys.readouterr().out
+        reps += ["--out", str(d)]
+    assert "rubric controls: 63/63 agree" in capsys.readouterr().out
+    recs = R.load(tmp_path / "r1")
+    assert {r["grader"] for r in recs} == {next(iter({r["grader"] for r in recs}))} and \
+        next(iter({r["grader"] for r in recs})).startswith("rubric:")
+    got = {}
+    for qid in EXPECTED:
+        by = {r["arm"]: R.ABBREV[r["label"]] for r in recs if r["qid"] == qid and r["model"] == model}
+        got[qid] = " ".join(by.get(a, "?") for a in ARMS.split(","))
+    assert got == EXPECTED
+    assert cli.main(["gate", "--questions", str(QUESTIONS), *reps, "--compare"]) == 0
+    # and a dir graded by rubric next to one graded by the LLM judge is refused
+    assert cli.main(["gate", "--questions", str(QUESTIONS), "--out", str(tmp_path / "r1"), "--out", str(out),
+                     "--compare"]) == 2
+    assert "different graders" in capsys.readouterr().out
+
+
 def test_the_gate_goes_RED_when_a_score_moves_one_past_the_band(world_run, capsys):
     """Negative control on the instrument: the same results, an expectation one off."""
     _, out = world_run
@@ -125,7 +157,7 @@ def test_each_arm_ran_exactly_its_own_tools(world_run):
     backend, out = world_run
     ran: dict[str, set[str]] = {}
     for f in out.glob("*.json"):
-        if f.name.endswith(".grade.json") or f.name.startswith("judge-validation"):
+        if not is_run_record(f):
             continue
         rec = json.loads(f.read_text())
         for t in rec["tools"]:

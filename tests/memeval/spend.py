@@ -15,6 +15,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+#: Every non-run JSON a results dir holds: validations of the judge and of the rubric.
+VALIDATION_PREFIXES = ("judge-validation", "rubric-validation")
+
+
+def is_run_record(f: Path) -> bool:
+    """THE one predicate for "this file is a run record", so a new validation file cannot be read as a run
+    by one reader and skipped by another (a `rubric-validation.json` once loaded as a run)."""
+    return (f.name.endswith(".json") and not f.name.endswith(".grade.json")
+            and not f.name.startswith(VALIDATION_PREFIXES))
+
+
 #: USD charged for a run of unknown cost while no run cost is known. Conservative on purpose: above
 #: every per-run cost the recorded rounds measured for the cheap models (flash and Haiku runs were
 #: cents), so an all-unknown directory trips a single-digit-dollar budget within a few runs.
@@ -29,7 +40,7 @@ def max_known_run_cost(d: Path) -> float:
     """The most expensive KNOWN run cost among the run records in `d` (0.0 if none)."""
     best = 0.0
     for f in Path(d).glob("*.json") if Path(d).is_dir() else []:
-        if f.name.endswith(".grade.json") or f.name.startswith("judge-validation"):
+        if not is_run_record(f):
             continue
         try:
             c = json.loads(f.read_text()).get("cost")
@@ -51,7 +62,7 @@ def spent_in(d: Path) -> float:
             rec = json.loads(f.read_text())
         except ValueError:
             continue
-        if f.name.endswith(".grade.json") or f.name.startswith("judge-validation"):
+        if not is_run_record(f):
             other += float(rec.get("cost") or 0.0)
         else:
             run_costs.append(rec.get("cost"))
