@@ -151,8 +151,8 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 - **Derived, never a source of truth.** Postgres (`internal/pgstore`, migration 4): one row per indexed UNIT
   of the ONE classifier — `human-text`, `agent-prompt`, `assistant-text`, `tool-call` (name + input),
   `tool-result` — each at most `ExcerptBytes` (16 KiB) with its whole size kept; never thinking, bookkeeping,
-  duplicates, runtime, binary. A `CHECK` on the class column states Q3 again. Two `tsvector`s (`english`,
-  `simple`), each GIN-indexed.
+  duplicates, runtime, binary. A `CHECK` on the class column states Q3 again. ONE `tsvector` (`english`),
+  GIN-indexed — the plan's second (`simple`) was measured on real data and dropped (`migrate.go` says why).
 - **Ingest = backfill.** The archive tells the indexer which root committed (`archive.Derived.Committed`,
   non-blocking); the indexer re-reads each stream from its CURSOR and writes a batch (≤ 500 units / 4 MiB)
   replacing its keys, the cursor in the same transaction — so a crash re-indexes a suffix and an upload in
@@ -171,8 +171,9 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 - **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
   by `websearch_to_tsquery` (never spliced), a 5 s statement timeout; the `log` verb also cuts every printed
   record at 16 KiB.
-- ⚠ **Size: about 15× the archive's gzipped bytes** on a synthetic corpus (15.1× at 20 sessions, 15.8× at 80;
-  roughly 45% GIN, the rest text and the two stored vectors). A synthetic corpus, not a real one.
+- ⚠ **Size: about 1.5× the archive's gzipped bytes**, measured on a stratified random sample of a real archive
+  (150 sessions, 0.40 GB gz) and extrapolated per size stratum: ~16 GB (90% interval 14–17 GB) for a 10.3 GB
+  archive. The 16 KiB excerpt cap binds hard on real tool output. (A synthetic corpus read 15×; it was wrong.)
 
 ## Shapes deliberately NOT declared
 

@@ -219,9 +219,14 @@ var migrations = []Migration{
 			// cannot be stored at all, so an indexer edited to index thinking fails its write rather
 			// than making it searchable.
 			//
-			// 🔴 BOTH TEXT-SEARCH CONFIGURATIONS: `english` stems prose, `simple` keeps identifiers
-			// and code tokens whole (stemming mangles them). Generated, so no writer can store a
-			// vector that disagrees with its text.
+			// 🔴 ONE TEXT-SEARCH CONFIGURATION, `english`, AND A SECOND WAS MEASURED AND DROPPED. The
+			// plan proposed `english` + `simple`; on a stratified random sample of a real archive (150
+			// sessions, 0.40 GB gz) the pair cost 2.75x the archive's gz bytes — about 28 GB for a
+			// 10 GB archive — and `english` alone was 0.57 of that with the SAME top-10 hit sets on
+			// every one of 15 sampled queries (`simple` alone agreed on 5 of 15). Both share one
+			// parser, so an identifier tokenises the same way; what `english` gives up is a
+			// stopword-only query. Generated, so no writer can store a vector that disagrees with its
+			// text. (Version 4 had never been applied outside a test when this was edited.)
 			`CREATE TABLE IF NOT EXISTS transcript_units (
 				root       TEXT        NOT NULL REFERENCES transcript_sessions (root) ON DELETE CASCADE,
 				stream     TEXT        NOT NULL,
@@ -235,11 +240,9 @@ var migrations = []Migration{
 				text       TEXT        NOT NULL,
 				text_bytes INTEGER     NOT NULL,
 				tsv_en     TSVECTOR    GENERATED ALWAYS AS (to_tsvector('english'::regconfig, text)) STORED,
-				tsv_simple TSVECTOR    GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, text)) STORED,
 				PRIMARY KEY (root, stream, ukey, unit)
 			)`,
 			`CREATE INDEX IF NOT EXISTS transcript_units_tsv_en_idx ON transcript_units USING GIN (tsv_en)`,
-			`CREATE INDEX IF NOT EXISTS transcript_units_tsv_simple_idx ON transcript_units USING GIN (tsv_simple)`,
 			`CREATE INDEX IF NOT EXISTS transcript_units_root_at_idx ON transcript_units (root, at)`,
 			// A Claude Code tool RESULT names only its call's id; the write resolves the call's name
 			// through this.

@@ -216,13 +216,12 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 			       ts_headline('english', h.text, websearch_to_tsquery('english', $1), '`+headlineOptions+`')
 			FROM (
 				SELECT u.root, u.stream, u.seq, u.unit, u.at, u.class, u.tool_name, s.cwd, u.text_bytes, u.text,
-				       GREATEST(ts_rank(u.tsv_en, qe), ts_rank(u.tsv_simple, qs)) AS rank
+				       ts_rank(u.tsv_en, qe) AS rank
 				FROM transcript_units u
 				JOIN transcript_sessions s ON s.root = u.root,
-				     websearch_to_tsquery('english', $1) AS qe,
-				     websearch_to_tsquery('simple', $1) AS qs
+				     websearch_to_tsquery('english', $1) AS qe
 				WHERE s.owner = $2
-				  AND (u.tsv_en @@ qe OR u.tsv_simple @@ qs)
+				  AND u.tsv_en @@ qe
 				  AND ($3 = '' OR u.root = $3)
 				  AND ($4::timestamptz IS NULL OR u.at >= $4)
 				  AND ($5::timestamptz IS NULL OR u.at < $5)
