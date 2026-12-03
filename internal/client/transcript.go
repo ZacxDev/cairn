@@ -178,7 +178,7 @@ func Transcript(env Env, opts Options) (int, error) {
 		return ExitUsage, nil
 	}
 
-	alias, label, cfg, err := transcriptRoute(env, opts)
+	alias, label, cfg, err := transcriptRoute("transcript", opts)
 	if err != nil {
 		var usage *usageError
 		if errors.As(err, &usage) {
@@ -227,9 +227,9 @@ func Transcript(env Env, opts Options) (int, error) {
 	return ExitCorrupt, nil
 }
 
-// transcriptRoute is `(alias, label, config)` for a transcript read: the instance `--scope`, or the
-// repo's scope, routes to — or the one instance when only one is configured.
-func transcriptRoute(env Env, opts Options) (string, string, UIConfig, error) {
+// transcriptRoute is `(alias, label, config)` for a transcript read by `verb` (`transcript`, `log`): the
+// instance `--scope`, or the repo's scope, routes to — or the one instance when only one is configured.
+func transcriptRoute(verb string, opts Options) (string, string, UIConfig, error) {
 	routing, err := Discover(nil)
 	if err != nil {
 		return "", "", UIConfig{}, err
@@ -245,9 +245,9 @@ func transcriptRoute(env Env, opts Options) (string, string, UIConfig, error) {
 			return "", "", UIConfig{}, err
 		}
 	case routing.MultiInstance():
-		return "", "", UIConfig{}, usagef("cairn: transcript: %d instances are configured and neither --scope nor the "+
+		return "", "", UIConfig{}, usagef("cairn: %s: %d instances are configured and neither --scope nor the "+
 			"working directory's repo names one; pass --scope <a scope on the instance that holds the session>",
-			len(routing.Instances))
+			verb, len(routing.Instances))
 	}
 	cfg, err := LoadUIConfigFor(alias)
 	return alias, instanceLabel(routing, alias), cfg, err

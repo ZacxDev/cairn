@@ -190,6 +190,73 @@ var migrations = []Migration{
 			)`,
 		},
 	},
+	{
+		// 🔴 THE L2 TRANSCRIPT INDEX (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`, §3.1):
+		// [TranscriptIndex]'s three tables. DERIVED from the transcript archive and rebuildable from it
+		// — the indexer's backfill is the live path from each stream's cursor — so a rollback that
+		// drops them loses nothing the archive does not hold. Rollback recipe: [refuseFromTheFuture].
+		Version: 4,
+		Name:    "transcript-index",
+		Statements: []string{
+			// One row per indexed SESSION. `owner` is the uploader as the archive's `meta.json` spells
+			// it (`<kind>:<id>`) and is what the owner prefilter selects by; the content verdict is
+			// still `transcript.Store.View`, asked of every session a hit names.
+			`CREATE TABLE IF NOT EXISTS transcript_sessions (
+				root         TEXT        PRIMARY KEY,
+				owner        TEXT        NOT NULL,
+				host         TEXT        NOT NULL,
+				runtime      TEXT        NOT NULL,
+				cwd          TEXT        NOT NULL DEFAULT '',
+				first_prompt TEXT        NOT NULL DEFAULT '',
+				first_at     TIMESTAMPTZ,
+				last_at      TIMESTAMPTZ
+			)`,
+			`CREATE INDEX IF NOT EXISTS transcript_sessions_owner_last_idx ON transcript_sessions (owner, last_at DESC)`,
+			// One row per indexed UNIT (the ONE classifier's unit, not a record).
+			//
+			// 🔴 THE CLASS CHECK IS OPERATOR DECISION Q3 STATED A SECOND TIME, BY THE DATABASE:
+			// `thinking`, `bookkeeping`, `duplicate`, `runtime`, `binary`, `child-link` and `unknown`
+			// cannot be stored at all, so an indexer edited to index thinking fails its write rather
+			// than making it searchable.
+			//
+			// 🔴 ONE TEXT-SEARCH CONFIGURATION, `english`, AND A SECOND WAS MEASURED AND DROPPED. The
+			// plan proposed `english` + `simple`; on a stratified random sample of a real archive (150
+			// sessions, 0.40 GB gz) the pair cost 2.75x the archive's gz bytes — about 28 GB for a
+			// 10 GB archive — and `english` alone was 0.57 of that with the SAME top-10 hit sets on
+			// every one of 15 sampled queries (`simple` alone agreed on 5 of 15). Both share one
+			// parser, so an identifier tokenises the same way; what `english` gives up is a
+			// stopword-only query. Generated, so no writer can store a vector that disagrees with its
+			// text. (Version 4 had never been applied outside a test when this was edited.)
+			`CREATE TABLE IF NOT EXISTS transcript_units (
+				root       TEXT        NOT NULL REFERENCES transcript_sessions (root) ON DELETE CASCADE,
+				stream     TEXT        NOT NULL,
+				ukey       TEXT        NOT NULL,
+				unit       INTEGER     NOT NULL,
+				seq        BIGINT      NOT NULL,
+				at         TIMESTAMPTZ,
+				class      TEXT        NOT NULL CHECK (class IN ('human-text', 'agent-prompt', 'assistant-text', 'tool-call', 'tool-result')),
+				tool_name  TEXT        NOT NULL DEFAULT '',
+				call_id    TEXT        NOT NULL DEFAULT '',
+				text       TEXT        NOT NULL,
+				text_bytes INTEGER     NOT NULL,
+				tsv_en     TSVECTOR    GENERATED ALWAYS AS (to_tsvector('english'::regconfig, text)) STORED,
+				PRIMARY KEY (root, stream, ukey, unit)
+			)`,
+			`CREATE INDEX IF NOT EXISTS transcript_units_tsv_en_idx ON transcript_units USING GIN (tsv_en)`,
+			`CREATE INDEX IF NOT EXISTS transcript_units_root_at_idx ON transcript_units (root, at)`,
+			// A Claude Code tool RESULT names only its call's id; the write resolves the call's name
+			// through this.
+			`CREATE INDEX IF NOT EXISTS transcript_units_call_idx ON transcript_units (root, stream, call_id) WHERE call_id <> ''`,
+			// How far each stream is indexed. Written in the SAME transaction as the units, so a crash
+			// re-indexes a suffix rather than leaving a gap.
+			`CREATE TABLE IF NOT EXISTS transcript_index_cursors (
+				root    TEXT   NOT NULL REFERENCES transcript_sessions (root) ON DELETE CASCADE,
+				stream  TEXT   NOT NULL,
+				through BIGINT NOT NULL,
+				PRIMARY KEY (root, stream)
+			)`,
+		},
+	},
 }
 
 // advisoryLockKey is the `pg_advisory_lock` key the migration runner serialises on.
@@ -319,6 +386,17 @@ func (d *DB) migrateThrough(ctx context.Context, through int) error {
 // `TestTheMemoRollbackRecipeLetsAnOlderBuildStartAndReUpgrades` measures the three steps.
 // ⚠ Rolling back PAST version 2 as well (to a build that knows only 1) needs BOTH statements,
 // 3 first: an older build refuses ANY version it does not know.
+//
+// 🔴 VERSION 4 (THE TRANSCRIPT INDEX), THE SAME RECIPE ONE NUMBER UP:
+//
+//	DELETE FROM schema_migrations WHERE version = 4;
+//
+// The three `transcript_*` tables stay and the older build ignores them. They are DERIVED, so they
+// may also be dropped (`DROP TABLE transcript_index_cursors, transcript_units, transcript_sessions`):
+// re-upgrading re-creates them and the indexer's backfill refills them from the archive. ⚠ While the
+// older build runs, a session deleted from the archive keeps its rows (that build has no cascade
+// hook); the newer build's backfill forgets every root the archive no longer holds before it
+// indexes anything.
 func refuseFromTheFuture(applied map[int]bool, known []int) error {
 	isKnown := map[int]bool{}
 	for _, v := range known {

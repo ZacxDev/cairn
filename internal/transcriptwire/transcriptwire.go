@@ -9,8 +9,10 @@
 // in the direction nobody tests — a parameter renamed on one side is silently ignored by the other.
 // `internal/memowire` is the same split for the memo routes, for the same reason.
 //
-// It is stdlib-free and holds no type: the answers' JSON shapes are `internal/transcript`'s, and the
-// client prints them verbatim rather than decoding them.
+// It is stdlib-free. The three READ routes' answers are `internal/transcript`'s JSON shapes, which the
+// client prints verbatim rather than decoding. The two SEARCH routes' answers are different: the
+// client RENDERS them as lines, so their shapes ([LogSearchBody], [LogListBody]) are spelled here,
+// once, for both ends.
 package transcriptwire
 
 // The three read routes, by the last segment of their path.
@@ -52,3 +54,71 @@ const ErrorNotFound = "not-found"
 
 // UnseenBody is that miss's whole body.
 const UnseenBody = `{"error":"` + ErrorNotFound + `"}` + "\n"
+
+// ---------------------------------------------------------------- the L2 search routes
+
+// The two L2 SEARCH routes (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`), by the last segment
+// of their path under [LogPathPrefix]. There is no `read` route: `cairn log read` is the records
+// route above, so a window around a hit is the same bytes a page serves.
+//
+// 🔴 THEY EXIST ONLY WHERE `cairn-ui` RUNS `-transcript-single-user` WITH A DATABASE: elsewhere the
+// client listener answers them exactly as it answers a path that is no route (`internal/clientapi`).
+const (
+	RouteLogList   = "list"
+	RouteLogSearch = "search"
+)
+
+// LogPathPrefix is where the client listener serves the search routes: `LogPathPrefix + route`.
+const LogPathPrefix = "/client/v1/log/"
+
+// The search routes' query parameters. `session` is [ParamSession].
+const (
+	ParamQuery = "q"
+	ParamSince = "since"
+	ParamUntil = "until"
+	ParamCwd   = "cwd"
+	ParamLimit = "limit"
+)
+
+// LogHit is one search hit: one indexed unit of a session the caller may read.
+type LogHit struct {
+	Session string `json:"session"`
+	Stream  string `json:"stream"`
+	Seq     int64  `json:"seq"`
+	// At is the unit's record time, RFC 3339 UTC; "" when the record carries none.
+	At string `json:"at"`
+	// Class is the classifier's class; Role and Kind are what a hit line prints (`user/text`,
+	// `assistant/tool-call`, …); Tool names a call's or a result's tool.
+	Class string `json:"class"`
+	Role  string `json:"role"`
+	Kind  string `json:"kind"`
+	Tool  string `json:"tool,omitempty"`
+	Cwd   string `json:"cwd"`
+	// Snippet is a bounded excerpt around the match; TextBytes is the whole unit's size.
+	Snippet   string `json:"snippet"`
+	TextBytes int    `json:"text_bytes"`
+}
+
+// LogSearchBody is the search route's answer: the hits, best first. More is true when further hits
+// exist past the limit.
+type LogSearchBody struct {
+	Hits []LogHit `json:"hits"`
+	More bool     `json:"more"`
+}
+
+// LogSession is one session a list names.
+type LogSession struct {
+	Session     string `json:"session"`
+	Runtime     string `json:"runtime"`
+	Host        string `json:"host"`
+	Cwd         string `json:"cwd"`
+	FirstAt     string `json:"first_at"`
+	LastAt      string `json:"last_at"`
+	FirstPrompt string `json:"first_prompt"`
+}
+
+// LogListBody is the list route's answer: sessions, newest first.
+type LogListBody struct {
+	Sessions []LogSession `json:"sessions"`
+	More     bool         `json:"more"`
+}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,6 +64,11 @@ func (a *Archive) Sweep() ([]string, error) {
 	expired := func(m *Meta) bool { return stale(m.UpdatedAt) }
 	a.sweepFrames(now)
 	var deleted []string
+	// 🔴 ONE ROOT THAT CANNOT BE DELETED DOES NOT STOP THE SWEEP. A derived index that is down fails
+	// that root's cascade; stopping there would keep every LATER expired session past its retention
+	// for as long as the outage lasts. Each failure is counted and the sweep goes on; the error at
+	// the end names how many.
+	var failed []error
 	for _, root := range roots {
 		m, err := a.ReadMeta(root)
 		if err != nil {
@@ -79,11 +85,15 @@ func (a *Archive) Sweep() ([]string, error) {
 			ok, err = a.Delete(root, ReasonRetention, expired)
 		}
 		if err != nil {
-			return deleted, err
+			failed = append(failed, err)
+			continue
 		}
 		if ok {
 			deleted = append(deleted, root)
 		}
+	}
+	if len(failed) > 0 {
+		return deleted, fmt.Errorf("%d session(s) could not be deleted: %w", len(failed), errors.Join(failed...))
 	}
 	return deleted, nil
 }
@@ -186,10 +196,10 @@ func (a *Archive) Delete(root, reason string, still func(*Meta) bool) (bool, err
 // still exists (the next sweep, delete or withdrawal removes it and journals again), never a
 // deletion nobody recorded.
 //
-// 🔴 EVERYTHING DERIVED GOES WITH IT, BECAUSE EVERYTHING DERIVED IS IN THE DIRECTORY: the streams,
-// the blobs and `outputs.jsonl` — every summary, ticket edge and suggestion a plugin wrote. Two
-// things live OUTSIDE it and are handled here: the plugin output TOTALS ([Archive.forgetOutputs]),
-// and any continuation frames staged for the root (`frames/`, outside every session directory) —
+// 🔴 EVERYTHING DERIVED GOES WITH IT: the streams, the blobs and `outputs.jsonl` — every summary,
+// ticket edge and suggestion a plugin wrote — are in the directory. Three things live OUTSIDE it and
+// are handled here: the L2 search index's rows ([Config.Derived], in Postgres), the plugin output
+// TOTALS ([Archive.forgetOutputs]), and any continuation frames staged for the root (`frames/`, outside every session directory) —
 // a half-sent record of a session being withdrawn is that session's content and must not sit on
 // disk for [FrameIdle] after it.
 func (a *Archive) deleteLocked(m *Meta, reason string) error {
@@ -201,6 +211,15 @@ func (a *Archive) deleteLocked(m *Meta, reason string) error {
 	if err := a.journal(journalRecord{Event: eventDeleted, Root: m.Root, Owner: m.Owner, Host: m.Host,
 		Reason: reason, At: a.cfg.Now().UTC()}); err != nil {
 		return err
+	}
+	// 🔴 THE DERIVED INDEX GOES HERE, INSIDE THE CASCADE AND BEFORE THE DIRECTORY ([Derived]). A
+	// failure fails the deletion and leaves the session WHOLE: `meta.json` stays, so the session is
+	// still served, and ⚠ uploads to it are still ACCEPTED ([Archive.gone] refuses a root only once
+	// its meta is gone, whatever the journal says). The next sweep, delete or withdrawal runs this again.
+	if a.cfg.Derived != nil {
+		if err := a.cfg.Derived.Forget(m.Root); err != nil {
+			return err
+		}
 	}
 	if err := a.forgetOutputs(m.Root); err != nil {
 		return err

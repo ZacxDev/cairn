@@ -726,6 +726,11 @@ func TestTheMemoRollbackRecipeLetsAnOlderBuildStartAndReUpgrades(t *testing.T) {
 	if err := pgstore.OlderBuildRefusalForTest(ctx, r.db, 2); err == nil {
 		t.Fatal("an older build would START against a version-3 database — the refusal the recipe exists for is gone")
 	}
+	// Rolling back past 3 needs version 4's statement FIRST (the transcript index): an older build
+	// refuses ANY version it does not know.
+	if _, err := r.db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := r.db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 3`); err != nil {
 		t.Fatal(err)
 	}

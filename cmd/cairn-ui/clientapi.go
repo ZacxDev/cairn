@@ -21,7 +21,8 @@ import (
 
 // flagClientAPIAddr is scope mail's CLIENT LISTENER (S2 of `claudedocs/plan-cairn-scope-mail.md`,
 // decision 3): the THIRD listener, serving `internal/clientapi`'s four memo routes — and the
-// transcripts plan's three agent read routes (S8) — to agents holding their own narrowed journal
+// transcripts plan's three agent read routes (S8) and, on a single-user instance, v1 Phase 1's two
+// search routes — to agents holding their own narrowed journal
 // credential.
 //
 // A flag only — NO default and NO environment spelling, for presence's reason: a listener that
@@ -115,6 +116,7 @@ func openClientAPI(addr string, machine *identity.MachineToken, authority *contr
 		return nil, nil, "", fmt.Errorf("the client API listener cannot bind: %w", err)
 	}
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	// The routes this deployment SERVES: the search routes are counted only where they exist.
 	return srv, ln, fmt.Sprintf("client API on %s (%d route(s), machine tokens only)",
-		ln.Addr(), len(clientapi.ClientRoutes())), nil
+		ln.Addr(), len(handler.ServedRoutes())), nil
 }

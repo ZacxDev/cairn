@@ -53,6 +53,11 @@ TIER_FILES = (
     # audit, retention that keeps events, and the rollback recipe — all SQL, all invisible to
     # `go test ./...`.
     "internal/pgstore/memos_pgtest_test.go",
+    # The L2 TRANSCRIPT INDEX (migration 4, `TranscriptIndex`; Phase 1 of the v1 event-log plan): the
+    # class CHECK, the replace-by-key write, the query parser, the per-document RANKING (exit criterion
+    # c), and — over a real archive and the real indexer — the deletion cascade (b) and the unit count
+    # (a). Every one of them is SQL, invisible to `go test ./...`.
+    "internal/pgstore/transcriptindex_pgtest_test.go",
     # 🔴 THE TIER IS TWO PACKAGES NOW, AND THE SECOND ONE IS THE PROGRAM RATHER THAN THE
     # SQL. `cmd/cairn-ui`'s DSN branch — schema applied, session table moved off disk, an
     # `Inviting` that is not nil — is invisible without a server, exactly like the SQL, so
@@ -73,6 +78,9 @@ TIER_FILES = (
     # S5 added the file and no line here, which `test_every_tagged_file_in_the_tree_is_a_declared_
     # tier_file` now refuses.
     "cmd/cairn-ui/memotab_pgtest_test.go",
+    # L2 TRANSCRIPT SEARCH on the real binary (Phase 1 of the v1 event-log plan): `main`'s wiring — the
+    # indexer RUN, the index on the read side, the indexer in the archive's deletion cascade.
+    "cmd/cairn-ui/transcriptsearch_pgtest_test.go",
 )
 RUNNER = "tests/pgtest/run.sh"
 CI = ".github/workflows/ci.yml"
@@ -141,6 +149,18 @@ DECLARED_TESTS = {
         "TestAllIsEveryUnexpiredMemoOfOneScopeInOneCall",
         "TestAllRefusesAScopeHoldingMoreThanItsSendRulesAllow",
     },
+    "internal/pgstore/transcriptindex_pgtest_test.go": {
+        "TestTheIndexTableRefusesAClassQ3DoesNotIndex",
+        "TestABatchReplacesByKeyAndResolvesAResultsToolAcrossBatches",
+        "TestTheRankingOfOneOwnersHitsIgnoresEveryOtherOwnersRows",
+        "TestTheSearchTextIsNeverSQL",
+        "TestSearchAndListFilterAndPage",
+        "TestForgetRemovesEveryRowOfTheRoot",
+        "TestMigrationFourUpgradesAVersionThreeDatabase",
+        "TestTheTranscriptIndexRollbackRecipeLetsAnOlderBuildStartAndReUpgrades",
+        "TestEveryToolAnswersTheOneMissForADeletedSessionAndItsRowsAreGone",
+        "TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking",
+    },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",
         "TestTheWiredHalvesMintAndRedeemALinkAgainstPostgres",
@@ -154,6 +174,9 @@ DECLARED_TESTS = {
         "TestACookieSignedInNextDoorIsGarbageToTheClientListener",
         "TestTheClientListenerNeverServesTheTokenFileProjection",
         "TestTheListRouteParametersReachTheRealStore",
+    },
+    "cmd/cairn-ui/transcriptsearch_pgtest_test.go": {
+        "TestTheBinaryBackfillsSearchesAndForgetsOnASingleUserInstance",
     },
     "cmd/cairn-ui/memotab_pgtest_test.go": {
         "TestTheMemoTabsForgedSendIsRefusedByTheRealStore",
