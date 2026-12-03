@@ -802,7 +802,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		if st.Refused != "" {
 			continue
 		}
-		lines, end, fp, fpLen, err := readNewLines(cs.Streams[name], st, -1)
+		lines, end, fp, fpLen, err := readNewLines(cs.Base, cs.Streams[name], st, -1)
 		if errors.Is(err, ErrRewritten) {
 			st.Refused = "rewritten"
 			a.logf("refused %s/%s: %v", cs.Root, name, err)
@@ -826,7 +826,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 	blobData := map[string][]byte{}
 	blobStat := map[string]BlobState{}
 	for _, n := range blobNames {
-		info, err := os.Stat(cs.Blobs[n])
+		info, err := statIn(cs.Base, cs.Blobs[n])
 		if err != nil {
 			return err
 		}
@@ -834,7 +834,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		if seen && prev.Size == info.Size() && prev.MtimeNs == info.ModTime().UnixNano() {
 			continue // unchanged since it shipped: one stat, no read (decision 5)
 		}
-		data, err := readFile(cs.Blobs[n])
+		data, err := readFile(cs.Base, cs.Blobs[n])
 		if err != nil {
 			return err
 		}
@@ -853,7 +853,10 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 	ss.V = union(ss.V, res.Declare)
 	ss.Declared = union(ss.Declared, res.Declare)
 	if len(ss.V) == 0 && ss.Dir == "" && !cs.Foreign {
-		ss.Dir = claudeCwd(cs.Streams["main"])
+		ss.Dir = claudeCwd(cs.Base, cs.Streams["main"])
+	}
+	if r := cs.foreignRepo(); len(ss.V) == 0 && ss.Repo == nil && r != nil {
+		ss.Repo = r
 	}
 
 	ship, reset, err := a.route(cs.Root, ss, res.F1, sum)
@@ -869,7 +872,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		// so nothing un-derived can ship.
 		for i := range pend {
 			st := ss.stream(pend[i].name)
-			lines, _, fp, fpLen, err := readNewLines(pend[i].path, st, pend[i].end)
+			lines, _, fp, fpLen, err := readNewLines(cs.Base, pend[i].path, st, pend[i].end)
 			if err != nil {
 				return err
 			}
@@ -928,11 +931,11 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 				continue // unchanged and already on this instance
 			}
 			// A MOVE reset the blob state: an unchanged blob must re-ship to the new instance.
-			info, err := os.Stat(cs.Blobs[n])
+			info, err := statIn(cs.Base, cs.Blobs[n])
 			if err != nil {
 				return err
 			}
-			if data, err = readFile(cs.Blobs[n]); err != nil {
+			if data, err = readFile(cs.Base, cs.Blobs[n]); err != nil {
 				return err
 			}
 			blobStat[n] = BlobState{Size: info.Size(), MtimeNs: info.ModTime().UnixNano(), Digest: digest(data)}
@@ -990,7 +993,7 @@ func feedClaudeLine(d *scopeuse.Deriver, line []byte) {
 }
 
 // readFile is os.ReadFile, a variable only so a test can COUNT the reads (the stat-first rule).
-var readFile = os.ReadFile
+var readFile = readIn
 
 func (a *Agent) redactLine(src string, line []byte) Record {
 	if redactionOff {

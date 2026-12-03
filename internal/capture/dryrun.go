@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -90,7 +89,7 @@ func (t tally) String() string {
 //
 // `dir` is the directory this read found (a transcript's first `cwd`, a listed `directory`); like
 // `--run`, it is used only when the state recorded none.
-func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string) string {
+func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string, foreign *Repo) string {
 	var view SessionState
 	if a.State != nil {
 		if ss := a.State.Sessions[root]; ss != nil {
@@ -109,6 +108,9 @@ func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string)
 	if view.Dir == "" {
 		view.Dir = dir
 	}
+	if len(view.V) == 0 && view.Repo == nil {
+		view.Repo = foreign // what `--run` records for a foreign root's OWNER ([claudeSession.foreignRepo])
+	}
 	dec := DecideRun(view.V, f1, a.sessionRepo(&view), a.Routing, a.dryRules(view))
 	switch {
 	case dec.Held:
@@ -124,7 +126,7 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 	classes, hits := tally{}, tally{}
 	records, refused := 0, 0
 	for _, path := range cs.Streams {
-		lines, _, _, _, err := readNewLines(path, &StreamState{}, -1)
+		lines, _, _, _, err := readNewLines(cs.Base, path, &StreamState{}, -1)
 		if err != nil {
 			refused++
 			continue
@@ -147,7 +149,7 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 		}
 	}
 	for name, path := range cs.Blobs {
-		data, err := os.ReadFile(path)
+		data, err := readIn(cs.Base, path)
 		if err != nil {
 			refused++
 			continue
@@ -165,10 +167,10 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 	v := res.V
 	dir := ""
 	if len(res.Declare) == 0 && !cs.Foreign { // what `--run` persists as `V` — F1's `*` does not stop it reading the cwd
-		dir = claudeCwd(cs.Streams["main"])
+		dir = claudeCwd(cs.Base, cs.Streams["main"])
 	}
 	fmt.Fprintf(w, "claude %s streams=%d records=%d blobs=%d refused=%d classes=%s redactions=%s v=[%s] decision=%s\n",
-		cs.Root, len(cs.Streams), records, len(cs.Blobs), refused, classes, hits, strings.Join(v, ","), a.decisionText(cs.Root, res.Declare, res.F1, dir))
+		cs.Root, len(cs.Streams), records, len(cs.Blobs), refused, classes, hits, strings.Join(v, ","), a.decisionText(cs.Root, res.Declare, res.F1, dir, cs.foreignRepo()))
 }
 
 func (a *Agent) dryOpencode(w io.Writer, lr listedRoot) {
@@ -219,7 +221,7 @@ func (a *Agent) dryOpencode(w io.Writer, lr listedRoot) {
 	res := d.Result()
 	v := res.V
 	fmt.Fprintf(w, "opencode %s streams=%d units=%d classes=%s redactions=%s v=[%s] decision=%s\n",
-		root, streams, units, classes, hits, strings.Join(v, ","), a.decisionText(root, res.Declare, res.F1, lr.Directory))
+		root, streams, units, classes, hits, strings.Join(v, ","), a.decisionText(root, res.Declare, res.F1, lr.Directory, nil))
 }
 
 // dryRules is the [RepoRules] `--run`'s [Agent.route] would hand [DecideRun] for `view`, read from

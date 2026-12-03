@@ -44,3 +44,17 @@ func TestARunShipsEveryForeignClaudeRoot(t *testing.T) {
 		}
 	}
 }
+
+// TestAMalformedForeignRootIsAUsageError: a value that is neither an absolute DIR nor OWNER=DIR is
+// refused before anything is read.
+func TestAMalformedForeignRootIsAUsageError(t *testing.T) {
+	for _, v := range []string{"relative/projects", "=/abs", "a/b=/abs", "owner=relative"} {
+		home := t.TempDir()
+		code := run([]string{"--dry-run", "-claude-root", filepath.Join(home, "none"), "-foreign-claude-root", v},
+			&bytes.Buffer{}, &bytes.Buffer{}, envOf(map[string]string{"HOME": home, "XDG_STATE_HOME": filepath.Join(home, "x"),
+				"CAIRN_CONFIG": filepath.Join(home, "cfg")}))
+		if code != exitUsage {
+			t.Fatalf("-foreign-claude-root %q: exit %d, want %d", v, code, exitUsage)
+		}
+	}
+}

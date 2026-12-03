@@ -201,8 +201,8 @@ const cwdScanBytes = 1 << 20
 // session that later `cd`s elsewhere is still placed by where it started.
 //
 // Opened through [openStream], so a test counting which session files a run opens sees this read.
-func claudeCwd(path string) string {
-	f, err := openStream(path)
+func claudeCwd(base, path string) string {
+	f, err := openStream(base, path)
 	if err != nil {
 		return ""
 	}

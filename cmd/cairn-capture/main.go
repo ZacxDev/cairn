@@ -25,7 +25,7 @@
 // of `internal/depspolicy`'s `LinkedBinaryRoots`.
 //
 //	cairn-capture --self-test [-seed N]
-//	cairn-capture --dry-run [-claude-root DIR] [-foreign-claude-root DIR]... [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
+//	cairn-capture --dry-run [-claude-root DIR] [-foreign-claude-root [OWNER=]DIR]... [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
 //	              [-ledger-dir DIR] [-denylist FILE] [-route-origin-owner OWNER=ALIAS]...
 //	cairn-capture --run -host LABEL -worker [ALIAS=]URL -capture-token-file [ALIAS=]FILE [-state FILE]
 //	              [-host-key FILE] [-allow-plaintext-host [ALIAS=]HOST]... [the --dry-run reading flags]
@@ -120,10 +120,12 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		ownerRoutes  multi
 		foreignRoots multi
 	)
-	fs.Var(&foreignRoots, "foreign-claude-root", "another Claude Code projects root whose sessions ran on ANOTHER "+
-		"filesystem (a container's volume): discovered like -claude-root, but a session's recorded cwd is never "+
-		"resolved here, so one that recorded no scope goes to the default instance; an unreadable one refuses only "+
-		"itself (repeatable; no default)")
+	fs.Var(&foreignRoots, "foreign-claude-root", "[OWNER=]DIR — another Claude Code projects root (absolute) whose "+
+		"sessions ran on ANOTHER filesystem (a container's volume): discovered like -claude-root, but a session's "+
+		"recorded cwd is never resolved here; one that recorded no scope is placed by OWNER as if its repo's origin "+
+		"owner were OWNER (-route-origin-owner), else on the default instance. No file beneath it is read through a "+
+		"symlink, and a root whose own path runs through one is refused; an unreadable root refuses only itself, an "+
+		"absent one is logged (repeatable; no default)")
 	fs.Var(&ocDirs, "opencode-project", "an opencode project directory to enumerate (repeatable; `session list` lists ONE project's roots)")
 	fs.Var(&workers, "worker", "--run: [ALIAS=]URL of an instance's worker listener (repeatable; no alias is the default instance)")
 	fs.Var(&tokenFiles, "capture-token-file", "--run: [ALIAS=]FILE holding that instance's capture token, mode 0600 (repeatable)")
@@ -137,6 +139,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "cairn-capture: unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	if err := capture.ParseForeignRoots(foreignRoots); err != nil {
+		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
 		return exitUsage
 	}
 	modes := 0

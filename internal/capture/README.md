@@ -137,8 +137,10 @@ session is placed by its repo, first match wins (`decideByRepo`):
 3. **The default instance**, as before — also for a session with no recorded directory, a directory
    that is gone or is not a git repo, or a repo with no `origin`.
 
-**A session found under a `-foreign-claude-root DIR`** (repeatable, `--run` and `--dry-run`) records
-NO directory, so an empty-`V` one reaches rule 3. Such a root holds sessions that ran on ANOTHER
+**A session found under a `-foreign-claude-root [OWNER=]DIR`** (repeatable, `--run` and `--dry-run`;
+DIR absolute) records NO directory. An empty-`V` one is placed by OWNER as if OWNER were its repo's
+`origin` owner — rule 2, through `-route-origin-owner` (`TestAForeignRootsOwnerPlacesItsSessionsByOriginOwner`)
+— and with no OWNER, or one no rule names, reaches rule 3. Such a root holds sessions that ran on ANOTHER
 filesystem — a container's volume read from the host — and the `cwd` they recorded is a path THERE:
 asked of this host it is either absent or, by coincidence, a different repository whose `origin`
 owner would route the session (`TestAForeignSessionsCwdIsNeverResolvedOnThisHost`). A session that
@@ -147,6 +149,15 @@ itself (`refused=`, logged by path) where an unreadable `-claude-root` fails the
 (`TestAnUnreadableForeignRootRefusesOnlyItself`), and a session id already found under an earlier
 root is skipped and logged rather than interleaved into one stream
 (`TestASessionIdIsCapturedFromTheFirstRootOnly`).
+
+🔴 **A projects root may be written by someone else, and the host reads it.** Under ANY root, the
+host one included, no session file is read through a symlink: discovery rejects (logs, counts
+`refused=`) a `<id>.jsonl` or project directory that is a link, and every read re-checks beneath an
+`os.Root` on the projects root — no component may lead outside it, the final one must be a regular
+file when lstat'ed, and the opened descriptor must be that same file
+(`TestASymlinkedSessionFileUnderAForeignRootIsRefusedNotFollowed`, `TestOpenInRefusesLinksAndNonRegularFiles`,
+`TestOpenInRefusesAFileSwappedForALinkAfterItsLstat`). A foreign root whose own path runs through a
+symlink is refused (`TestAForeignRootWhosePathRunsThroughASymlinkIsRefused`); an absent one is logged.
 
 A session that recorded ANY scope is placed by its scopes alone; the repo is not consulted
 (`TestARecordedScopeIsNeverOverruledByTheRepo`).
