@@ -153,7 +153,7 @@ func TestAnUnchangedBlobIsNotReread(t *testing.T) {
 	e := materialize(t, w, "cc-rich")
 	reads := 0
 	orig := readFile
-	readFile = func(p string) ([]byte, error) { reads++; return orig(p) }
+	readFile = func(in projectsRoot, p string) ([]byte, error) { reads++; return orig(in, p) }
 	defer func() { readFile = orig }()
 	a := newAgent(t, e, oneInstance, &fakeRunner{}, &bytes.Buffer{})
 	mustRun(t, a)

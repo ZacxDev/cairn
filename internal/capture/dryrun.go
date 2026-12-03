@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -26,14 +25,13 @@ import (
 // scope names are what `V` is made of. A tool name, a title, a path or a message never reaches the
 // output — the test plants a sentinel in every string field and greps for it.
 func (a *Agent) DryRun(w io.Writer) error {
-	if a.ClaudeRoot != "" {
-		sessions, err := discoverClaude(a.ClaudeRoot)
-		if err != nil {
-			return err
-		}
-		for _, cs := range sessions {
-			a.dryClaude(w, cs)
-		}
+	sessions, _, closeRoots, err := a.claudeSessions()
+	defer closeRoots()
+	if err != nil {
+		return err
+	}
+	for _, cs := range sessions {
+		a.dryClaude(w, cs)
 	}
 	seen := map[string]bool{}
 	for _, dir := range a.OpencodeDirs {
@@ -92,8 +90,9 @@ func (t tally) String() string {
 //
 // `dir` is the directory this read found (a transcript's first `cwd`, a listed `directory`); like
 // `--run`, it is used only when the state recorded none.
-func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string) string {
+func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string, foreign *Repo, isForeign bool) string {
 	var view SessionState
+	shipped := false
 	if a.State != nil {
 		if ss := a.State.Sessions[root]; ss != nil {
 			switch {
@@ -105,11 +104,15 @@ func (a *Agent) decisionText(root string, declare []string, f1 bool, dir string)
 			// A scratch copy: [Agent.sessionRepo] records a settled answer in what it is handed, and
 			// the state a dry run loaded must stay exactly as it was read.
 			view = SessionState{Instance: ss.Instance, V: ss.V, Dir: ss.Dir, Repo: ss.Repo, F1Since: ss.F1Since}
+			shipped = !ss.shippedNothing()
 		}
 	}
 	view.V = union(view.V, declare)
 	if view.Dir == "" {
 		view.Dir = dir
+	}
+	if isForeign && len(view.V) == 0 && !shipped {
+		view.Repo = foreign // what `--run` records for a foreign root's OWNER until anything ships
 	}
 	dec := DecideRun(view.V, f1, a.sessionRepo(&view), a.Routing, a.dryRules(view))
 	switch {
@@ -126,7 +129,7 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 	classes, hits := tally{}, tally{}
 	records, refused := 0, 0
 	for _, path := range cs.Streams {
-		lines, _, _, _, err := readNewLines(path, &StreamState{}, -1)
+		lines, _, _, _, err := readNewLines(cs.In, path, &StreamState{}, -1)
 		if err != nil {
 			refused++
 			continue
@@ -149,7 +152,7 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 		}
 	}
 	for name, path := range cs.Blobs {
-		data, err := os.ReadFile(path)
+		data, err := readIn(cs.In, path)
 		if err != nil {
 			refused++
 			continue
@@ -166,11 +169,11 @@ func (a *Agent) dryClaude(w io.Writer, cs claudeSession) {
 	res := d.Result()
 	v := res.V
 	dir := ""
-	if len(res.Declare) == 0 { // what `--run` persists as `V` — F1's `*` does not stop it reading the cwd
-		dir = claudeCwd(cs.Streams["main"])
+	if len(res.Declare) == 0 && !cs.Foreign { // what `--run` persists as `V` — F1's `*` does not stop it reading the cwd
+		dir = claudeCwd(cs.In, cs.Streams["main"])
 	}
 	fmt.Fprintf(w, "claude %s streams=%d records=%d blobs=%d refused=%d classes=%s redactions=%s v=[%s] decision=%s\n",
-		cs.Root, len(cs.Streams), records, len(cs.Blobs), refused, classes, hits, strings.Join(v, ","), a.decisionText(cs.Root, res.Declare, res.F1, dir))
+		cs.Root, len(cs.Streams), records, len(cs.Blobs), refused, classes, hits, strings.Join(v, ","), a.decisionText(cs.Root, res.Declare, res.F1, dir, cs.foreignRepo(), cs.Foreign))
 }
 
 func (a *Agent) dryOpencode(w io.Writer, lr listedRoot) {
@@ -221,7 +224,7 @@ func (a *Agent) dryOpencode(w io.Writer, lr listedRoot) {
 	res := d.Result()
 	v := res.V
 	fmt.Fprintf(w, "opencode %s streams=%d units=%d classes=%s redactions=%s v=[%s] decision=%s\n",
-		root, streams, units, classes, hits, strings.Join(v, ","), a.decisionText(root, res.Declare, res.F1, lr.Directory))
+		root, streams, units, classes, hits, strings.Join(v, ","), a.decisionText(root, res.Declare, res.F1, lr.Directory, nil, false))
 }
 
 // dryRules is the [RepoRules] `--run`'s [Agent.route] would hand [DecideRun] for `view`, read from

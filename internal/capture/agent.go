@@ -21,11 +21,21 @@ import (
 
 // Agent is one capture run's configuration.
 type Agent struct {
-	ClaudeRoot   string
-	OpencodeDirs []string
-	Runner       OpencodeRunner
-	LedgerDir    string
-	Routing      client.Routing
+	ClaudeRoot string
+	// ForeignClaudeRoots is `-foreign-claude-root`: more Claude Code projects roots, each holding
+	// sessions that ran on ANOTHER filesystem (a container's volume, read from the host). They are
+	// discovered and shipped exactly like [Agent.ClaudeRoot]'s, with one difference: the `cwd` such a
+	// session recorded names a directory on the machine it RAN on, so it is never resolved here
+	// ([claudeSession.Foreign]).
+	ForeignClaudeRoots []string
+	// ForeignRootBase is `-foreign-root-base`: the operator-owned directory every foreign root lies
+	// beneath. A foreign root is resolved from ITS fd with no symlink followed below it
+	// ([openProjectsRoot]); with none, every foreign root is refused.
+	ForeignRootBase string
+	OpencodeDirs    []string
+	Runner          OpencodeRunner
+	LedgerDir       string
+	Routing         client.Routing
 	// OwnerRoutes is `-route-origin-owner`: where a session that recorded no scope goes when the
 	// repo it ran in has that `origin` owner and the routing table does not name the repo's scope
 	// ([Decide]). Nil routes no owner.
@@ -214,14 +224,14 @@ func (a *Agent) Run() (Summary, error) {
 	var sum Summary
 	// Git's answers are cached for ONE run: an unsettled one (no git to ask) must be asked again.
 	a.repoCache = nil
-	if a.ClaudeRoot != "" {
-		sessions, err := discoverClaude(a.ClaudeRoot)
-		if err != nil {
-			return sum, err
-		}
-		for _, cs := range sessions {
-			a.isolate(cs.Root, &sum, func() error { return a.runClaude(cs, &sum) })
-		}
+	sessions, refused, closeRoots, err := a.claudeSessions()
+	defer closeRoots()
+	if err != nil {
+		return sum, err
+	}
+	sum.Refused += refused
+	for _, cs := range sessions {
+		a.isolate(cs.Root, &sum, func() error { return a.runClaude(cs, &sum) })
 	}
 	seen := map[string]bool{}
 	for _, dir := range a.OpencodeDirs {
@@ -797,7 +807,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		if st.Refused != "" {
 			continue
 		}
-		lines, end, fp, fpLen, err := readNewLines(cs.Streams[name], st, -1)
+		lines, end, fp, fpLen, err := readNewLines(cs.In, cs.Streams[name], st, -1)
 		if errors.Is(err, ErrRewritten) {
 			st.Refused = "rewritten"
 			a.logf("refused %s/%s: %v", cs.Root, name, err)
@@ -821,7 +831,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 	blobData := map[string][]byte{}
 	blobStat := map[string]BlobState{}
 	for _, n := range blobNames {
-		info, err := os.Stat(cs.Blobs[n])
+		info, err := statIn(cs.In, cs.Blobs[n])
 		if err != nil {
 			return err
 		}
@@ -829,7 +839,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		if seen && prev.Size == info.Size() && prev.MtimeNs == info.ModTime().UnixNano() {
 			continue // unchanged since it shipped: one stat, no read (decision 5)
 		}
-		data, err := readFile(cs.Blobs[n])
+		data, err := readFile(cs.In, cs.Blobs[n])
 		if err != nil {
 			return err
 		}
@@ -847,8 +857,17 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 	// ledger line landed. F1 reaches routing as `res.F1`, for this run only ([DecideRun]).
 	ss.V = union(ss.V, res.Declare)
 	ss.Declared = union(ss.Declared, res.Declare)
-	if len(ss.V) == 0 && ss.Dir == "" {
-		ss.Dir = claudeCwd(cs.Streams["main"])
+	if len(ss.V) == 0 && ss.Dir == "" && !cs.Foreign {
+		ss.Dir = claudeCwd(cs.In, cs.Streams["main"])
+	}
+	// 🔴 A FOREIGN ROOT'S OWNER IS RE-READ FROM THE FLAG UNTIL ANYTHING OF THE SESSION IS SHIPPED,
+	// AND STICKY AFTER. Persisted once and trusted, a corrected or removed OWNER= never re-routed a
+	// session already seen (round-2 audit F2). Re-reading it for a session with something
+	// acknowledged would MOVE it (withdraw + re-ship), and an operator fixing a typo in a flag is
+	// not a decision to move shipped transcripts — so after the first acknowledged byte the owner
+	// it was placed by is kept, as a host session's settled repo is.
+	if cs.Foreign && len(ss.V) == 0 && ss.shippedNothing() {
+		ss.Repo = cs.foreignRepo()
 	}
 
 	ship, reset, err := a.route(cs.Root, ss, res.F1, sum)
@@ -864,7 +883,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 		// so nothing un-derived can ship.
 		for i := range pend {
 			st := ss.stream(pend[i].name)
-			lines, _, fp, fpLen, err := readNewLines(pend[i].path, st, pend[i].end)
+			lines, _, fp, fpLen, err := readNewLines(cs.In, pend[i].path, st, pend[i].end)
 			if err != nil {
 				return err
 			}
@@ -923,11 +942,11 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 				continue // unchanged and already on this instance
 			}
 			// A MOVE reset the blob state: an unchanged blob must re-ship to the new instance.
-			info, err := os.Stat(cs.Blobs[n])
+			info, err := statIn(cs.In, cs.Blobs[n])
 			if err != nil {
 				return err
 			}
-			if data, err = readFile(cs.Blobs[n]); err != nil {
+			if data, err = readFile(cs.In, cs.Blobs[n]); err != nil {
 				return err
 			}
 			blobStat[n] = BlobState{Size: info.Size(), MtimeNs: info.ModTime().UnixNano(), Digest: digest(data)}
@@ -985,7 +1004,7 @@ func feedClaudeLine(d *scopeuse.Deriver, line []byte) {
 }
 
 // readFile is os.ReadFile, a variable only so a test can COUNT the reads (the stat-first rule).
-var readFile = os.ReadFile
+var readFile = readIn
 
 func (a *Agent) redactLine(src string, line []byte) Record {
 	if redactionOff {

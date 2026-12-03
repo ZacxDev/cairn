@@ -25,7 +25,7 @@
 // of `internal/depspolicy`'s `LinkedBinaryRoots`.
 //
 //	cairn-capture --self-test [-seed N]
-//	cairn-capture --dry-run [-claude-root DIR] [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
+//	cairn-capture --dry-run [-claude-root DIR] [-foreign-root-base DIR -foreign-claude-root [OWNER=]DIR...] [-opencode-project DIR]... [-opencode-discover] [-opencode-bin BIN]
 //	              [-ledger-dir DIR] [-denylist FILE] [-route-origin-owner OWNER=ALIAS]...
 //	cairn-capture --run -host LABEL -worker [ALIAS=]URL -capture-token-file [ALIAS=]FILE [-state FILE]
 //	              [-host-key FILE] [-allow-plaintext-host [ALIAS=]HOST]... [the --dry-run reading flags]
@@ -116,9 +116,18 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		ocDisc     = fs.Bool("opencode-discover", false, "also enumerate projects from opencode's v2 API (v1 `debug scrap` fallback) "+
 			"(unioned with -opencode-project; a project whose canonical path is gone is listed through its first existing sandbox, "+
 			"else skipped; both counted on stderr)")
-		ocDirs      multi
-		ownerRoutes multi
+		ocDirs       multi
+		ownerRoutes  multi
+		foreignRoots multi
+		foreignBase  = fs.String("foreign-root-base", "", "the absolute, operator-owned directory every -foreign-claude-root "+
+			"lies beneath (required with one); a foreign root is resolved from it with no symlink followed in any component below it")
 	)
+	fs.Var(&foreignRoots, "foreign-claude-root", "[OWNER=]DIR — another Claude Code projects root (absolute) whose "+
+		"sessions ran on ANOTHER filesystem (a container's volume): discovered like -claude-root, but a session's "+
+		"recorded cwd is never resolved here; one that recorded no scope is placed by OWNER as if its repo's origin "+
+		"owner were OWNER (-route-origin-owner), else on the default instance. No file beneath it is read through a "+
+		"symlink, and a root whose own path runs through one is refused; an unreadable root refuses only itself, an "+
+		"absent one is logged (repeatable; no default)")
 	fs.Var(&ocDirs, "opencode-project", "an opencode project directory to enumerate (repeatable; `session list` lists ONE project's roots)")
 	fs.Var(&workers, "worker", "--run: [ALIAS=]URL of an instance's worker listener (repeatable; no alias is the default instance)")
 	fs.Var(&tokenFiles, "capture-token-file", "--run: [ALIAS=]FILE holding that instance's capture token, mode 0600 (repeatable)")
@@ -132,6 +141,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "cairn-capture: unexpected argument %q\n", fs.Arg(0))
+		return exitUsage
+	}
+	if err := capture.ParseForeignRoots(foreignRoots, *foreignBase); err != nil {
+		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
 		return exitUsage
 	}
 	modes := 0
@@ -158,7 +171,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return runPass(runConfig{host: *host, state: *statePath, hostKey: *hostKey, maxRequest: *maxRequest,
 			workers: workers, tokenFiles: tokenFiles, plaintext: plaintext, stateHome: stateHome, claudeRoot: *claudeRoot,
 			ocDirs: ocDirs, ocDiscover: *ocDisc, ocBin: *ocBin, ledgerDir: *ledgerDir, denylist: *denylist,
-			ownerRoutes: ownerRoutes}, stderr, getenv)
+			ownerRoutes: ownerRoutes, foreignRoots: foreignRoots, foreignBase: *foreignBase}, stderr, getenv)
 	}
 	if *listHeld {
 		return listHeldSessions(*statePath, stateHome, stdout, stderr)
@@ -205,16 +218,18 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	runner := capture.ExecRunner{Bin: *ocBin}
 	dirs, discRefused := opencodeDirs(*ocDisc, ocDirs, runner, stderr)
 	agent := &capture.Agent{
-		State:        state,
-		ClaudeRoot:   *claudeRoot,
-		OpencodeDirs: dirs,
-		Runner:       runner,
-		LedgerDir:    *ledgerDir,
-		Routing:      routing,
-		OwnerRoutes:  owners,
-		Uploadable:   dryUploadable(workers),
-		Redactor:     red,
-		Log:          stderr,
+		State:              state,
+		ClaudeRoot:         *claudeRoot,
+		ForeignClaudeRoots: foreignRoots,
+		ForeignRootBase:    *foreignBase,
+		OpencodeDirs:       dirs,
+		Runner:             runner,
+		LedgerDir:          *ledgerDir,
+		Routing:            routing,
+		OwnerRoutes:        owners,
+		Uploadable:         dryUploadable(workers),
+		Redactor:           red,
+		Log:                stderr,
 	}
 	if err := agent.DryRun(stdout); err != nil {
 		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
@@ -236,6 +251,8 @@ type runConfig struct {
 	ocDirs                          []string
 	ocDiscover                      bool
 	ownerRoutes                     []string
+	foreignRoots                    []string
+	foreignBase                     string
 }
 
 // opencodeDirs is the opencode project directories a pass enumerates: `-opencode-project` alone,
@@ -617,17 +634,19 @@ func runPass(c runConfig, stderr io.Writer, getenv func(string) string) int {
 	}
 	sink := &capture.HTTPSink{Host: c.host, Endpoints: eps, MaxRequest: c.maxRequest, Log: stderr}
 	agent := &capture.Agent{
-		ClaudeRoot:   c.claudeRoot,
-		OpencodeDirs: dirs,
-		Runner:       runner,
-		LedgerDir:    c.ledgerDir,
-		Routing:      routing,
-		OwnerRoutes:  owners,
-		Uploadable:   uploadable(eps),
-		Redactor:     red,
-		Sink:         sink,
-		State:        state,
-		Log:          stderr,
+		ClaudeRoot:         c.claudeRoot,
+		ForeignClaudeRoots: c.foreignRoots,
+		ForeignRootBase:    c.foreignBase,
+		OpencodeDirs:       dirs,
+		Runner:             runner,
+		LedgerDir:          c.ledgerDir,
+		Routing:            routing,
+		OwnerRoutes:        owners,
+		Uploadable:         uploadable(eps),
+		Redactor:           red,
+		Sink:               sink,
+		State:              state,
+		Log:                stderr,
 		// 🔴 THE AGENT SAVES THE STATE, AND ONLY WHEN IT CHANGED: at once where a crash must not lose
 		// a decision (an opencode write's plan, a re-check refusal), after a changed session at most
 		// every two seconds, and once more when the run ends with unsaved changes — including a run

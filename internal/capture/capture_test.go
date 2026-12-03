@@ -225,6 +225,9 @@ func newAgent(t *testing.T, e env, routing client.Routing, runner OpencodeRunner
 	}
 	a := &Agent{ClaudeRoot: e.claude, Runner: runner, LedgerDir: e.ledger, Routing: routing, Redactor: r,
 		Sink: e.sink, State: &State{Schema: 1, Sessions: map[string]*SessionState{}}, Log: log, Now: unsettled}
+	// Every test's foreign roots live under t.TempDir(), beneath the process temp directory: that is
+	// the trusted base here, as the k3s storage directory is on a host.
+	a.ForeignRootBase = filepath.Clean(os.TempDir())
 	return a
 }
 
