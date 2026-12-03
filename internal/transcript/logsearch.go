@@ -236,10 +236,17 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 	page := lq.Limit + 1
 	var hits []IndexHit
 	for i := 0; i < searchPages && len(hits) <= lq.Limit; i++ {
-		rows, err := s.index.Search(ctx, IndexSearch{Owner: viewer.uploaderKey(), Query: lq.Query, Session: lq.Session,
+		res, err := s.index.Search(ctx, IndexSearch{Owner: viewer.uploaderKey(), Query: lq.Query, Session: lq.Session,
 			Cwd: lq.Cwd, Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
 		if err != nil {
 			return out, err
+		}
+		rows := res.Hits
+		out.Partial = out.Partial || res.Partial
+		if i == 0 && res.Truncated {
+			out.Truncated = &transcriptwire.LogTruncation{Matches: res.Matches, MatchesExact: res.MatchesExact,
+				Ranked: res.Ranked, OldestAt: wireTime(res.Oldest), NewestAt: wireTime(res.Newest),
+				Hint: transcriptwire.TruncationHint}
 		}
 		for _, r := range rows {
 			ok, err := vis.sees(r.Root)
@@ -336,6 +343,10 @@ func (s *Store) AnswerLog(ctx context.Context, viewer Viewer, route string, q ur
 	switch {
 	case errors.Is(err, errUnseen):
 		return http.StatusNotFound, []byte(UnseenBody), nil
+	case errors.Is(err, ErrQueryUnsearchable):
+		return badRequest(&QueryError{transcriptwire.ParamQuery, ErrQueryUnsearchable.Error()})
+	case errors.Is(err, ErrQueryTooBroad):
+		return badRequest(&QueryError{transcriptwire.ParamQuery, ErrQueryTooBroad.Error()})
 	case err != nil:
 		return http.StatusInternalServerError, []byte(`{"error":"internal"}` + "\n"), err
 	}

@@ -84,8 +84,8 @@ func (nopIndex) Cursors(context.Context, string) (map[string]int64, error) { ret
 func (nopIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
 func (nopIndex) Forget(context.Context, string) error                      { return nil }
 func (nopIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
-func (nopIndex) Search(context.Context, transcript.IndexSearch) ([]transcript.IndexHit, error) {
-	return nil, nil
+func (nopIndex) Search(context.Context, transcript.IndexSearch) (transcript.IndexPage, error) {
+	return transcript.IndexPage{}, nil
 }
 func (nopIndex) Sessions(context.Context, transcript.IndexList) ([]transcript.IndexSession, error) {
 	return nil, nil

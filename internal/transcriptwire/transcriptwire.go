@@ -104,6 +104,28 @@ type LogHit struct {
 type LogSearchBody struct {
 	Hits []LogHit `json:"hits"`
 	More bool     `json:"more"`
+	// Partial is true when the search's time budget ran out before matches older than the recent
+	// window were read: the hits are the best among the most recent matches only.
+	Partial bool `json:"partial,omitempty"`
+	// Truncated is set when the search matched more units than it ranked (the candidate cap) — a
+	// different thing from Partial. Absent when every match was ranked.
+	Truncated *LogTruncation `json:"truncated,omitempty"`
+}
+
+// TruncationHint is what a truncated search tells its caller to do.
+const TruncationHint = "add terms, or use --since/--until to reach older matches"
+
+// LogTruncation says how much a truncated search left unranked.
+type LogTruncation struct {
+	// Matches is how many units matched; when MatchesExact is false it is a LOWER BOUND (counted
+	// inside the recent window only).
+	Matches      int64 `json:"matches"`
+	MatchesExact bool  `json:"matches_exact"`
+	// Ranked is how many of the most recent matches were ranked; OldestAt and NewestAt bound them.
+	Ranked   int64  `json:"ranked"`
+	OldestAt string `json:"oldest_at"`
+	NewestAt string `json:"newest_at"`
+	Hint     string `json:"hint"`
 }
 
 // LogSession is one session a list names.

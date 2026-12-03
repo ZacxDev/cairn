@@ -13,6 +13,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/ZacxDev/cairn/internal/transcript"
 )
 
 // OpenThroughForTest is [Open] that stops migrating after version `through`.
@@ -72,4 +74,40 @@ func ShortenMemoTransactionTimeoutForTest(d time.Duration) func() {
 	prev := memoTransactionTimeout
 	memoTransactionTimeout = d
 	return func() { memoTransactionTimeout = prev }
+}
+
+// ShrinkSearchCandidatesForTest sets the search's candidate bound K to `k` so a test can watch it bite
+// with a handful of rows, and returns the restore.
+func ShrinkSearchCandidatesForTest(k int) func() {
+	prev := searchCandidates
+	searchCandidates = k
+	return func() { searchCandidates = prev }
+}
+
+// HookSearchTransactionForTest runs `hook` inside every search transaction once its settings are made,
+// and returns the function that removes it.
+func HookSearchTransactionForTest(hook func(*sql.Tx)) func() {
+	searchTxHook = hook
+	return func() { searchTxHook = nil }
+}
+
+// StallTheAllTimeStepForTest makes the all-time step a statement that outlives any budget (a
+// `pg_sleep`), so the statement timeout fires for real, and returns the restore.
+func StallTheAllTimeStepForTest() func() {
+	prev := searchAllTime
+	searchAllTime = stall
+	return func() { searchAllTime = prev }
+}
+
+func stall(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time) (stepResult, error) {
+	_, err := tx.ExecContext(ctx, `SELECT pg_sleep(30)`)
+	return stepResult{}, err
+}
+
+// StallTheWindowStepForTest makes the WINDOW step outlive a statement timeout shortened to 200ms, so
+// Postgres cancels it for real (57014), and returns the restore.
+func StallTheWindowStepForTest() func() {
+	prevStep, prevTimeout := searchWindow, searchStatementTimeout
+	searchWindow, searchStatementTimeout = stall, "200ms"
+	return func() { searchWindow, searchStatementTimeout = prevStep, prevTimeout }
 }

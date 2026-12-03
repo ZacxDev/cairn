@@ -168,8 +168,20 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
   open somebody else's session cannot search it. A named `session` that cannot be opened is `UnseenBody`.
 - **Ranking is per document** (`ts_rank`, no corpus statistic) and the owner prefilter runs before the limit,
   so another principal's rows move neither the order nor the page (the Postgres tier pins the rank values).
+- 🔴 **A search ranks the 1,000 MOST RECENT matches, not all of them** (`pgstore.SearchCandidates`): a hit list
+  is "the best among the K most recent matches". Ranking every match timed out on a live corpus (3.8M units:
+  a common word matches a quarter of the table, and reading its rows read the whole heap). The K are found
+  inside the last 7 days first (`SearchWindow`, through the `(root, at)` index), and across all time only when
+  the window holds fewer — under the rest of a 4 s budget (`SearchBudget`); if that runs out the answer is the
+  window's hits, marked `partial`, never an error. The search transaction sets `work_mem` to 64MB (at 4MB a
+  common word's bitmap went lossy). Narrow with `--since/--until` to reach older matches.
+- 🔴 **Every truncation is flagged** (operator decision): when a search matched more than it ranked, the answer
+  carries `truncated` — the match count (`matches_exact: false` = a lower bound counted inside the window), how
+  many were ranked and their `oldest_at`..`newest_at` span — and the CLI prints it after the hits or after
+  `no matches`. `partial` is different: the budget ran out. A query with nothing to look for (only `-word`s,
+  querytree `T`) and one whose window step outlives the statement timeout are each a 400 naming `q` and why.
 - **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
-  by `websearch_to_tsquery` (never spliced), a 5 s statement timeout; the `log` verb also cuts every printed
+  by `websearch_to_tsquery` (never spliced), a 4 s search budget; the `log` verb also cuts every printed
   record at 16 KiB.
 - ⚠ **Size: about 1.5× the archive's gzipped bytes**, measured on a stratified random sample of a real archive
   (150 sessions, 0.40 GB gz) and extrapolated per size stratum: ~16 GB (90% interval 14–17 GB) for a 10.3 GB

@@ -568,8 +568,8 @@ func (s stubIndex) Cursors(context.Context, string) (map[string]int64, error) { 
 func (s stubIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
 func (s stubIndex) Forget(context.Context, string) error                      { return nil }
 func (s stubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
-func (s stubIndex) Search(_ context.Context, q transcript.IndexSearch) ([]transcript.IndexHit, error) {
-	return []transcript.IndexHit{{Root: s.root, Stream: "main", Seq: 1, Class: transcript.HumanText, Snippet: "a **zircon** line"}}, nil
+func (s stubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
+	return transcript.IndexPage{Hits: []transcript.IndexHit{{Root: s.root, Stream: "main", Seq: 1, Class: transcript.HumanText, Snippet: "a **zircon** line"}}}, nil
 }
 func (s stubIndex) Sessions(context.Context, transcript.IndexList) ([]transcript.IndexSession, error) {
 	return []transcript.IndexSession{{Root: s.root, Runtime: "claude"}}, nil

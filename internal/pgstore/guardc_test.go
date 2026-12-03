@@ -112,13 +112,17 @@ var pgstoreLedger = map[string]string{
 	// ── the L2 transcript index (migration 4): no memo text — it holds transcript units, and its
 	// results are `transcript`'s own types, re-checked through `transcript.Store.View` before they
 	// leave that package ──
-	"TranscriptIndex":          "struct",
-	"NewTranscriptIndex":       "func(*DB) *TranscriptIndex",
-	"TranscriptIndex.Apply":    "(*TranscriptIndex) func(context.Context, transcript.IndexBatch) error",
-	"TranscriptIndex.Cursors":  "(*TranscriptIndex) func(context.Context, string) (map[string]int64, error)",
-	"TranscriptIndex.Forget":   "(*TranscriptIndex) func(context.Context, string) error",
-	"TranscriptIndex.Roots":    "(*TranscriptIndex) func(context.Context) ([]string, error)",
-	"TranscriptIndex.Search":   "(*TranscriptIndex) func(context.Context, transcript.IndexSearch) ([]transcript.IndexHit, error)",
+	"TranscriptIndex":         "struct",
+	"NewTranscriptIndex":      "func(*DB) *TranscriptIndex",
+	"TranscriptIndex.Apply":   "(*TranscriptIndex) func(context.Context, transcript.IndexBatch) error",
+	"TranscriptIndex.Cursors": "(*TranscriptIndex) func(context.Context, string) (map[string]int64, error)",
+	"TranscriptIndex.Forget":  "(*TranscriptIndex) func(context.Context, string) error",
+	"TranscriptIndex.Roots":   "(*TranscriptIndex) func(context.Context) ([]string, error)",
+	"TranscriptIndex.Search":  "(*TranscriptIndex) func(context.Context, transcript.IndexSearch) (transcript.IndexPage, error)",
+	// The search's measured bounds (the latency PR's table).
+	"SearchCandidates":         "const",
+	"SearchWindow":             "const",
+	"SearchBudget":             "const",
 	"TranscriptIndex.Sessions": "(*TranscriptIndex) func(context.Context, transcript.IndexList) ([]transcript.IndexSession, error)",
 	// The batch's `jsonb` row: exported FIELDS of an unexported type (they are `encoding/json`'s).
 	"unitRow.At":    "*time.Time",

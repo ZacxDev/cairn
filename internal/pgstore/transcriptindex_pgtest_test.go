@@ -4,6 +4,8 @@ package pgstore_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -131,10 +133,11 @@ func rankWorld(t *testing.T, ix *pgstore.TranscriptIndex) {
 
 func searchA(t *testing.T, ix *pgstore.TranscriptIndex, limit int) []string {
 	t.Helper()
-	hits, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: limit})
+	page, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: limit})
 	if err != nil {
 		t.Fatal(err)
 	}
+	hits := page.Hits
 	var out []string
 	for _, h := range hits {
 		out = append(out, fmt.Sprintf("%s#%d@%.6f", h.Root, h.Seq, h.Rank))
@@ -202,6 +205,9 @@ func TestTheSearchTextIsNeverSQL(t *testing.T) {
 		`(((`, `)))`, strings.Repeat("(", 200), `\u0000`, `E'\\x00'`,
 	} {
 		if _, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: q, Limit: 10}); err != nil {
+			if errors.Is(err, transcript.ErrQueryUnsearchable) {
+				continue // an exclusion-only query is refused as the query's fault, by design
+			}
 			if strings.Contains(q, "\x00") {
 				continue // a NUL never reaches here: `transcript.ParseLogQuery` is upstream, and lib/pq refuses it client-side
 			}
@@ -211,7 +217,8 @@ func TestTheSearchTextIsNeverSQL(t *testing.T) {
 	if n := countRows(t, db, `SELECT count(*) FROM transcript_units`); n != rows {
 		t.Fatalf("the table holds %d rows after the hostile queries, %d before", n, rows)
 	}
-	hits, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: `O'Brien "quoted"`, Limit: 10})
+	page, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: `O'Brien "quoted"`, Limit: 10})
+	hits := page.Hits
 	if err != nil || len(hits) != 1 || hits[0].Root != "s-pgidx-quote" {
 		t.Fatalf("POSITIVE CONTROL: a query naming the quoted text found %v (%v)", hits, err)
 	}
@@ -241,11 +248,11 @@ func TestSearchAndListFilterAndPage(t *testing.T) {
 		if q.Limit == 0 {
 			q.Limit = 50
 		}
-		hits, err := ix.Search(ctx, q)
+		page, err := ix.Search(ctx, q)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(hits)
+		return len(page.Hits)
 	}
 	for name, tc := range map[string]struct {
 		q    transcript.IndexSearch
@@ -262,8 +269,9 @@ func TestSearchAndListFilterAndPage(t *testing.T) {
 			t.Errorf("%s: %d hits, want %d", name, got, tc.want)
 		}
 	}
-	p1, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4})
-	p2, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4, Offset: 4})
+	r1, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4})
+	r2, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4, Offset: 4})
+	p1, p2 := r1.Hits, r2.Hits
 	seen := map[string]bool{}
 	for _, h := range append(p1, p2...) {
 		seen[h.Root] = true
@@ -546,5 +554,231 @@ func TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking(t *testing.T) {
 		if h.Cwd == "" {
 			t.Errorf("hit %s #%d carries no cwd", h.Session, h.Seq)
 		}
+	}
+}
+
+// ---------------------------------------------------------------- the search's bounds (latency)
+
+// boundWorld is owner A's five "zircon" units at pgNow minus one to five hours — inside the window —
+// where the OLDEST says the word the most, so it out-ranks every newer one.
+var pgNow = time.Date(2000, 6, 1, 12, 0, 0, 0, time.UTC)
+
+func boundWorld(t *testing.T) *pgstore.TranscriptIndex {
+	t.Helper()
+	db := openTestDB(t)
+	db.Now = func() time.Time { return pgNow }
+	ix := pgstore.NewTranscriptIndex(db)
+	for i := 1; i <= 5; i++ {
+		u := unit("1", 0, transcript.HumanText, strings.Repeat("zircon ", 1+boolInt(i == 5)*9)+"ledger")
+		u.At = pgNow.Add(-time.Duration(i) * time.Hour)
+		b := pgBatch(fmt.Sprintf("s-pgidx-k%d", i), pgOwnerA, "main", 1, u)
+		b.Session.FirstAt, b.Session.LastAt = u.At, u.At
+		mustApply(t, ix, b)
+	}
+	return ix
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func roots(hits []transcript.IndexHit) []string {
+	var out []string
+	for _, h := range hits {
+		out = append(out, h.Root)
+	}
+	return out
+}
+
+// TestOnlyTheKMostRecentMatchesAreRanked — the candidate bound: with K shrunk to 3, a search ranks the
+// 3 most recent matches only, so the OLDEST unit — the best-ranked of all five — is not a hit, and the
+// hits are exactly the three newest. POSITIVE CONTROL: with K at its production value every one of the
+// five is a hit and the oldest ranks first. RED with the candidate `LIMIT $9` removed (measured: the
+// oldest ranks first under K=3 too). The production values are pinned here as literals (an invariant
+// guard: they are what the PR's latency table was measured at).
+func TestOnlyTheKMostRecentMatchesAreRanked(t *testing.T) {
+	if pgstore.SearchCandidates != 1000 || pgstore.SearchWindow != 7*24*time.Hour || pgstore.SearchBudget != 4*time.Second {
+		t.Fatalf("the search bounds moved (K=%d window=%v budget=%v) from what the latency table measured",
+			pgstore.SearchCandidates, pgstore.SearchWindow, pgstore.SearchBudget)
+	}
+	ix := boundWorld(t)
+	q := transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10}
+	full, err := ix.Search(context.Background(), q)
+	if err != nil || len(full.Hits) != 5 || full.Hits[0].Root != "s-pgidx-k5" {
+		t.Fatalf("POSITIVE CONTROL: at K=%d the hits are %v (%v), want all five with the oldest first", pgstore.SearchCandidates, roots(full.Hits), err)
+	}
+	defer pgstore.ShrinkSearchCandidatesForTest(3)()
+	got, err := ix.Search(context.Background(), q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := roots(got.Hits); len(r) != 3 || slices.Contains(r, "s-pgidx-k5") || slices.Contains(r, "s-pgidx-k4") || got.Partial {
+		t.Fatalf("at K=3 the hits are %v (partial %v), want the three most recent (k1..k3) and not the older, better-ranked k5", r, got.Partial)
+	}
+}
+
+// TestARareWordOutsideTheWindowIsStillFound — the all-time step: a word whose only match is older than
+// the window is found, and the answer is not partial. RED with the all-time step skipped (measured).
+func TestARareWordOutsideTheWindowIsStillFound(t *testing.T) {
+	ix := boundWorld(t)
+	old := unit("1", 0, transcript.HumanText, "a quaternion of zircon")
+	old.At = pgNow.Add(-30 * 24 * time.Hour)
+	b := pgBatch("s-pgidx-old", pgOwnerA, "main", 1, old)
+	b.Session.FirstAt, b.Session.LastAt = old.At, old.At
+	mustApply(t, ix, b)
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "quaternion", Limit: 10})
+	if err != nil || len(got.Hits) != 1 || got.Hits[0].Root != "s-pgidx-old" || got.Partial {
+		t.Fatalf("a match older than the window: %v partial=%v (%v), want s-pgidx-old, complete", roots(got.Hits), got.Partial, err)
+	}
+}
+
+// TestAnAllTimeStepThatRunsOutAnswersTheWindowPartial — the budget: when the all-time step outlives
+// what is left of it, the statement timeout cancels it and the search answers the WINDOW step's hits,
+// flagged Partial — no error, so no 500. The step is replaced by a real `pg_sleep`, so the cancellation
+// is Postgres's own (SQLSTATE 57014), under the savepoint. RED with the 57014 branch removed (measured:
+// the search errors). And the transaction is usable after the rollback to the savepoint: the answer
+// carries the window's snippets.
+func TestAnAllTimeStepThatRunsOutAnswersTheWindowPartial(t *testing.T) {
+	ix := boundWorld(t)
+	defer pgstore.StallTheAllTimeStepForTest()()
+	start := time.Now()
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10})
+	if err != nil {
+		t.Fatalf("a search whose all-time step ran out failed (%v) — that is the 500 the budget exists to prevent", err)
+	}
+	if !got.Partial || len(got.Hits) != 5 || got.Hits[0].Snippet == "" {
+		t.Fatalf("the answer is %v partial=%v, want the window's five hits with snippets, flagged partial", roots(got.Hits), got.Partial)
+	}
+	if took := time.Since(start); took > pgstore.SearchBudget+time.Second {
+		t.Errorf("the search took %v, past its %v budget", took, pgstore.SearchBudget)
+	}
+}
+
+// TestTheSearchTransactionSetsWorkMemAndItsTimeout — read back INSIDE the search transaction: `work_mem`
+// is the search's 64MB (the server default 4MB made a common word's bitmap lossy) and the statement
+// timeout is set. RED with the `SET LOCAL work_mem` removed (measured: 4MB).
+func TestTheSearchTransactionSetsWorkMemAndItsTimeout(t *testing.T) {
+	ix := boundWorld(t)
+	var workMem, timeout string
+	defer pgstore.HookSearchTransactionForTest(func(tx *sql.Tx) {
+		_ = tx.QueryRow(`SHOW work_mem`).Scan(&workMem)
+		_ = tx.QueryRow(`SHOW statement_timeout`).Scan(&timeout)
+	})()
+	if _, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10}); err != nil {
+		t.Fatal(err)
+	}
+	if workMem != "64MB" || timeout != "5s" {
+		t.Fatalf("inside the search transaction work_mem=%q statement_timeout=%q, want 64MB and 5s", workMem, timeout)
+	}
+}
+
+// TestATruncatedSearchSaysHowMuchItLeftUnranked — the operator's "flag every truncation": a common
+// term with more matches than K carries the structured fields (a LOWER-bound count from the window
+// step, how many it ranked, their span); a rare term that is not truncated carries none; and a
+// truncation found by the all-time step carries an EXACT count. RED with `truncation` setting nothing
+// (measured), and with its `r.n > r.ranked` test inverted (the rare term then carries fields).
+func TestATruncatedSearchSaysHowMuchItLeftUnranked(t *testing.T) {
+	ix := boundWorld(t)
+	defer pgstore.ShrinkSearchCandidatesForTest(3)()
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || got.Matches != 5 || got.MatchesExact || got.Ranked != 3 ||
+		!got.Oldest.Equal(pgNow.Add(-3*time.Hour)) || !got.Newest.Equal(pgNow.Add(-time.Hour)) {
+		t.Fatalf("a truncated common-term search says truncated=%v matches=%d exact=%v ranked=%d span=%v..%v, want "+
+			"true 5 false 3 %v..%v", got.Truncated, got.Matches, got.MatchesExact, got.Ranked, got.Oldest, got.Newest,
+			pgNow.Add(-3*time.Hour), pgNow.Add(-time.Hour))
+	}
+	// A rare term with ONE real match (ranked, so a test of `n > ranked` is exercised, not skipped).
+	r := unit("1", 0, transcript.HumanText, "a quaternion")
+	r.At = pgNow.Add(-2 * time.Hour)
+	rb := pgBatch("s-pgidx-rare", pgOwnerA, "main", 1, r)
+	rb.Session.FirstAt, rb.Session.LastAt = r.At, r.At
+	mustApply(t, ix, rb)
+	rare, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "quaternion", Limit: 10})
+	if err != nil || len(rare.Hits) != 1 {
+		t.Fatalf("INSTRUMENT CONTROL: the rare term found %d hits (%v), want 1", len(rare.Hits), err)
+	}
+	if rare.Truncated || rare.Matches != 0 || rare.Ranked != 0 || !rare.Oldest.IsZero() {
+		t.Fatalf("a search that ranked every match carries truncation fields: %+v", rare)
+	}
+	// Two more matches OLDER than the window: with K=3, the window holds 5 ≥ K, so add a world where
+	// it does not — one match in the window, four before it — and the all-time step counts them all.
+	ix2 := boundWorld(t)
+	for i := 1; i <= 4; i++ {
+		u := unit("1", 0, transcript.HumanText, "a monotonic clock")
+		u.At = pgNow.Add(-time.Duration(30+i) * 24 * time.Hour)
+		b := pgBatch(fmt.Sprintf("s-pgidx-m%d", i), pgOwnerA, "main", 1, u)
+		b.Session.FirstAt, b.Session.LastAt = u.At, u.At
+		mustApply(t, ix2, b)
+	}
+	exact, err := ix2.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "monotonic", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !exact.Truncated || exact.Matches != 4 || !exact.MatchesExact || exact.Ranked != 3 {
+		t.Fatalf("an all-time truncation says truncated=%v matches=%d exact=%v ranked=%d, want true 4 true 3",
+			exact.Truncated, exact.Matches, exact.MatchesExact, exact.Ranked)
+	}
+}
+
+// TestAQueryWithNothingToLookForIsRefused — a pure negation parses to the querytree `T`, which the
+// text index cannot narrow (measured live: 9.5 s, then a 500). It is refused as the query's fault,
+// before anything runs. POSITIVE CONTROL: a negation beside a term searches. RED with the querytree
+// check removed (measured: no refusal).
+func TestAQueryWithNothingToLookForIsRefused(t *testing.T) {
+	ix := boundWorld(t)
+	for _, q := range []string{"-zzzqqq", "-zircon -ledger"} {
+		if _, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: q, Limit: 10}); !errors.Is(err, transcript.ErrQueryUnsearchable) {
+			t.Errorf("%q answered %v, want ErrQueryUnsearchable", q, err)
+		}
+	}
+	if got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon -quaternion", Limit: 10}); err != nil || len(got.Hits) != 5 {
+		t.Fatalf("POSITIVE CONTROL: a negation beside a term found %d hits (%v)", len(got.Hits), err)
+	}
+}
+
+// TestAWindowStepThatRunsOutIsTooBroadNotAnError — the window step is under the statement timeout,
+// not the budget; when Postgres cancels it (a real `pg_sleep` under a 200ms timeout, SQLSTATE 57014)
+// the search answers ErrQueryTooBroad — the query's fault, a 400 upstream — never an internal error.
+// RED with the window step's 57014 branch removed (measured: a wrapped internal error).
+func TestAWindowStepThatRunsOutIsTooBroadNotAnError(t *testing.T) {
+	ix := boundWorld(t)
+	defer pgstore.StallTheWindowStepForTest()()
+	if _, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10}); !errors.Is(err, transcript.ErrQueryTooBroad) {
+		t.Fatalf("a window step the statement timeout cancelled answered %v, want ErrQueryTooBroad", err)
+	}
+}
+
+// TestALongSessionThatStartedBeforeTheWindowIsInIt — the window selects sessions by `last_at` (their
+// newest record), never `first_at`: a session that began a month ago and is still active has its
+// recent matches in the window. With K=2 and three recent matches, the WINDOW step answers (its count a
+// lower bound). RED with `last_at >= $4` changed to `first_at >= $4` (measured: the window misses the
+// session and the all-time step answers, with an exact count).
+func TestALongSessionThatStartedBeforeTheWindowIsInIt(t *testing.T) {
+	db := openTestDB(t)
+	db.Now = func() time.Time { return pgNow }
+	ix := pgstore.NewTranscriptIndex(db)
+	var units []transcript.IndexUnit
+	for i := 1; i <= 3; i++ {
+		u := unit(fmt.Sprint(i), 0, transcript.HumanText, "a zircon ledger")
+		u.Seq, u.At = int64(i), pgNow.Add(-time.Duration(i)*time.Hour)
+		units = append(units, u)
+	}
+	b := pgBatch("s-pgidx-long", pgOwnerA, "main", 3, units...)
+	b.Session.FirstAt, b.Session.LastAt = pgNow.Add(-30*24*time.Hour), pgNow.Add(-time.Hour)
+	mustApply(t, ix, b)
+	defer pgstore.ShrinkSearchCandidatesForTest(2)()
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Hits) != 2 || !got.Truncated || got.MatchesExact || got.Matches != 3 {
+		t.Fatalf("a long session's recent matches: %d hits truncated=%v exact=%v matches=%d, want 2 hits answered by the "+
+			"window (truncated, a lower-bound count of 3)", len(got.Hits), got.Truncated, got.MatchesExact, got.Matches)
 	}
 }

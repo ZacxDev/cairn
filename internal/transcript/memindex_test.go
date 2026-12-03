@@ -171,7 +171,13 @@ func (m *memIndex) count(root, stream string) int {
 	return n
 }
 
-func (m *memIndex) Search(_ context.Context, q IndexSearch) ([]IndexHit, error) {
+func (m *memIndex) Search(_ context.Context, q IndexSearch) (IndexPage, error) {
+	switch q.Query {
+	case "-only": // what the Postgres index refuses: nothing to look for
+		return IndexPage{}, ErrQueryUnsearchable
+	case "too broad": // what it refuses when the window step outlives its timeout
+		return IndexPage{}, ErrQueryTooBroad
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	words := strings.Fields(strings.ToLower(q.Query))
@@ -225,7 +231,7 @@ func (m *memIndex) Search(_ context.Context, q IndexSearch) ([]IndexHit, error) 
 	for i := q.Offset; i < len(all) && len(out) < q.Limit; i++ {
 		out = append(out, all[i].h)
 	}
-	return out, nil
+	return IndexPage{Hits: out}, nil
 }
 
 func (m *memIndex) Sessions(_ context.Context, q IndexList) ([]IndexSession, error) {

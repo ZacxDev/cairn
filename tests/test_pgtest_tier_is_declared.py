@@ -160,6 +160,16 @@ DECLARED_TESTS = {
         "TestTheTranscriptIndexRollbackRecipeLetsAnOlderBuildStartAndReUpgrades",
         "TestEveryToolAnswersTheOneMissForADeletedSessionAndItsRowsAreGone",
         "TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking",
+        # The search's measured bounds: the candidate bound K, the all-time step, the budget's
+        # partial answer, and `work_mem` inside the search transaction.
+        "TestOnlyTheKMostRecentMatchesAreRanked",
+        "TestARareWordOutsideTheWindowIsStillFound",
+        "TestAnAllTimeStepThatRunsOutAnswersTheWindowPartial",
+        "TestTheSearchTransactionSetsWorkMemAndItsTimeout",
+        "TestATruncatedSearchSaysHowMuchItLeftUnranked",
+        "TestAQueryWithNothingToLookForIsRefused",
+        "TestAWindowStepThatRunsOutIsTooBroadNotAnError",
+        "TestALongSessionThatStartedBeforeTheWindowIsInIt",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",
