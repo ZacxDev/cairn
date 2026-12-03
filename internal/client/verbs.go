@@ -24,6 +24,8 @@ import (
 type Env struct {
 	Stdout io.Writer
 	Stderr *os.File
+	// Stdin is where a `-` operand reads from (`associate --paths-from -`). nil means os.Stdin.
+	Stdin io.Reader
 	// Host is "whose disk is this", threaded to the renderer. nil means hostid.ThisHost.
 	Host func() string
 	// ledger is this call's client read ledger (`readledger.go`), set by [Run]; nil records
@@ -338,6 +340,8 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 
 	var text, status, exitLabel string
 	var malformed []store.MalformedEntry
+	// recalled is the recall report, kept for `--json`; nil on the search branch.
+	var recalled *report.RecallReport
 	if isSearch {
 		searchOpts := report.SearchOptions{
 			Scope:     scope,
@@ -448,6 +452,22 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if state.Name == StateLive && isEmptyStatus(rep.Status) {
 			state = emptyState(state)
 		}
+		recalled = &rep
+	}
+
+	code, warning := report.ExitFor(status, exitLabel, malformed)
+	// `recall --json`: the SAME report, the SAME exit code and the SAME stderr warning, with the
+	// document replacing the banner and the digest on stdout. Everything that refused above (an
+	// unrouted scope, an unreadable cache, a usage error) refused before reaching here and printed
+	// no document — the contract in `README.md` says an empty stdout means "no answer".
+	if opts.JSON && recalled != nil {
+		if warning != "" {
+			fmt.Fprintln(env.Stderr, warning)
+		}
+		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning)); err != nil {
+			return 0, err
+		}
+		return code, nil
 	}
 
 	fmt.Fprint(env.Stdout, RecallPreamble(state.Name, state.Detail, label))
@@ -460,7 +480,6 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 	// 🔴 AND THE WARNING SENTENCE IS FORWARDED. `report.ExitFor` RETURNS it instead of
 	// writing to stderr from inside the library (the one deliberate difference from the
 	// oracle in that path), so the caller that drops it is the caller that loses the signal.
-	code, warning := report.ExitFor(status, exitLabel, malformed)
 	if warning != "" {
 		fmt.Fprintln(env.Stderr, warning)
 	}
@@ -572,6 +591,9 @@ func emptyState(state State) State {
 // verdict could not say where the malformed file is. With no scope at all the default instance
 // is the answer, which is what `RepoScope` swallowing its error is for.
 func Validate(env Env, opts Options) (int, error) {
+	if opts.File != "" {
+		return validateFile(env, opts)
+	}
 	scope := opts.Scope
 	if scope == "" {
 		scope = RepoScope(opts.Repo)
@@ -809,22 +831,7 @@ func Validate(env Env, opts Options) (int, error) {
 		// them — `open actions: 0 declared` over a section no parser ever reached. The
 		// shape block is the one that says why, and it has to be ABOVE them to be read
 		// as the reason rather than as an afterthought. None of the four moves `worst`.
-		for _, line := range store.ValidationAdvisoryLines(
-			store.ScannedEntryCount(entryPaths),
-			store.ScanEntryShape(entryPaths),
-			store.ScanDroppedLines(entryPaths),
-			store.ScanOpenActions(entryPaths),
-			store.ScanUnreachableMarkers(entryPaths),
-		) {
-			// A blank separator stays blank — prefixing it would print a trailing
-			// `cairn: <scope>: ` with nothing after it, and the parity gate would then
-			// pin that noise in both clients forever.
-			if line == "" {
-				fmt.Fprintln(env.Stdout)
-				continue
-			}
-			fmt.Fprintf(env.Stdout, "cairn: %s: %s\n", scope, line)
-		}
+		printAdvisories(env, scope, entryPaths)
 		if len(index.Malformed) > 0 && ExitCorrupt > worst {
 			worst = ExitCorrupt
 		}
@@ -1234,4 +1241,74 @@ func listedScopes(lines []string) []string {
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
+}
+
+// validateFile is `validate --file PATH`: the PRE-write check over one file that is not in any
+// cache yet — the draft an author is about to `create` or `put`.
+//
+// 🔴 IT ASKS THE WRITE PATH'S OWN QUESTION THROUGH THE WRITE PATH'S OWN FUNCTION.
+// `write.CheckEntryBytes` is the predicate `create`/`put` run on the pod before bytes land (the
+// loader's parse, then the closed `tags:` vocabulary), so a file this verb passes is a file the
+// pod's validator passes, and the two cannot drift. Re-spelling the parse here would be a second
+// implementation of "would this be accepted", which is the shape that lets a draft validate clean
+// and then be refused at the write.
+//
+// OFFLINE BY CONSTRUCTION: no sync, no cache, no network. The scope is `--scope` when given,
+// else the name of the directory holding the file — the loader's own rule, because the directory
+// is where an entry's scope comes from. Exit 0 when accepted, 5 (`ExitCorrupt`, the same code a
+// malformed CACHED entry gives) when refused, 2 when the file cannot be read. The write-protocol
+// advisories print below the verdict exactly as they do for a cached scope, and move no exit
+// code.
+func validateFile(env Env, opts Options) (int, error) {
+	// Stat BEFORE reading: a FIFO handed here would block the read forever.
+	info, err := os.Stat(opts.File)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cairn: validate --file: cannot read %s: %v\n", opts.File, err)
+		return ExitUsage, nil
+	}
+	if !info.Mode().IsRegular() {
+		fmt.Fprintf(env.Stderr, "cairn: validate --file: %s is not a regular file\n", opts.File)
+		return ExitUsage, nil
+	}
+	data, err := os.ReadFile(opts.File)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cairn: validate --file: cannot read %s: %v\n", opts.File, err)
+		return ExitUsage, nil
+	}
+	scope := opts.Scope
+	if scope == "" {
+		scope = filepath.Base(filepath.Dir(opts.File))
+	}
+	filename := filepath.Base(opts.File)
+	label := opts.File
+	if checkErr := write.CheckEntryBytes(data, scope, filename); checkErr != nil {
+		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %s\n", label, checkErr)
+		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)
+		printAdvisories(env, label, []string{opts.File})
+		return ExitCorrupt, nil
+	}
+	fmt.Fprintf(env.Stdout, "cairn: %s: 1 of 1 entry file(s) parse, 0 malformed\n", label)
+	printAdvisories(env, label, []string{opts.File})
+	return ExitOK, nil
+}
+
+// printAdvisories prints the four write-protocol advisory blocks for a set of entry files, each
+// line prefixed `cairn: <label>: `. ONE loop for the cached-scope check and the `--file` check, so
+// the two cannot come to print the advisories differently.
+func printAdvisories(env Env, label string, entryPaths []string) {
+	for _, line := range store.ValidationAdvisoryLines(
+		store.ScannedEntryCount(entryPaths),
+		store.ScanEntryShape(entryPaths),
+		store.ScanDroppedLines(entryPaths),
+		store.ScanOpenActions(entryPaths),
+		store.ScanUnreachableMarkers(entryPaths),
+	) {
+		// A blank separator stays blank — prefixing it would print a trailing
+		// `cairn: <label>: ` with nothing after it.
+		if line == "" {
+			fmt.Fprintln(env.Stdout)
+			continue
+		}
+		fmt.Fprintf(env.Stdout, "cairn: %s: %s\n", label, line)
+	}
 }

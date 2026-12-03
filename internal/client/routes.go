@@ -25,6 +25,17 @@ func Routes(env Env, opts Options) (int, error) {
 		return 0, err
 	}
 	// `*`: the table names every routed scope (decision 3a).
+	// `routes --json` is the TABLE only, never the grade: `--check` reads every cache LIVE and
+	// refuses on a stale one, which is a different question with a different exit model, and
+	// folding it into one document would make an empty `findings` mean either "clean" or "not
+	// checked". So the pair is refused rather than half-answered.
+	if opts.JSON {
+		if opts.Check {
+			fmt.Fprintln(env.Stderr, "cairn: routes --json prints the table only; run --check separately")
+			return ExitUsage, nil
+		}
+		return routesJSON(env, opts, routing)
+	}
 	env.recordRead("", LedgerAllScopes)
 	fmt.Fprintf(env.Stdout, "instances: %s\n", joinComma(routing.Aliases()))
 	if routing.Routes == nil {
@@ -259,4 +270,32 @@ func refuseSharedCache(env Env, routing Routing, opts Options, verb string) int 
 		return ExitUsage
 	}
 	return 0
+}
+
+// routesJSON prints the `routes` document: every configured instance with the cache root the
+// READER resolves for it (`instanceCache`, the function every read verb uses, so the answer is
+// the reader's and not a re-derivation), and the scope -> instance table (`null` when none is
+// configured). It reads no cache and contacts no pod.
+func routesJSON(env Env, opts Options, routing Routing) (int, error) {
+	env.recordRead("", LedgerAllScopes)
+	doc := routesDoc{
+		Schema:        JSONSchema,
+		Verb:          "routes",
+		MultiInstance: routing.MultiInstance(),
+		Instances:     []jsonInstance{},
+		RoutesSource:  routing.RoutesSource,
+		Routes:        routing.Routes,
+	}
+	for _, instance := range routing.Instances {
+		cache, err := instanceCache(opts, instance.Alias)
+		if err != nil {
+			return 0, err
+		}
+		doc.Instances = append(doc.Instances, jsonInstance{
+			Alias: instance.Alias, Default: instance.IsDefault(), CacheRoot: cache})
+	}
+	if err := writeJSON(env.Stdout, doc); err != nil {
+		return 0, err
+	}
+	return ExitOK, nil
 }

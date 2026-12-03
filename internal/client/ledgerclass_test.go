@@ -98,12 +98,22 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		"log": func(string) probe {
 			return probe{"transcript", []string{"log", "search", "zircon"}, "", nil}
 		},
+		"associate": func(home string) probe {
+			p := filepath.Join(home, "paths.txt")
+			if err := os.WriteFile(p, []byte("internal/widget/main.go\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return probe{"offline", []string{"associate", "--no-sync", "--scope", "beta-notes", "--paths-from", p}, "beta-notes", nil}
+		},
 	}
 	// `arcs --check` is a MODE of `arcs`, not a verb: probed beside it, under the same class.
 	extra := []struct {
 		verb string
 		p    probe
-	}{{"arcs", probe{"arc", []string{"arcs", "--check", "--scope", "alpha-notes"}, "", nil}}}
+	}{{"arcs", probe{"arc", []string{"arcs", "--check", "--scope", "alpha-notes"}, "", nil}},
+		// The machine-readable forms read exactly what their text forms read.
+		{"recall", probe{"offline", []string{"recall", "--no-sync", "--scope", "beta-notes", "--json"}, "beta-notes", nil}},
+		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}}}
 
 	const session = "ses-ledger-class"
 	run := func(t *testing.T, verb string, class LedgerClass, p probe, home string) {

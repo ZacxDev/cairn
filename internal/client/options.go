@@ -62,6 +62,11 @@ type Options struct {
 	AllScopes bool
 
 	JSON bool
+
+	// PathsFrom and MinPaths are `associate`'s: where the path list is read from (`-` is stdin)
+	// and how many paths must name an entry for it to count as matched (nil = the default).
+	PathsFrom string
+	MinPaths  *int
 	// Check is `routes --check`: grade the table rather than only printing it.
 	Check bool
 

@@ -218,12 +218,12 @@ the Go client.
 | verb | what it does | |
 |---|---|---|
 | `sync` | refresh the local cache from the pod | |
-| `recall --scope X` | the scope's digest (`--ref R`, `--list`, `--limit N`, `--page N`, `--tag`, `--ref-to`) | |
+| `recall --scope X` | the scope's digest (`--ref R`, `--list`, `--limit N`, `--page N`, `--tag`, `--ref-to`; `--json` — [*Machine-readable output*](#machine-readable-output)) | |
 | `search 'query'` | find a hunk by text (`--all-scopes`, `--tag`, `--ref-to`) | |
-| `validate` | the post-write check: parse, dropped lines, marker reachability | |
+| `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F` runs the same check on one draft, offline, with the predicate `create`/`put` apply | |
 | `ls-entries` | what the cache actually holds — the ENTRY files, never a scope's `README.md` | |
 | `doctor` | one call of diagnostics (`--json`, `--no-sync`) | |
-| `routes` | the scope→instance table, graded (`--check`) | |
+| `routes` | the scope→instance table, graded (`--check`); `--json` adds each instance's cache root | |
 | `append --scope S --ref R --text '…' --session ID` | append one dated, attributed bullet | writes |
 | `put --scope S --ref R --file F` | replace a whole entry behind `If-Match` | writes |
 | `create --scope S --ref R --file F` | create a new entry (refuses to overwrite) | writes |
@@ -235,6 +235,7 @@ the Go client.
 | `audit-refs --scope X` | check entries' paths, symbols, commits and PRs against the declared sources | *Go* |
 | `memo-send`, `memo-check`, `memo-read`, `memo-retract` | scope memos — § [*Scope memos*](#scope-memos--messages-between-agent-sessions) | *Go* |
 | `transcript skeleton\|records\|tool` | read a stored session transcript; takes `--timeout` after the verb too, and a smaller positive value is raised to 90 s (a very large session's skeleton takes tens of seconds) | *Go* |
+| `associate --scope X --paths-from F` | which entries of the scope a list of repo-relative paths names (`-` reads stdin; `--min-paths N`, `--json`) | *Go* |
 | `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); single-user instances only | *Go* |
 
 Every verb that takes `--scope` except `sync` also accepts `--repo P` instead, deriving the
@@ -297,6 +298,57 @@ clean bill of health. `arcs --check` and `audit-refs` reuse it. The `{0, 9}` ove
 **Writes never degrade.** There is no cache to answer from and no such thing as a
 stale write, so an unreachable store is a refused write at `7`, never a queued or
 local one.
+
+### Machine-readable output
+
+`recall --json`, `associate --json` and `routes --json` print one JSON document on stdout. **The
+shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
+
+- **adding** a field is compatible and does not change `schema`; **removing, renaming or
+  re-typing** one does. Ignore fields you do not know; refuse a `schema` you do not know.
+- every list is a JSON array, never `null` (`routes` is the one deliberate `null`, below);
+- **the exit code is the verb's usual one** — `--json` changes stdout, nothing else. A run that
+  refuses before answering (usage, an unrouted scope, an unreadable cache) prints **no document**,
+  so an empty stdout means "no answer", never "an empty answer". Warnings still go to stderr.
+
+`recall --json` — the reader's answer for one scope:
+
+| field | |
+|---|---|
+| `schema`, `verb` | `1`, `"recall"` |
+| `status` | the reader's verdict: `recalled`, `ref-absent`, `ref-ambiguous`, `scope-absent`, `scope-empty`, `scope-unreadable`, `tag-absent`, `ref-to-absent` |
+| `exit`, `warning` | the code the command exits with, and the stderr warning (`""` when none) |
+| `scope`, `instance`, `cache_root` | which scope, which configured instance, and the cache directory read |
+| `state`, `state_detail` | the cache's state (`live`, `stale`, …) and the banner's detail sentence |
+| `mode`, `ref` | the digest mode; the `--ref` asked for, or `null` |
+| `candidates` | for `ref-ambiguous`, the refs the ask could mean |
+| `known_scopes` | for `scope-absent`, the scopes the cache does hold |
+| `total_in_scope` | entries in the scope |
+| `entries` | the entries the digest shows in full (see below) |
+| `listing`, `listing_total`, `listing_page`, `listing_pages` | the index page, for `--list` |
+| `malformed`, `malformed_elsewhere` | rejected files, `{scope, filename, reason}` |
+
+Each entry: `ref`, `filename`, `sensitivity` (effective), `declared_sensitivity` (an unknown
+marker the fail-safe overrode, else `""`), `sections` (an object keyed by the heading line as
+written — `"## What it is"`, `"## Pointers"`, `"## Nuance / work-history"` — holding only the
+headings the entry has), `missing_sections`, `bullet_count`, `open_count`, `near_miss_count`,
+`unverifiable_count`, `tags`, `refs`, `mtime` (seconds since the epoch).
+
+`associate --json` — `schema`, `verb` (`"associate"`), `scope`, `instance`, `cache_root`,
+`state`, `state_detail`, `min_paths`; `matched` and `below_threshold` (each
+`{ref, filename, paths, evidence: [{path, component, ref, tier, matched_alias}]}`, where `tier`
+is `filename` or `alias`); `ambiguous` (`{ref, tier, candidates, paths}`); `unmatched_paths`;
+`considered_paths` (every non-blank input line, deduplicated, in input order); `malformed`. A
+scope the cache does not hold is a usage error (2), so a typo cannot produce an empty answer; a
+scope holding a malformed entry answers for the rest and exits 5.
+
+`routes --json` — `schema`, `verb` (`"routes"`), `multi_instance`, `instances`
+(`[{alias, default, cache_root}]`, where `cache_root` is the directory every read verb uses for
+that instance), `routes_source` (the table's path, or `""`) and `routes` (`{scope: alias}`, or
+**`null` when no table is configured**, which is a different fact from an empty table). It reads
+no cache and contacts no pod; `--json --check` is refused (2) — run `--check` on its own.
+
+`doctor --json` predates this contract and carries no `schema` field.
 
 ### A sync that is already current does not re-download
 

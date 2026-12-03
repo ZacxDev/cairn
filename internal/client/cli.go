@@ -73,7 +73,7 @@ func Verbs() []Verb {
 				// `--tag` is the scalar CATEGORY narrowing, and it composes with everything
 				// here — it is a filter over the entry set, not a selector of one entry, so
 				// `RejectRecallFlags` deliberately does not name it.
-				"--mode", "--ref", "--ref-to", "--tag", "--list", "--limit", "--page"),
+				"--mode", "--ref", "--ref-to", "--tag", "--list", "--limit", "--page", "--json"),
 			Run: func(e Env, o Options) (int, error) { return Report(e, o, false) }},
 		{Name: "search", Ledger: LedgerResolved, Help: "search the scope for hunks",
 			// The same `--ref-to` `recall` carries, for the same reason. Searching within
@@ -124,8 +124,8 @@ func Verbs() []Verb {
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
 			Flags: []string{"--scope", "--repo", "--json", "--no-sync"}, Run: AuditRefs},
-		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability",
-			Flags: commonReadFlags, Run: Validate},
+		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH: the same check on one draft, offline, as create/put would judge it",
+			Flags: append(append([]string{}, commonReadFlags...), "--file"), Run: Validate},
 		{Name: "ls-entries", Ledger: LedgerListed, Help: "one `<scope>/<entry>.md` per line",
 			Flags: commonReadFlags, Run: LsEntries},
 		// 🔴 `doctor` TAKES NO `--scope`/`--repo`. It asks about THIS HOST and THIS
@@ -152,7 +152,12 @@ func Verbs() []Verb {
 		// instance in it, not about one scope, and a `--scope` here would invite the reading
 		// that it grades a single row.
 		{Name: "routes", Ledger: LedgerAll, Help: "print the scope->instance table, and grade it against reality",
-			Flags: []string{"--check", "--no-sync"}, Run: Routes},
+			Flags: []string{"--check", "--no-sync", "--json"}, Run: Routes},
+		// `associate` (Phase 5 of the v1 event-log plan): which entries of a scope a list of
+		// repo-relative paths names, through `store.AssociatePaths` — the matcher `recall`'s
+		// focus window already uses. Go-only, like every verb added after the default flip.
+		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
+			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —
 		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`
 		// make that legal. FLAT and hyphenated for the arc verbs' reason: ONE `Writes` bit each. They
@@ -665,6 +670,14 @@ func Parse(argv []string) (Verb, Options, error) {
 			opts.BodyFile = value
 		case "--ttl":
 			opts.TTL = value
+		case "--paths-from":
+			opts.PathsFrom = value
+		case "--min-paths":
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return verb, opts, usagef("cairn: --min-paths expects an integer, got %q", value)
+			}
+			opts.MinPaths = &n
 		}
 		i++
 	}
