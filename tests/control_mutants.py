@@ -6140,13 +6140,47 @@ MUTANTS: tuple[Mutant, ...] = (
         name="capture-binding-not-saved-before-upload",
         path="internal/capture/agent.go",
         old="\tif ss.Instance != dec.Instance {\n\t\tss.Instance = dec.Instance\n"
+        "\t\tss.BoundEver = union(ss.BoundEver, []string{dec.Instance})\n"
         "\t\tif err := a.saveRouting(root); err != nil {\n\t\t\treturn false, false, err\n\t\t}\n\t}",
-        new="\tif ss.Instance != dec.Instance {\n\t\tss.Instance = dec.Instance\n\t}",
+        new="\tif ss.Instance != dec.Instance {\n\t\tss.Instance = dec.Instance\n"
+        "\t\tss.BoundEver = union(ss.BoundEver, []string{dec.Instance})\n\t}",
         killer="TestWhereASessionIsBoundIsSavedBeforeItsFirstUpload",
         why="the state is saved within two seconds anyway and a save per new session costs a write, so "
         "leaving the binding to the spaced checkpoint reads as the efficient version — and a run killed "
         "in that window has shipped a prefix under a state that says 'nowhere', so a later routing "
         "change withdraws nothing (S3b's audit).",
+        pkgs=PKGS + ("./internal/capture/",),
+    ),
+    Mutant(
+        name="capture-withdrawn-hold-clearable",
+        path="internal/capture/state.go",
+        old="\tcase len(e.WithdrawnFrom) != 0:",
+        new="\tcase false && len(e.WithdrawnFrom) != 0:",
+        killer="TestAWithdrawnHoldSaysWhyItIsKept",
+        why="an empty `instance` reads as 'nothing of it ever left this host' — but a withdrawal empties it "
+        "too, and clearing such a hold re-sends the session to an instance holding a final deletion of it: "
+        "410, marked deleted, for good.",
+        pkgs=PKGS + ("./internal/capture/",),
+    ),
+    Mutant(
+        name="capture-withdrawn-session-not-probed-before-binding",
+        path="internal/capture/agent.go",
+        old="\tif ss.Instance == \"\" && dec.Instance != \"\" && !probed {",
+        new="\tif false && ss.Instance == \"\" && dec.Instance != \"\" && !probed {",
+        killer="TestAWithdrawnSessionIsProbedBeforeItIsResent",
+        why="the position probe reads as a MOVE's concern, so an unbound session seems to need none — but a "
+        "withdrawn session is unbound, and its first upload to the instance it left is answered 410.",
+        pkgs=PKGS + ("./internal/capture/",),
+    ),
+    Mutant(
+        name="capture-self-withdrawal-410-marks-deleted",
+        path="internal/capture/agent.go",
+        old="\tcase a.sawDeleted && ss != nil && slices.Contains(ss.WithdrawnFrom, ss.Instance):",
+        new="\tcase false && a.sawDeleted && ss != nil && slices.Contains(ss.WithdrawnFrom, ss.Instance):",
+        killer="TestA410AfterASelfWithdrawalHoldsNotDeletes",
+        why="every 410 reads as 'the owner deleted it', so one branch seems enough — but a 410 this agent's "
+        "own withdrawal caused would then mark the session deleted, which is final and claims a deletion "
+        "nobody made.",
         pkgs=PKGS + ("./internal/capture/",),
     ),
     Mutant(

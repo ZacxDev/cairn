@@ -362,6 +362,7 @@ func TestAShippedSessionStaysPutWhenTheRoutedInstanceHasNoWorker(t *testing.T) {
 	if a.State.Sessions["s-stay"].Instance != "personal" {
 		t.Fatal("CONTROL: with the repo's scope in no table, run 1 must ship to the default instance")
 	}
+	e.sink.probes = nil // run 1's first-binding probe
 	a.Routing = repoRouting
 	a.Routing.Routes = map[string]string{"delta-notes": "client"}
 	appendTo(t, path, claudeLine("s-stay", repo, 2))

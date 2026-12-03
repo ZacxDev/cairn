@@ -35,8 +35,9 @@
 // 🔴 `held` IS FINAL, SO `--list-held` AND `--clear-held` EXIST: the run line's `held=` counts the
 // holds ONE PASS MADE, and a held session is skipped before routing on every later pass, so a
 // permanently held session reads as `held=0` forever. `held-backlog=` on the run line is the level;
-// `--list-held` names the sessions; `--clear-held` clears the ones whose hold carries no `instance`
-// (nothing of such a session ever left this host) so the next pass routes them again. See
+// `--list-held` names the sessions; `--clear-held` clears only the holds that PROVABLY never left this
+// host — never bound, never withdrawn, recorded by an agent that keeps that history — so the next
+// pass routes them again. See
 // `internal/capture/README.md` § *`held=` is not the backlog*.
 //
 // 🔴 `-allow-plaintext-host` IS AN EXPLICIT OPERATOR OPT-IN, FLAG ONLY — no default, no environment
@@ -478,7 +479,8 @@ func captureStatePath(path, stateHome string) string {
 }
 
 // listHeldSessions prints the HELD BACKLOG: one line per session the state marks held, tab-separated
-// `<root> <runtime> <clearable|permanent> <instance|-> <reason>`.
+// `<root> <runtime> <clearable|permanent> <instance|-> <reason> <kept-because|->` — the last field is
+// [capture.HeldEntry.Kept], why `--clear-held` refuses a `permanent` one.
 //
 // 🔴 THIS IS THE NUMBER THE RUN LINE CANNOT GIVE. `held=` counts the holds ONE PASS MADE, and a held
 // session is skipped before routing on every later pass, so a permanently stuck session reads as
@@ -494,24 +496,29 @@ func listHeldSessions(path, stateHome string, stdout, stderr io.Writer) int {
 	held := state.Held()
 	clearable := 0
 	for _, e := range held {
-		status, instance := "permanent", e.Instance
-		if e.Clearable() {
-			status, instance, clearable = "clearable", "-", clearable+1
+		status, instance, why := "permanent", e.Instance, e.Kept()
+		if instance == "" {
+			instance = "-"
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\n", e.Root, e.Runtime, status, instance, e.Reason)
+		if why == "" {
+			status, why, clearable = "clearable", "-", clearable+1
+		}
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Root, e.Runtime, status, instance, e.Reason, why)
 	}
-	fmt.Fprintf(stderr, "cairn-capture: held=%d clearable=%d — clearable holds carry no instance, so clearing one "+
-		"loses nothing that was never uploaded\n", len(held), clearable)
+	fmt.Fprintf(stderr, "cairn-capture: held=%d clearable=%d — a clearable hold provably never left this host, so "+
+		"clearing one loses nothing that was ever uploaded or withdrawn\n", len(held), clearable)
 	return exitOK
 }
 
 // clearHeldSessions clears every [capture.HeldEntry.Clearable] hold and saves the state, under the
 // same run lock a pass takes so a running pass cannot lose the edit.
 //
-// 🔴 ONLY `held` AND `held_reason` MOVE. A held session's `instance` is the record of a prefix that
-// landed on an instance: clearing that would ship the session again elsewhere and either strand the
-// old copy or duplicate it, so a hold that names an instance is KEPT and named on stderr. That is
-// why this is safe at all: for a routing-only hold nothing of the session ever left this host.
+// 🔴 ONLY `held` AND `held_reason` MOVE, AND ONLY FOR A HOLD THAT PROVABLY NEVER LEFT THIS HOST
+// ([capture.HeldEntry.Kept]). A hold that names an instance, was ever bound to one, was WITHDRAWN
+// from one, or whose state predates the shipping history is KEPT and named on stderr with why. An
+// empty `instance` used to be read as "never shipped" — but a withdrawal empties it too, and
+// clearing such a hold re-sent the session to an instance holding a final deletion of it: 410,
+// marked deleted, for good (measured: 49 sessions).
 func clearHeldSessions(path, stateHome string, stdout, stderr io.Writer) int {
 	p := captureStatePath(path, stateHome)
 	release, err := capture.LockState(p)
@@ -531,7 +538,7 @@ func clearHeldSessions(path, stateHome string, stdout, stderr io.Writer) int {
 	}
 	cleared, kept := state.ClearHeld()
 	for _, e := range kept {
-		fmt.Fprintf(stderr, "cairn-capture: kept %s (instance %s, runtime %s): %s\n", e.Root, e.Instance, e.Runtime, e.Reason)
+		fmt.Fprintf(stderr, "cairn-capture: kept %s (runtime %s, held: %s): not clearable — %s\n", e.Root, e.Runtime, e.Reason, e.Kept())
 	}
 	if len(cleared) == 0 {
 		fmt.Fprintf(stderr, "cairn-capture: held=%d, none clearable; the state is unchanged\n", len(kept))

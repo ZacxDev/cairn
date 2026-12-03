@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -290,6 +291,19 @@ func (a *Agent) isolate(root string, sum *Summary, run func() error) {
 	a.sawDeleted, a.recurs = false, NotRecurring
 	err := run()
 	switch ss := a.State.Sessions[root]; {
+	case a.sawDeleted && ss != nil && slices.Contains(ss.WithdrawnFrom, ss.Instance):
+		// 🔴 A 410 THIS AGENT CAUSED IS A HOLD, NOT A DELETION. The instance refuses the session
+		// because this agent WITHDREW it from there — not because its owner deleted it. `deleted` is
+		// final and is read as "the owner deleted this"; a hold says why, and is never clearable
+		// ([HeldEntry.Kept]). The probe before binding normally catches this first; this is the
+		// backstop for a 410 that arrives after a probe answered otherwise.
+		ss.Held, ss.HeldReason = true, refused410(ss.Instance)
+		a.logf("HOLD %s: instance %s answered 410 for a session this agent withdrew from there — held, not marked "+
+			"deleted; nothing more of it is sent", root, ss.Instance)
+		sum.Held++
+		if cerr := a.checkpoint(); cerr != nil && a.fatal == nil {
+			a.fatal = fmt.Errorf("capture: the state could not be saved: %w", cerr)
+		}
 	case a.sawDeleted && ss != nil:
 		// 🔴 410 IS FINAL, AND SAID ONCE (#273's audit, F2). The instance deleted this session's
 		// transcript; the agent must not retry it every minute, and — what the deletion's owner was
@@ -615,7 +629,9 @@ func (a *Agent) route(root string, ss *SessionState, f1 bool, sum *Summary) (shi
 		// run, retried on the next ([RepoRules.place]).
 		return false, false, errors.New(dec.Reason)
 	}
+	probed := false
 	if ss.Instance != "" && !dec.Held && dec.Instance != "" && ss.Instance != dec.Instance {
+		probed = true
 		// 🔴 THE DESTINATION IS ASKED BEFORE THE CURRENT HOLDER IS TOLD TO FORGET, AND ONLY A DEFINITE
 		// "NOT DELETED HERE" LETS THE WITHDRAWAL GO AHEAD (#273's audit F1, closed in S10; #274's
 		// audit made it "only"). A routing-TABLE edit can send a session BACK to an instance it was
@@ -668,8 +684,39 @@ func (a *Agent) route(root string, ss *SessionState, f1 bool, sum *Summary) (shi
 		sum.Held++
 		return false, false, a.saveRouting(root)
 	}
+	if ss.Instance == "" && dec.Instance != "" && !probed {
+		// 🔴 EVERY FIRST BINDING IS PROBED, NOT ONLY A MOVE (the 410 data loss). A withdrawal empties
+		// `instance`, so the probe above — which runs only for a session bound elsewhere — never asked
+		// the instance it was withdrawn from: the first upload was answered 410 and the session was
+		// marked DELETED, for good, over a deletion THIS agent asked for. Measured: 49 sessions lost so
+		// after `--clear-held`. Unconditional, not "only when the history says withdrawn": a lost or
+		// wiped state file makes every root look new with a complete, empty history, while the server
+		// still remembers. One request per new binding. 410 HOLDS it; no answer defers it; an instance
+		// not taking uploads this run is skipped unbound, so the probe is never bypassed by binding.
+		if a.stopped(dec.Instance) {
+			sum.Skipped++
+			return false, false, nil
+		}
+		_, perr := a.Sink.Position(Upload{Instance: dec.Instance, Root: root, Runtime: probeRuntime(ss), Declared: ss.Declared}, "main")
+		switch {
+		case errors.Is(perr, ErrDeleted):
+			ss.Held, ss.HeldReason = true, refused410(dec.Instance)
+			a.logf("HOLD %s: its routing answer names instance %s, which refuses this session (410: withdrawn or deleted "+
+				"there) — nothing is sent, and it is held rather than marked deleted", root, dec.Instance)
+			sum.Held++
+			return false, false, a.saveRouting(root)
+		case perr != nil:
+			var fatal *FatalError
+			if errors.As(perr, &fatal) && a.fatal == nil {
+				a.fatal = perr
+			}
+			return false, false, fmt.Errorf("its routing answer names instance %s, which could not be asked whether it "+
+				"deleted this session — so nothing of it is sent this run (asked again next run): %w", dec.Instance, perr)
+		}
+	}
 	if ss.Instance != dec.Instance {
 		ss.Instance = dec.Instance
+		ss.BoundEver = union(ss.BoundEver, []string{dec.Instance})
 		if err := a.saveRouting(root); err != nil {
 			return false, false, err
 		}
@@ -694,6 +741,13 @@ func (a *Agent) route(root string, ss *SessionState, f1 bool, sum *Summary) (shi
 		}
 	}
 	return true, reset, nil
+}
+
+// refused410 is the hold reason for a 410 this agent did not mark `deleted`. Neutral on purpose: a
+// 410 may be this agent's own withdrawal, an owner's delete or retention — only the SERVER's journal
+// says which, and a restore must go by that, never by this text.
+func refused410(instance string) string {
+	return "instance " + instance + " refuses this session (410: withdrawn or deleted there): not re-sent"
 }
 
 // probeRuntime is the runtime a position probe names: the session's own, or Claude Code's when the
@@ -734,6 +788,17 @@ func (a *Agent) saveRouting(root string) error {
 //     again; a refused token is recorded as the run's fatal error.
 func (a *Agent) withdraw(root string, ss *SessionState, sum *Summary) (gone bool, err error) {
 	from := ss.Instance
+	// 🔴 RECORDED AND SAVED BEFORE THE REQUEST LEAVES. The instance journals the deletion when it
+	// acts, not when its answer arrives: a lost answer, or a kill before the save, left a session
+	// still bound to an instance that had deleted it, with no record of asking — and routed back
+	// there, its upload's 410 was read as an owner delete and marked `deleted` for good. Recorded
+	// for an asked withdrawal, answered or not; one that deleted nothing costs only a probe later.
+	if !slices.Contains(ss.WithdrawnFrom, from) {
+		ss.WithdrawnFrom = union(ss.WithdrawnFrom, []string{from})
+		if err := a.saveRouting(root); err != nil {
+			return false, err
+		}
+	}
 	deleted, err := a.Sink.Withdraw(from, root)
 	if err != nil {
 		var fatal *FatalError

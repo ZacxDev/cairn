@@ -170,11 +170,14 @@ PY
       echo "MISSED $name: exit $rc; 'FAIL $must_fail' $(grep -qxF "FAIL $must_fail" <<<"$out" && echo present || echo ABSENT)"
     fi
   }
-  # (a) No compare-and-swap on a stream: any `from` is accepted, so a stale one is stored (and a
-  #     resumed run appends its records a second time).
+  # (a) No compare-and-swap on a stream: any stale `from` is accepted, so it is stored (and a
+  #     resumed run appends its records a second time). ⚠ The agent's POSITION PROBE is kept refused:
+  #     it sends a `from` no stream is ever stored at, on EVERY first binding, and a CAS that stored
+  #     it planted a probe record in every session — the run then could not vouch at all (exit 2)
+  #     instead of failing (a). The sabotage stays "a stale real cursor is accepted".
   sabotage a-cas-accepts-any-from internal/transcript/archive/archive.go \
     $'\tif u.From != pos.StoredTo {\n\t\ta.dropFrames(u.Root, "stream:"+stream)' \
-    $'\tif false {\n\t\ta.dropFrames(u.Root, "stream:"+stream)' \
+    $'\tif u.From == "cairn-capture-position-probe" {\n\t\ta.dropFrames(u.Root, "stream:"+stream)' \
     "a-stale-from-409-names-stored-position"
   # (a, the opencode leg) The plan saved before a write is never matched against the position the
   #     pod holds, so a stream whose sent units opencode then mutated cannot be resumed.
@@ -452,6 +455,9 @@ class H(http.server.BaseHTTPRequestHandler):
             f.write(json.dumps({"n": count, "path": self.path, "body": base64.b64encode(body).decode()}) + "\n")
         if upstream is None:
             d = json.loads(body)
+            if d.get("from") == "cairn-capture-position-probe":
+                # The agent's first-binding position probe: answer as the CAS does (409, nothing held).
+                return self.reply(409, json.dumps({"stored_to": ""}).encode())
             fr = d.get("frames")
             if fr and fr["index"] < fr["count"] - 1:
                 return self.reply(202, json.dumps({"frame": fr["index"], "of": fr["count"]}).encode())
@@ -1254,7 +1260,7 @@ with open(os.path.join(proj, sid + ".jsonl"), "w") as f:
             "message": {"role": "user", "content": "lorem ipsum dolor sit amet " * 36}}) + "\n")
 PY
 resume_root="e2e00000-0000-4000-8000-00000000000a"
-start_relay lossy --upstream "$pod" --lose 3
+start_relay lossy --upstream "$pod" --lose 4 # request 1 is the first binding's position probe
 capture "$work/bin/cairn-capture" "$work/home3" "$world2/projects" "$world2/ledger" "$relay_url"
 stop_relay
 # The lost answer must be MID-stream: some records stored, not all — else (a) measures nothing.
@@ -1355,7 +1361,7 @@ STUB
 chmod +x "$work/bin/opencode-stub"
 oc_flags=(-opencode-bin "$work/bin/opencode-stub" -opencode-project "$world3/project")
 cp "$world3/v1.json" "$world3/export.json"
-start_relay oc-lossy --upstream "$pod" --lose 2
+start_relay oc-lossy --upstream "$pod" --lose 3 # request 1 is the first binding's position probe
 capture "$work/bin/cairn-capture" "$work/home4" "$world3/empty-projects" "$world3/ledger" "$relay_url" "${oc_flags[@]}"
 stop_relay
 oc_stored="$(python3 -c 'import gzip, sys

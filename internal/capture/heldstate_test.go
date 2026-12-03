@@ -8,7 +8,7 @@ import "testing"
 
 func TestHeldListsAndCountsEveryHeldSession(t *testing.T) {
 	s := &State{Schema: 1, Sessions: map[string]*SessionState{
-		"b-root": {Runtime: "opencode", Held: true, HeldReason: "an unknown scope (*)"},
+		"b-root": {Runtime: "opencode", Held: true, HeldReason: "an unknown scope (*)", HistoryKept: true},
 		"a-root": {Runtime: "claude", Held: true, HeldReason: "its scopes route to more than one instance", Instance: "client"},
 		"c-root": {Runtime: "claude"},
 		"d-root": {Runtime: "claude", Deleted: "client"},
@@ -30,7 +30,7 @@ func TestHeldListsAndCountsEveryHeldSession(t *testing.T) {
 
 func TestClearHeldClearsOnlyTheHoldsWithNoInstance(t *testing.T) {
 	s := &State{Schema: 1, Sessions: map[string]*SessionState{
-		"routing-only": {Runtime: "claude", Held: true, HeldReason: "an unknown scope (*)",
+		"routing-only": {Runtime: "claude", Held: true, HeldReason: "an unknown scope (*)", HistoryKept: true,
 			V: []string{"*"}, Declared: []string{"*"}, Streams: map[string]*StreamState{"main": {Offset: 42, Cursor: "c"}}},
 		"landed": {Runtime: "claude", Held: true, HeldReason: "prefix not withdrawn", Instance: "client"},
 	}}
