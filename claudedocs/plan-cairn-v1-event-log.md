@@ -433,6 +433,23 @@ exit criterion.
 
 ## 7. Open questions for the operator
 
+**Decided 2026-12-03.** The operator answered Q1, Q3, Q6, Q7 and Q8 directly and chose the scope
+"Phase 0 + 1 now"; Q2, Q4 and Q5 were not put to the operator and take the recommendation below as
+the working decision until revisited.
+
+| # | decision |
+|---|---|
+| Q1 | **Postgres** `tsvector`, in the `cairn-ui` database. |
+| Q2 | **No SQL on shared instances in v1** (recommendation, not asked). |
+| Q3 | **Index user/assistant text and bounded tool results; skip thinking.** Single-user only until Phase 4. |
+| Q4 | **Keep 90 days** for now (recommendation, not asked). |
+| Q5 | **Keep the MCP hold (O7)**; CLI verbs + client listener only (recommendation, not asked). |
+| Q6 | **Retire the oracle** — decided, executed as Phase 5 in its own PR, not inside Phases 0–1. |
+| Q7 | **Leave existing entries readable; no mass migration.** |
+| Q8 | **Arm capture on every host the operator runs agents on**, and record coverage beside each eval run. |
+
+The questions as originally posed, with their recommendations:
+
 | # | question | recommendation |
 |---|---|---|
 | Q1 | Postgres `tsvector` or SQLite FTS5 for L2? | **Postgres** (§3.1): no corpus-wide ranking stats to leak, no new dependency, one store. |
