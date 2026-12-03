@@ -445,6 +445,59 @@ def test_the_gate_cli_takes_repeats_and_a_baseline(tmp_path, capsys):
     capsys.readouterr()
 
 
+# ------------------------------------------------------------------ the relative (Phase 1) gate
+#
+# Passing world: memlog 3,2 (mean 2.5, spread 1, floor 1.5); l2 2,1 (mean 1.5 — EXACTLY on the
+# floor, so `>=` vs `>` is visible); l0 2,2; both 2,2 (EXACTLY l0); none 0,0.
+
+def _cmp(l0=(2, 2), l2=(2, 1), both=(2, 2), memlog=(3, 2), none=(0, 0)):
+    return [_rep(l0=l0[i], l2=l2[i], both=both[i], memlog=memlog[i], none=none[i]) for i in range(2)]
+
+
+def _verdicts(res):
+    return [ok for _, ok, _ in res.clauses]
+
+
+def test_compare_passes_with_both_clauses_on_their_boundaries():
+    res = R.gate_compare(_cmp(), QIDS)
+    assert (res.code, _verdicts(res)) == (0, [True, True, True])
+    assert res.means == {"l0": 2.0, "l2": 1.5, "both": 2.0, "memlog": 2.5, "none": 0.0}
+
+
+def test_compare_clause_1_fails_on_its_own_when_l2_drops_below_memlog_minus_its_WITHIN_RUN_spread():
+    res = R.gate_compare(_cmp(l2=(1, 1)), QIDS)          # 1.0 < 2.5 - 1
+    assert (res.code, _verdicts(res)) == (1, [False, True, True])
+    # the spread is the run's own: the same l2 passes when memlog's repeats spread wider
+    assert R.gate_compare(_cmp(l2=(1, 1), memlog=(4, 1)), QIDS).code == 0   # 1.0 >= 2.5 - 3
+
+
+def test_compare_clause_2_fails_on_its_own_when_both_is_below_l0():
+    res = R.gate_compare(_cmp(both=(2, 1)), QIDS)        # 1.5 < 2.0
+    assert (res.code, _verdicts(res)) == (1, [True, False, True])
+
+
+def test_compare_none_must_be_zero_in_every_repeat():
+    res = R.gate_compare(_cmp(none=(0, 1)), QIDS)
+    assert (res.code, _verdicts(res)) == (1, [True, True, False])
+
+
+@pytest.mark.parametrize("repeats,qids,why", [
+    ([], QIDS, "no repeats"),
+    ([_rep(l0=2, l2=2, both=2, memlog=2, none=0),
+      _rep(l0=2, both=2, memlog=2, none=0)], QIDS, "arm l2 is missing from repeat 2"),
+    ([_rep(l0=2, l2=2, both=2, memlog=2, none=0),
+      _rep(l0=2, both=2, memlog=2, none=0) + _recs("l2", ["correct"] * 3)], QIDS, "l2 repeat 2: 3/4 runs"),
+    ([_rep(l0=2, l2=2, both=2, memlog=2, none=0),
+      _rep(l0=2, l2=2, both=2, none=0) + _recs("memlog", ["correct"] * 3 + ["unparsed"])], QIDS,
+     "memlog repeat 2: 4/4 runs, 1 ungraded/unparsed"),
+    (_cmp(), QIDS | {"q9"}, "l0 repeat 1: 4/5 runs"),            # a repeat over another question set
+    (_cmp() + [_recs("l0", ["correct"] * 4, model="other")], QIDS, "ONE model"),
+])
+def test_compare_cannot_vouch(repeats, qids, why):
+    res = R.gate_compare(repeats, qids)
+    assert res.code == 2 and why in res.why, res.why
+
+
 def test_parse_expect_rejects_unknown_arms():
     with pytest.raises(ValueError):
         R.parse_expect("cairn=7")     # the ported harness's arm name; here it is `l0`

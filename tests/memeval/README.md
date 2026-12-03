@@ -74,7 +74,35 @@ Measure ONE question first (`run --only <id>`), read its spend, and project befo
 `--budget` counts runs AND judging in the same directory, and charges a run whose cost is
 unknown (killed at its timeout) the most expensive run seen, never 0.
 
-### What "pass" means
+### What "pass" means — two gates, one per phase
+
+| gate | phase | question it answers |
+|---|---|---|
+| `gate --baseline B.json` | **Phase 0** exit criterion | does this harness still reproduce the recorded spread? |
+| `gate --compare` | **Phase 1** exit criterion **(d)** — the operator's choice: relative gating with repeats | within ONE run, is cairn's `l2` as good as the external raw log, and does adding it never hurt? |
+
+#### `gate --compare` (Phase 1)
+
+Pass the N repeats of ONE run as several `--out` — same day, same question set, same model, same
+judge — each measuring all five arms `l0`, `l2`, `both`, `memlog`, `none`. Exit **0** only if ALL hold:
+
+1. **mean(l2) ≥ mean(memlog) − spread(memlog)**, where spread = max − min of memlog over THESE
+   repeats. 🔴 The spread is measured **within the run**, never taken from the recorded baseline:
+   comparing on one day is what cancels the day-to-day drift a recorded number carries. With a
+   single repeat the spread is 0, so the clause becomes strict; run ≥ 3 repeats.
+2. **mean(both) ≥ mean(l0)**.
+3. **`none` = 0 in EVERY repeat.**
+
+Exit **1** if a clause fails (each clause's verdict is printed). Exit **2** (could not vouch):
+no repeats, more than one model across the repeats, any of the five arms missing from a repeat,
+or a repeat with a missing, ungraded or unparsed run — which is also how a repeat over a
+different question set shows up (its runs do not cover `--questions`).
+
+```bash
+python3 tests/memeval/cli.py gate --questions $Q --out $REP1 --out $REP2 --out $REP3 --compare
+```
+
+#### `gate --baseline` (Phase 0)
 
 🔴 **One run against one number is not a gate.** On the private 16-question set, one model and
 one arm scored 12 in one run and 10 in each of three later runs, two of them through the

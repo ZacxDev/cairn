@@ -142,10 +142,15 @@ def _repeats(a) -> tuple[list[list[dict]], set[str]]:
 
 
 def cmd_gate(a) -> int:
-    if bool(a.expect) == bool(a.baseline):
-        print("gate: pass exactly one of --baseline (a recorded spread) or --expect (point values)", file=sys.stderr)
+    if sum(map(bool, (a.expect, a.baseline, a.compare))) != 1:
+        print("gate: pass exactly one of --compare (Phase 1: relative, within one run's repeats), "
+              "--baseline (Phase 0: a recorded spread) or --expect (point values)", file=sys.stderr)
         return 2
     reps, qids = _repeats(a)
+    if a.compare:
+        res = R.gate_compare(reps, qids)
+        print(R.render_compare(res))
+        return res.code
     if a.baseline:
         code, rows = R.gate_spread(reps, qids, json.loads(a.baseline.read_text()), a.tolerance)
         print(R.render_spread(code, rows))
@@ -233,6 +238,9 @@ def main(argv=None) -> int:
                        help="a results dir; repeat it once per repeat")
         if name == "gate":
             g.add_argument("--baseline", type=Path, help="recorded spread (JSON from `baseline --write`)")
+            g.add_argument("--compare", action="store_true",
+                           help="Phase 1 relative gate over the repeats of ONE run: l2 >= memlog - spread, "
+                                "both >= l0, none == 0")
             g.add_argument("--expect", help="point values arm[@model]=N,… for ONE results dir (the synthetic gate)")
             g.add_argument("--tolerance", type=float, default=1,
                            help="answers allowed outside the band: [min-T, max+T] for --baseline, N±T for --expect")

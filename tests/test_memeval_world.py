@@ -90,6 +90,23 @@ def test_the_gate_passes_on_the_designed_scores_and_the_negative_control_is_zero
     assert "| none |" in text and "| 0/12 | 0 exactly | ok |" in text
 
 
+def test_the_phase_1_compare_gate_passes_on_the_world_and_cannot_vouch_without_l2(world_run, tmp_path, capsys):
+    """End to end through the CLI: the world's l2 (9) >= memlog (9) - 0 and both (12) >= l0 (4).
+    The world is deterministic, so two repeats are the same dir twice; a copy with the l2 run
+    records removed is the could-not-vouch case."""
+    import shutil
+    _, out = world_run
+    q = ["gate", "--questions", str(QUESTIONS), "--compare"]
+    assert cli.main([*q, "--out", str(out), "--out", str(out)]) == 0, capsys.readouterr().out
+    assert "GATE: PASS" in capsys.readouterr().out
+    no_l2 = tmp_path / "no-l2"
+    shutil.copytree(out, no_l2)
+    for f in no_l2.glob("*.l2.*"):
+        f.unlink()
+    assert cli.main([*q, "--out", str(no_l2)]) == 2
+    assert "arm l2 is missing from repeat 1" in capsys.readouterr().out
+
+
 def test_the_gate_goes_RED_when_a_score_moves_one_past_the_band(world_run, capsys):
     """Negative control on the instrument: the same results, an expectation one off."""
     _, out = world_run

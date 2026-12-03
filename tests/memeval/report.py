@@ -256,6 +256,78 @@ def render_spread(code: int, rows: list[SpreadRow]) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------- the relative gate
+#
+# Phase 1's exit criterion (d), as the operator chose it: RELATIVE, over N repeats of ONE run
+# (same day, same question set, same model, same judge), so drift between days cancels out.
+# The memlog spread is measured WITHIN the run (max − min over its repeats), never taken from a
+# recorded baseline: "same day" is the point.
+
+COMPARE_ARMS = ("l0", "l2", "both", "memlog", "none")
+
+
+@dataclass
+class CompareResult:
+    code: int
+    model: str | None
+    means: dict[str, float]
+    runs: dict[str, list[int]]
+    clauses: list[tuple[str, bool, str]]   # (name, ok, detail)
+    why: str = ""
+
+
+def gate_compare(repeats: list[list[dict]], qids: set[str]) -> CompareResult:
+    """Exit 0 only if ALL hold, over the repeats:
+      (1) mean(l2) >= mean(memlog) − (max(memlog) − min(memlog))
+      (2) mean(both) >= mean(l0)
+      (3) none == 0 in EVERY repeat.
+    Exit 2 (could not vouch): no repeats; more than one model; any of the five arms missing
+    from a repeat; any repeat with a missing, ungraded or unparsed run for those arms."""
+    def refuse(why: str, model=None) -> CompareResult:
+        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}")
+
+    if not repeats:
+        return refuse("no repeats")
+    per = [_repeat_scores(r, qids) for r in repeats]
+    models = {m for p in per for (_, m) in p}
+    if len(models) != 1:
+        return refuse(f"expected ONE model across the repeats, found {sorted(models) or 'none'}")
+    model = models.pop()
+    runs: dict[str, list[int]] = {}
+    for arm in COMPARE_ARMS:
+        runs[arm] = []
+        for i, p in enumerate(per):
+            if (arm, model) not in p:
+                return refuse(f"arm {arm} is missing from repeat {i + 1}", model)
+            c, n, bad = p[(arm, model)]
+            if n != len(qids) or bad:
+                return refuse(f"{arm} repeat {i + 1}: {n}/{len(qids)} runs, {bad} ungraded/unparsed", model)
+            runs[arm].append(c)
+    mean = {a: sum(v) / len(v) for a, v in runs.items()}
+    spread = max(runs["memlog"]) - min(runs["memlog"])
+    floor = mean["memlog"] - spread
+    c1 = mean["l2"] >= floor
+    c2 = mean["both"] >= mean["l0"]
+    c3 = all(c == 0 for c in runs["none"])
+    clauses = [
+        ("l2 >= memlog - spread", c1, f"{mean['l2']:.2f} vs {mean['memlog']:.2f} - {spread} = {floor:.2f}"),
+        ("both >= l0", c2, f"{mean['both']:.2f} vs {mean['l0']:.2f}"),
+        ("none == 0 every repeat", c3, ", ".join(map(str, runs["none"]))),
+    ]
+    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses)
+
+
+def render_compare(r: CompareResult) -> str:
+    if r.code == 2 and not r.clauses:
+        return f"{r.why}\nGATE: COULD NOT VOUCH"
+    lines = [f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
+    lines += [f"| {a} | {', '.join(map(str, r.runs[a]))} | {r.means[a]:.2f} |" for a in COMPARE_ARMS]
+    lines += ["", "| clause | verdict | detail |", "|---|---|---|"]
+    lines += [f"| {n} | {'ok' if ok else 'FAIL'} | {d} |" for n, ok, d in r.clauses]
+    lines.append({0: "GATE: PASS", 1: "GATE: FAIL"}[r.code])
+    return "\n".join(lines)
+
+
 def render_gate(code: int, rows: list[GateRow], tolerance: int) -> str:
     lines = ["| arm | model | correct | expected | verdict |", "|---|---|---|---|---|"]
     for r in rows:
