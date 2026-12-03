@@ -66,7 +66,8 @@ def cmd_run(a) -> int:
             return 2
         questions = a.questions
         cairn = shlex.split(a.cairn_cmd) if a.cairn_cmd else [shutil.which("cairn") or str(Path("~/.local/bin/cairn").expanduser())]
-        memlog = shlex.split(a.memlog_cmd) if a.memlog_cmd else [shutil.which("memlog") or "memlog"]
+        # no bare-name fallback: an unresolved tool stays unset and `check_tools` refuses it
+        memlog = shlex.split(a.memlog_cmd) if a.memlog_cmd else ([shutil.which("memlog")] if shutil.which("memlog") else [])
         tools = A.ToolCommands(cairn=cairn, cairn_log=shlex.split(a.cairn_log_cmd) if a.cairn_log_cmd else None,
                                memlog=memlog, env={"HOME": str(Path.home())})
     extra = {"MEMLOG_DB": os.environ["MEMLOG_DB"]} if os.environ.get("MEMLOG_DB") else {}
@@ -117,7 +118,7 @@ def cmd_judge(a) -> int:
             if spent_in(a.out) >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
                 return 2
-            print(f"grading spend: ${J.grade(qs, a.out, scratch, model, bins, a.concurrency):.4f}")
+            print(f"grading spend: ${J.grade(qs, a.out, scratch, model, bins, a.concurrency, forced=a.force):.4f}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print(f"total spend in {a.out}: ${spent_in(a.out):.4f}")
@@ -148,7 +149,7 @@ def cmd_gate(a) -> int:
         return 2
     reps, qids = _repeats(a)
     if a.compare:
-        res = R.gate_compare(reps, qids)
+        res = R.gate_compare(reps, qids, dirs=a.outs)
         print(R.render_compare(res))
         return res.code
     if a.baseline:

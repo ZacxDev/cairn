@@ -23,6 +23,7 @@ text in front of the model. On a non-Anthropic model that text leaves for a thir
 """
 from __future__ import annotations
 
+import os
 import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -185,6 +186,36 @@ def _case_patterns(words: list[tuple[str, ...]]) -> str:
         s = " ".join(w)
         pats += [shlex.quote(s), shlex.quote(s + " ") + "*"]
     return "|".join(pats)
+
+
+def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path) -> None:
+    """Refuse (`Refused`) unless every tool the requested arms wrap resolves to an ABSOLUTE,
+    executable file OUTSIDE `shim_root`.
+
+    🔴 A BARE NAME IS A FORK BOMB HERE. The shim for `memlog` is itself named `memlog` and sits
+    first on the agent's `PATH`, so a wrapped command spelled `memlog` (the old fallback when the
+    reader was not installed) resolved back to the shim, which called itself without end — and the
+    orphans outlived the run's timeout. Checked before any shim is written or process started."""
+    need: list[tuple[str, list[str]]] = []
+    for arm in arm_list:
+        tools = {c[0] if c[0] != "cairn" or len(c) < 2 or c[1] != "log" else "cairn log" for c in ARM_COMMANDS[arm]}
+        if "cairn" in tools:
+            need.append(("cairn", tc.cairn))
+        if "cairn log" in tools:
+            need.append(("cairn log", tc.cairn_log if tc.cairn_log is not None else tc.cairn))
+        if "memlog" in tools:
+            need.append(("memlog", tc.memlog))
+    root = Path(shim_root).resolve()
+    for name, argv in need:
+        exe = argv[0] if argv else ""
+        if not exe or not Path(exe).is_absolute():
+            raise Refused(f"refusing: the `{name}` tool is {exe or 'unset'!r}, not an absolute path — "
+                          "it would resolve through the shim dir to the shim itself. Pass its full path.")
+        real = Path(exe).resolve()
+        if not real.is_file() or not os.access(real, os.X_OK):
+            raise Refused(f"refusing: the `{name}` tool {exe!r} is not an executable file")
+        if real == root or root in real.parents:
+            raise Refused(f"refusing: the `{name}` tool {exe!r} is inside the shim dir {root}")
 
 
 def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:

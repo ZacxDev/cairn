@@ -741,7 +741,10 @@ jobs:
           # ⚠ 3016 -> 3028 FOR THE PHASE-1 `--compare` GATE: +10 in `tests/test_memeval_harness.py`
           # (now 56) and +2 in `tests/test_memeval_world.py` (now 16: one test, run per runtime).
           # Measured 3028 with `pytest tests -p no:randomly --collect-only -q`, so `FLOOR = m = 3028`.
-          FLOOR = 3028
+          # ⚠ 3028 -> 3047 FOR #320's ROUND-1 FIXES: +19 in `tests/test_memeval_harness.py` (now
+          # 75; the world file stays 16). Measured 3047 with `pytest tests -p no:randomly
+          # --collect-only -q`, so `FLOOR = m = 3047`.
+          FLOOR = 3047
           t = ET.parse("/tmp/r.xml").getroot()
           suites = [t] if t.tag == "testsuite" else list(t)
           ran = sum(int(s.get("tests", 0)) for s in suites)

@@ -332,8 +332,12 @@ def test_grading_is_refused_without_a_full_agreement_validation(tmp_path, capsys
 
 # ------------------------------------------------------------------ the gate
 
-def _recs(arm, labels, model="m"):
-    return [{"qid": f"q{i}", "arm": arm, "model": model, "label": lab} for i, lab in enumerate(labels)]
+def _recs(arm, labels, model="m", **over):
+    """Loaded records as `report.load` returns them: a COMPLETED run (rc 0, a result) graded by a
+    validated, unforced judge, unless `over` says otherwise."""
+    base = {"rc": 0, "result": "an answer", "judge_validated": True, "judge_forced": False}
+    return [{**base, "key": f"q{i}.{arm}.{model}", "qid": f"q{i}", "arm": arm, "model": model,
+             "label": lab, **over} for i, lab in enumerate(labels)]
 
 
 QIDS = {f"q{i}" for i in range(4)}
@@ -432,8 +436,9 @@ def test_the_gate_cli_takes_repeats_and_a_baseline(tmp_path, capsys):
         for r in _rep(l0=n, none=0):
             key = f"{r['qid']}.{r['arm']}.m"
             (d / f"{key}.json").write_text(json.dumps({"key": key, "qid": r["qid"], "arm": r["arm"], "model": "m",
-                                                       "cost": 0.0, "turns": 1, "wall_s": 1}))
-            (d / f"{key}.grade.json").write_text(json.dumps({"label": r["label"]}))
+                                                       "cost": 0.0, "turns": 1, "wall_s": 1, "rc": 0,
+                                                       "result": "an answer"}))
+            (d / f"{key}.grade.json").write_text(json.dumps({"label": r["label"], "validated": True}))
         dirs += ["--out", str(d)]
     b = tmp_path / "base.json"
     assert cli.main(["baseline", "--questions", str(qf), *dirs, "--write", str(b)]) == 0
@@ -496,6 +501,163 @@ def test_compare_none_must_be_zero_in_every_repeat():
 def test_compare_cannot_vouch(repeats, qids, why):
     res = R.gate_compare(repeats, qids)
     assert res.code == 2 and why in res.why, res.why
+
+
+# ------------------------------------------------------------------ round-1 findings
+
+def _cmp_with(arm, rep_index, recs_for_arm):
+    """`_cmp()` with one arm of one repeat replaced by `recs_for_arm`."""
+    reps = _cmp()
+    reps[rep_index] = [r for r in reps[rep_index] if r["arm"] != arm] + recs_for_arm
+    return reps
+
+
+def test_F1_compare_cannot_vouch_for_all_zero_repeats():
+    res = R.gate_compare(_cmp(l0=(0, 0), l2=(0, 0), both=(0, 0), memlog=(0, 0)), QIDS)
+    assert res.code == 2 and "do not beat the negative control" in res.why
+
+
+def test_F1_compare_cannot_vouch_when_l0_scores_zero_or_memlog_ties_none():
+    assert R.gate_compare(_cmp(l0=(0, 0), both=(0, 0)), QIDS).code == 2          # mean(l0) == 0
+    assert R.gate_compare(_cmp(memlog=(3, 1), none=(0, 1)), QIDS).code == 2     # min(memlog) == max(none)
+
+
+@pytest.mark.parametrize("broken", [{"rc": 1}, {"rc": -1}, {"is_error": True}, {"result": None}, {"result": ""}])
+def test_F1_an_errored_record_is_could_not_vouch_never_an_abstain(broken):
+    errored = _recs("l2", ["abstain"], **broken) + _recs("l2", ["correct"] * 4)[1:]
+    res = R.gate_compare(_cmp_with("l2", 1, errored), QIDS)
+    assert res.code == 2 and "errored" in res.why, res.why
+
+
+def test_F1_a_broken_memlog_arm_is_could_not_vouch():
+    """Every memlog run crashed (no result), and the judge graded each `abstain`: before the fix
+    that read as memlog = 0, complete, and the gate passed l2 against it."""
+    dead = _recs("memlog", ["abstain"] * 4, rc=127, result=None)
+    res = R.gate_compare(_cmp_with("memlog", 0, dead), QIDS)
+    assert res.code == 2 and "memlog repeat 1" in res.why, res.why
+
+
+def test_F1_the_baseline_and_spread_gates_also_refuse_errored_runs():
+    with pytest.raises(ValueError):
+        R.make_baseline([_rep(l0=2), _recs("l0", ["abstain"] * 4, rc=1)], QIDS)
+    assert R.gate_spread([_rep(none=0) + _recs("l0", ["abstain"] * 4, result=None)], QIDS, BASE, 1)[0] == 2
+
+
+def test_F2_a_baseline_arm_the_candidate_did_not_measure_is_could_not_vouch():
+    code, rows = R.gate_spread([_rep(none=0)], QIDS, BASE, 1)       # BASE holds l0 and none
+    assert code == 2 and {r.arm: r.why for r in rows}["l0"] == "COULD NOT VOUCH: not measured"
+
+
+def test_F3_a_tool_that_is_not_an_absolute_executable_outside_the_shims_is_refused(tmp_path, monkeypatch):
+    rec = Recorder()
+    monkeypatch.setattr(B.subprocess, "run", rec)
+    q = [{"id": "x", "question": "q"}]
+    exe = tmp_path / "reader"
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    shim_root = tmp_path / "scratch"
+    inside = shim_root / "bin-memlog" / "memlog"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("#!/bin/sh\n")
+    inside.chmod(0o755)
+    for memlog, why in ((["memlog"], "not an absolute path"), ([], "not an absolute path"),
+                        ([str(tmp_path / "absent")], "not an executable file"),
+                        ([str(inside)], "inside the shim dir")):
+        cfg = RU.RunConfig(out=tmp_path / "out", scratch_root=shim_root, tools=A.ToolCommands(memlog=memlog))
+        with pytest.raises(A.Refused, match=why):
+            RU.run_all(q, ["memlog"], [HAIKU], cfg, budget=5)
+        assert not (tmp_path / "out").exists()
+        shim_root.mkdir(parents=True, exist_ok=True)
+        (shim_root / "bin-memlog").mkdir(exist_ok=True)
+        if not inside.exists():
+            inside.write_text("#!/bin/sh\n")
+            inside.chmod(0o755)
+    assert rec.calls == [], "a refused run must start no process"
+    # positive control: an absolute executable outside the shim root is accepted
+    A.check_tools(["memlog"], A.ToolCommands(memlog=[str(exe)]), shim_root)
+
+
+def test_F3_the_cli_refuses_when_memlog_is_not_on_PATH(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    rec = Recorder()
+    monkeypatch.setattr(B.subprocess, "run", rec)
+    qf = tmp_path / "q.jsonl"
+    qf.write_text(json.dumps({"id": "x", "question": "q"}) + "\n")
+    assert cli.main(["run", "--questions", str(qf), "--out", str(tmp_path / "o"), "--arms", "memlog",
+                     "--models", "haiku"]) == 2
+    assert "memlog" in capsys.readouterr().err and rec.calls == []
+
+
+def test_F4_unknown_costs_are_charged_a_ceiling_until_a_cost_is_known(tmp_path):
+    from memeval import spend
+    b = RU.Budget(cap=1.0)
+    b.add(None)
+    b.add(None)
+    assert b.spent == pytest.approx(2 * spend.UNKNOWN_RUN_CEILING) and b.exhausted()
+    for i in range(3):
+        (tmp_path / f"q{i}.l0.m.json").write_text(json.dumps({"cost": None}))
+    assert spent_in(tmp_path) == pytest.approx(3 * spend.UNKNOWN_RUN_CEILING)
+    (tmp_path / "q9.l0.m.json").write_text(json.dumps({"cost": 0.02}))
+    assert spend.max_known_run_cost(tmp_path) == 0.02
+    assert spent_in(tmp_path) == pytest.approx(0.02 + 3 * 0.02)     # once known, the max known
+
+
+def test_F4_runs_of_only_unknown_cost_trip_the_budget(tmp_path, monkeypatch):
+    from memeval import spend
+    calls = []
+
+    def unknown(*a, **kw):
+        calls.append(1)
+        return {"rc": -1, "wall_s": 1.0, "cost": None, "turns": None, "result": None, "tools": []}, []
+
+    monkeypatch.setattr(B, "run_claude", unknown)
+    qs = [{"id": f"q{i}", "question": "q"} for i in range(6)]
+    cfg = RU.RunConfig(out=tmp_path / "out", scratch_root=tmp_path / "s", tools=A.ToolCommands())
+    RU.run_all(qs, ["none"], [HAIKU], cfg, budget=1.5 * spend.UNKNOWN_RUN_CEILING, concurrency=1)
+    assert len(calls) == 2, "the budget must stop starting runs once unknowns exceed it"
+
+
+def test_F4_a_resumed_run_charges_unknowns_the_max_KNOWN_cost_already_in_the_dir(tmp_path, monkeypatch):
+    """Through `run_all`, not a hand-built Budget (a mutant dropping the seed survived that): the
+    dir holds one known $0.40 run, so each unknown is charged $0.40 — three fit under $1.25
+    (0.4 → 0.8 → 1.2), where the unseeded $0.50 ceiling would stop after two (0.9 → 1.4)."""
+    calls = []
+
+    def unknown(*a, **kw):
+        calls.append(1)
+        return {"rc": -1, "wall_s": 1.0, "cost": None, "turns": None, "result": None, "tools": []}, []
+
+    monkeypatch.setattr(B, "run_claude", unknown)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "old.none.haiku.json").write_text(json.dumps({"cost": 0.40}))
+    qs = [{"id": f"q{i}", "question": "q"} for i in range(6)]
+    cfg = RU.RunConfig(out=out, scratch_root=tmp_path / "s", tools=A.ToolCommands())
+    RU.run_all(qs, ["none"], [HAIKU], cfg, budget=1.25, concurrency=1)
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("flag", [{"judge_validated": False}, {"judge_forced": True}])
+def test_G1_compare_refuses_grades_from_an_unvalidated_or_forced_judge(flag):
+    loose = _recs("l2", ["correct", "correct", "wrong", "wrong"], **flag)
+    res = R.gate_compare(_cmp_with("l2", 0, loose), QIDS)
+    assert res.code == 2 and "unvalidated or --force judge" in res.why
+
+
+def test_G1_compare_refuses_the_same_dir_twice(tmp_path):
+    assert R.gate_compare(_cmp(), QIDS, dirs=[tmp_path, tmp_path / "." ]).code == 2
+    assert R.gate_compare(_cmp(), QIDS, dirs=[tmp_path / "a", tmp_path / "b"]).code == 0
+
+
+def test_G1_grades_record_whether_the_judge_was_validated_and_forced(tmp_path, monkeypatch):
+    monkeypatch.setattr(J, "call_judge", lambda *a, **k: ("correct", 0.0))
+    qs = [{"id": "x", "question": "q", "gold": "g"}]
+    (tmp_path / "x.l0.m.json").write_text(json.dumps({"key": "x.l0.m", "qid": "x", "result": "r"}))
+    J.grade(qs, tmp_path, tmp_path / "s", HAIKU, B.Binaries(), forced=True)
+    g = json.loads((tmp_path / "x.l0.m.grade.json").read_text())
+    assert (g["validated"], g["forced"]) == (False, True)
+    rec, = R.load(tmp_path)
+    assert (rec["judge_validated"], rec["judge_forced"]) == (False, True)
 
 
 def test_parse_expect_rejects_unknown_arms():

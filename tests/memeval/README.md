@@ -72,7 +72,10 @@ It refuses a repeat with a missing or ungraded run, and an arm not measured in e
 
 Measure ONE question first (`run --only <id>`), read its spend, and project before the rest.
 `--budget` counts runs AND judging in the same directory, and charges a run whose cost is
-unknown (killed at its timeout) the most expensive run seen, never 0.
+unknown (killed at its timeout) the most expensive KNOWN run cost in that directory — or, while
+none is known, `spend.UNKNOWN_RUN_CEILING` ($0.50) — never 0. `run` refuses to start unless every
+wrapped tool is an absolute executable outside the shim dirs: a bare `memlog` resolved back to
+its own shim and recursed without end.
 
 ### What "pass" means — two gates, one per phase
 
@@ -94,9 +97,17 @@ judge — each measuring all five arms `l0`, `l2`, `both`, `memlog`, `none`. Exi
 3. **`none` = 0 in EVERY repeat.**
 
 Exit **1** if a clause fails (each clause's verdict is printed). Exit **2** (could not vouch):
-no repeats, more than one model across the repeats, any of the five arms missing from a repeat,
-or a repeat with a missing, ungraded or unparsed run — which is also how a repeat over a
-different question set shows up (its runs do not cover `--questions`).
+
+- no repeats, or the same results dir passed twice (repeats must be distinct runs);
+- more than one model across the repeats, or any of the five arms missing from a repeat;
+- a repeat with a missing, ungraded, unparsed or **errored** run — a nonzero `rc`, `is_error`, or
+  no result. 🔴 An errored run is never an `abstain`: the judge grades "no answer" as abstain, so
+  a crashed reader used to score 0 and count as complete. A repeat over a different question set
+  shows up here too (its runs do not cover `--questions`);
+- a grade from a judge that was not validated in that results dir, or was graded with `--force`;
+- **reference arms that do not beat the negative control**: `min(memlog) > max(none)` AND
+  `mean(l0) > 0` must both hold. With every arm at 0 (a broken memlog or cairn), clauses 1 and 2
+  hold trivially, so that case is refused rather than passed.
 
 ```bash
 python3 tests/memeval/cli.py gate --questions $Q --out $REP1 --out $REP2 --out $REP3 --compare
@@ -117,13 +128,13 @@ repeats shrink the candidate's own noise; the band does not narrow for them.
 - **0 — PASS**: every gated (arm, model) mean lies in its band, and `none` scored exactly 0 in
   EVERY repeat (the negative control is never a band);
 - **1 — FAIL**: a mean left its band, or `none` scored above 0 in any repeat;
-- **2 — COULD NOT VOUCH**: a repeat has a missing, ungraded or unparsed run; the baseline was
-  recorded over a different question count; or nothing the candidate measured has a baseline.
-  Exit 2 is never a pass.
+- **2 — COULD NOT VOUCH**: a repeat has a missing, ungraded, unparsed or errored run; the
+  baseline was recorded over a different question count; nothing the candidate measured has a
+  baseline; or a baseline arm was not measured. Exit 2 is never a pass.
 
 An arm the candidate measured but the baseline lacks (e.g. `l2` before it has one) is listed and
-not gated; a baseline arm the candidate did not measure is listed as "not measured" and not
-passed. `--expect arm@model=N` (point values, one results dir) remains for the synthetic gate,
+not gated; a baseline arm the candidate did not measure is "not measured" and exits 2 (a
+candidate measuring only `none` must not pass a three-arm baseline). `--expect arm@model=N` (point values, one results dir) remains for the synthetic gate,
 whose outcomes are deterministic.
 
 Current baseline (private set, 16 questions, DeepSeek flash, Haiku judge, 3 repeats):

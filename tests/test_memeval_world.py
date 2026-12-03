@@ -92,13 +92,17 @@ def test_the_gate_passes_on_the_designed_scores_and_the_negative_control_is_zero
 
 def test_the_phase_1_compare_gate_passes_on_the_world_and_cannot_vouch_without_l2(world_run, tmp_path, capsys):
     """End to end through the CLI: the world's l2 (9) >= memlog (9) - 0 and both (12) >= l0 (4).
-    The world is deterministic, so two repeats are the same dir twice; a copy with the l2 run
-    records removed is the could-not-vouch case."""
+    A copy with the l2 run records removed is the could-not-vouch case."""
     import shutil
     _, out = world_run
     q = ["gate", "--questions", str(QUESTIONS), "--compare"]
-    assert cli.main([*q, "--out", str(out), "--out", str(out)]) == 0, capsys.readouterr().out
+    # the world is deterministic, so a COPY is an identical second repeat (the same dir twice is refused)
+    rep2 = tmp_path / "rep2"
+    shutil.copytree(out, rep2)
+    assert cli.main([*q, "--out", str(out), "--out", str(rep2)]) == 0, capsys.readouterr().out
     assert "GATE: PASS" in capsys.readouterr().out
+    assert cli.main([*q, "--out", str(out), "--out", str(out)]) == 2
+    assert "passed more than once" in capsys.readouterr().out
     no_l2 = tmp_path / "no-l2"
     shutil.copytree(out, no_l2)
     for f in no_l2.glob("*.l2.*"):

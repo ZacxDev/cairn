@@ -20,21 +20,22 @@ from pathlib import Path
 
 from . import arms as A
 from . import backends as B
-from .spend import spent_in
+from .spend import max_known_run_cost, spent_in, unknown_charge
 
 
 class Budget:
     """Spend cap. A run whose cost is UNKNOWN (None: timed out) is charged the most
-    expensive run seen so far — conservative, so an unknown never reads as free."""
+    expensive run seen — seeded from the records already in the results dir — or, while none is
+    known, `spend.UNKNOWN_RUN_CEILING`; so an unknown never reads as free."""
 
-    def __init__(self, cap: float, spent: float = 0.0):
+    def __init__(self, cap: float, spent: float = 0.0, max_seen: float = 0.0):
         self.cap, self.spent, self.lock = cap, spent, threading.Lock()
-        self.max_seen = 0.0
+        self.max_seen = max_seen
 
     def add(self, x: float | None):
         with self.lock:
             if x is None:
-                self.spent += self.max_seen
+                self.spent += unknown_charge(self.max_seen)
             else:
                 self.max_seen = max(self.max_seen, x)
                 self.spent += x
@@ -100,10 +101,15 @@ def run_all(questions: list[dict], arm_list: list[str], models: list[B.Model], c
     if why:
         shutil.rmtree(cfg.scratch_root, ignore_errors=True)
         raise A.Refused(why)
+    try:
+        A.check_tools(arm_list, cfg.tools, cfg.scratch_root)
+    except A.Refused:
+        shutil.rmtree(cfg.scratch_root, ignore_errors=True)
+        raise
     cfg.out.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(cfg.out, 0o700)
     bins = {arm: A.make_shims(cfg.scratch_root / f"bin-{arm}", arm, cfg.tools) for arm in arm_list}
-    b = Budget(budget, spent_in(cfg.out))
+    b = Budget(budget, spent_in(cfg.out), max_known_run_cost(cfg.out))
     jobs = [(q, arm, m) for q in questions for m in models for arm in arm_list]
     try:
         with ThreadPoolExecutor(max_workers=max(1, min(concurrency, 4))) as ex:

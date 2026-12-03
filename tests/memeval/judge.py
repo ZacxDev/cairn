@@ -106,7 +106,11 @@ def validated(runs: Path, model: B.Model) -> bool:
 
 
 def grade(qs: list[dict], runs: Path, scratch: Path, model: B.Model, bins: B.Binaries,
-          conc: int = 3) -> float:
+          conc: int = 3, forced: bool = False) -> float:
+    """Grade every ungraded run. Each grade records WHICH judge, whether that judge had a
+    full-agreement validation in `runs`, and whether `--force` was used — `gate --compare`
+    refuses grades that were not validated or were forced."""
+    is_validated = validated(runs, model)
     byid = {q["id"]: q for q in qs}
     todo = []
     for f in sorted(Path(runs).glob("*.json")):
@@ -122,7 +126,8 @@ def grade(qs: list[dict], runs: Path, scratch: Path, model: B.Model, bins: B.Bin
         rec, g = t
         resp = rec.get("result") or "(no answer: run ended without a result)"
         label, cost = call_judge(judge_prompt(byid[rec["qid"]], resp), scratch / f"g-{rec['key']}", model, bins)
-        g.write_text(json.dumps({"key": rec["key"], "label": label, "cost": cost, "judge": model.model_id}))
+        g.write_text(json.dumps({"key": rec["key"], "label": label, "cost": cost, "judge": model.model_id,
+                                 "validated": is_validated, "forced": forced}))
         g.chmod(0o600)
         print(f"{rec['key']}: {label}", file=sys.stderr, flush=True)
         return cost
