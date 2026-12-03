@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -627,5 +628,46 @@ func TestTheRateLimitPacesTheBackfill(t *testing.T) {
 	x.Backfill(context.Background(), s)
 	if waited != 2*time.Second || ix.count("s-idx-rate", "") != 10 {
 		t.Fatalf("10 units at 5/s waited %v and indexed %d, want 2s and 10", waited, ix.count("s-idx-rate", ""))
+	}
+}
+
+// TestAFailedPassIsRetriedWithoutANewUpload — a transient database error on the backfill's write:
+// the root is retried on the backoff and indexed, with NO new upload and no restart, and the failure
+// is logged once for its one backoff step. RED before: a failed pass was dropped until the root's
+// next upload, so a finished session stayed unsearchable.
+func TestAFailedPassIsRetriedWithoutANewUpload(t *testing.T) {
+	a := transcripttest.Open(t)
+	transcripttest.Append(t, a, transcripttest.Session{Root: "s-idx-retry", Owner: idxOwner}, "main",
+		[]string{`{"type":"user","message":{"role":"user","content":"the zircon ledger"}}`})
+	ix := newMemIndex()
+	ix.failApplies = 1
+	var mu sync.Mutex
+	var failures int
+	x := NewIndexer(ix, 0, func(line string) {
+		if strings.Contains(line, "indexing a session failed") {
+			mu.Lock()
+			failures++
+			mu.Unlock()
+		}
+	})
+	x.retryFirst = 20 * time.Millisecond
+	s := NewStore(a, t.TempDir()).WithPolicy(Policy{SingleUser: true}).WithIndex(ix)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go x.Run(ctx, s)
+	deadline := time.Now().Add(5 * time.Second)
+	for ix.count("s-idx-retry", "") == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if ix.count("s-idx-retry", "") != 1 {
+		t.Fatal("a pass that failed once was never retried: the session stays unindexed until its next upload")
+	}
+	x.mu.Lock()
+	left := len(x.retries)
+	x.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	if failures != 1 || left != 0 {
+		t.Errorf("%d failure line(s) and %d retry(ies) still scheduled, want 1 and 0", failures, left)
 	}
 }

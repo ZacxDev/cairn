@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -63,6 +64,11 @@ func (a *Archive) Sweep() ([]string, error) {
 	expired := func(m *Meta) bool { return stale(m.UpdatedAt) }
 	a.sweepFrames(now)
 	var deleted []string
+	// 🔴 ONE ROOT THAT CANNOT BE DELETED DOES NOT STOP THE SWEEP. A derived index that is down fails
+	// that root's cascade; stopping there would keep every LATER expired session past its retention
+	// for as long as the outage lasts. Each failure is counted and the sweep goes on; the error at
+	// the end names how many.
+	var failed []error
 	for _, root := range roots {
 		m, err := a.ReadMeta(root)
 		if err != nil {
@@ -79,11 +85,15 @@ func (a *Archive) Sweep() ([]string, error) {
 			ok, err = a.Delete(root, ReasonRetention, expired)
 		}
 		if err != nil {
-			return deleted, err
+			failed = append(failed, err)
+			continue
 		}
 		if ok {
 			deleted = append(deleted, root)
 		}
+	}
+	if len(failed) > 0 {
+		return deleted, fmt.Errorf("%d session(s) could not be deleted: %w", len(failed), errors.Join(failed...))
 	}
 	return deleted, nil
 }
@@ -203,8 +213,9 @@ func (a *Archive) deleteLocked(m *Meta, reason string) error {
 		return err
 	}
 	// 🔴 THE DERIVED INDEX GOES HERE, INSIDE THE CASCADE AND BEFORE THE DIRECTORY ([Derived]). A
-	// failure fails the deletion: the journal already says "deleted", so the upload path refuses the
-	// root ([Archive.gone]) and the next sweep, delete or withdrawal runs this again.
+	// failure fails the deletion and leaves the session WHOLE: `meta.json` stays, so the session is
+	// still served, and ⚠ uploads to it are still ACCEPTED ([Archive.gone] refuses a root only once
+	// its meta is gone, whatever the journal says). The next sweep, delete or withdrawal runs this again.
 	if a.cfg.Derived != nil {
 		if err := a.cfg.Derived.Forget(m.Root); err != nil {
 			return err

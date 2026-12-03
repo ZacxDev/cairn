@@ -5578,12 +5578,46 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="transcript-owner-by-display-not-id",
         path="internal/transcript/visible.go",
-        old='meta.Owner == string(v.Principal.Kind)+":"+string(v.Principal.ID)',
-        new='meta.Owner == string(v.Principal.Kind)+":"+v.Principal.Display',
+        # The comparison's right-hand side moved into `uploaderKey()` (one spelling for the owner arm
+        # and the L2 index's owner prefilter), so the row targets it there.
+        old='return string(v.Principal.Kind) + ":" + string(v.Principal.ID)',
+        new='return string(v.Principal.Kind) + ":" + v.Principal.Display',
         killer="TestVisibleArms",
         why="the display name is what every page and audit line shows for a principal, so comparing it "
         "reads as comparing the principal — and it is mutable and not unique, so a rename makes one "
         "principal another's owner.",
+        pkgs=PKGS + ("./internal/transcript/", "./internal/transcript/archive/"),
+    ),
+    # ── the L2 search index (v1 Phase 1): the three guards that keep a deleted or hidden session's
+    # content out of search answers.
+    Mutant(
+        name="transcript-index-forget-outside-cascade",
+        path="internal/transcript/archive/sweep.go",
+        old="if err := a.cfg.Derived.Forget(m.Root); err != nil {",
+        new="if err := error(nil); err != nil {",
+        killer="TestADeletedSessionLeavesTheIndexInTheSameCascade",
+        why="the index is 'derived', so dropping it from the deletion cascade reads as harmless — and every "
+        "deleted, withdrawn or swept session's text then stays searchable in Postgres.",
+        pkgs=PKGS + ("./internal/transcript/", "./internal/transcript/archive/"),
+    ),
+    Mutant(
+        name="transcript-index-write-without-root-lock",
+        path="internal/transcript/index.go",
+        old="err := bt.s.archive.Hold(bt.b.Session.Root, func(*archive.Meta) error {",
+        new="err := func(_ string, f func(*archive.Meta) error) error { return f(nil) }(bt.b.Session.Root, func(*archive.Meta) error {",
+        killer="TestASessionDeletedWhileItIsBeingIndexedWritesNothing",
+        why="holding the archive's root lock across a database write looks like needless contention, and "
+        "without it a deletion between the indexer's read and its write leaves rows that outlive the session.",
+        pkgs=PKGS + ("./internal/transcript/", "./internal/transcript/archive/"),
+    ),
+    Mutant(
+        name="transcript-search-trusts-the-prefilter",
+        path="internal/transcript/logsearch.go",
+        old="return view != nil, nil",
+        new="return true, nil",
+        killer="TestARowThatOutlivedItsSessionIsNeverServed",
+        why="the index's owner prefilter already selects the caller's sessions, so asking Store.View per hit "
+        "reads as redundant — and a row that outlived its session (or a session View refuses) is then served.",
         pkgs=PKGS + ("./internal/transcript/", "./internal/transcript/archive/"),
     ),
     Mutant(

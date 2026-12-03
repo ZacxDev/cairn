@@ -31,6 +31,8 @@ type memIndex struct {
 	beforeApply func(IndexBatch)
 	// onCursors, when set, runs at the start of every Cursors call.
 	onCursors func(root string)
+	// failApplies is how many Apply calls to fail before succeeding — a transient database error.
+	failApplies int
 }
 
 func newMemIndex() *memIndex {
@@ -61,6 +63,10 @@ func (m *memIndex) Apply(_ context.Context, b IndexBatch) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.failApplies > 0 {
+		m.failApplies--
+		return fmt.Errorf("memIndex: the database is briefly unavailable")
+	}
 	m.applies++
 	root := b.Session.Root
 	s, ok := m.sessions[root]

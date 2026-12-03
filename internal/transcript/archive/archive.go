@@ -167,7 +167,9 @@ type Config struct {
 // 🔴 ITS DELETION IS INSIDE THE ONE CASCADE, NEVER BESIDE IT. [Archive.deleteLocked] — retention, the
 // owner's delete and a withdrawal all end there — calls [Derived.Forget] after the journal line and
 // BEFORE the directory goes, and an error from it fails the deletion: a derived copy that outlived
-// its session would be the session's content, served from somewhere the cascade forgot.
+// its session would be the session's content, served from somewhere the cascade forgot. ⚠ A failed
+// deletion leaves the session as it was — served, and still ACCEPTING uploads (the root is refused
+// only once its `meta.json` is gone) — until the next sweep, delete or withdrawal succeeds.
 type Derived interface {
 	// Committed is told that `root` committed new records. It is called UNDER the root's lock, after
 	// the commit, so it must not block: it queues and returns.

@@ -268,7 +268,17 @@ const (
 	DefaultUnitsPerSecond = 2000
 	// applyTimeout bounds one batch's write, which holds the root's lock while it runs.
 	applyTimeout = 30 * time.Second
+	// RetryFirst and RetryMax bound the backoff a failed pass is retried on: the first retry after
+	// RetryFirst, each next one after twice the last, never more than RetryMax apart.
+	RetryFirst = 5 * time.Second
+	RetryMax   = 10 * time.Minute
 )
+
+// retry is one root whose last pass FAILED: how many times in a row, and when to try again.
+type retry struct {
+	attempt int
+	due     time.Time
+}
 
 // Indexer keeps the index current: the archive tells it which roots committed ([Indexer.Committed],
 // its half of [archive.Derived]), and [Indexer.Run] indexes them — after a BACKFILL of every stored
@@ -297,6 +307,12 @@ type Indexer struct {
 	mu      sync.Mutex
 	pending map[string]bool
 	wake    chan struct{}
+	// retries is every root whose last pass failed, retried on a bounded backoff ([Indexer.failed])
+	// until a pass succeeds — a root no longer stored succeeds (it writes nothing).
+	retries map[string]retry
+	// now and retryFirst are the backoff's clock and first step; tests replace them.
+	now        func() time.Time
+	retryFirst time.Duration
 }
 
 // NewIndexer builds an indexer writing to `ix` at most `unitsPerSecond` units a second (0 is
@@ -306,7 +322,8 @@ func NewIndexer(ix Index, unitsPerSecond int, log func(string)) *Indexer {
 		log = func(string) {}
 	}
 	return &Indexer{index: ix, rate: unitsPerSecond, log: log, sleep: time.Sleep,
-		pending: map[string]bool{}, wake: make(chan struct{}, 1)}
+		pending: map[string]bool{}, wake: make(chan struct{}, 1), retries: map[string]retry{}, now: time.Now,
+		retryFirst: RetryFirst}
 }
 
 var _ archive.Derived = (*Indexer)(nil)
@@ -342,13 +359,73 @@ func (x *Indexer) Run(ctx context.Context, s *Store) {
 	x.running.Store(true)
 	x.Backfill(ctx, s)
 	for {
+		var due <-chan time.Time
+		var t *time.Timer
+		if d, ok := x.nextRetry(); ok {
+			t = time.NewTimer(d)
+			due = t.C
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-x.wake:
-			x.drain(ctx, s)
+		case <-due:
+		}
+		if t != nil {
+			t.Stop()
+		}
+		x.drain(ctx, s)
+	}
+}
+
+// failed schedules `root` for another pass after the next backoff step, and logs that step ONCE.
+//
+// 🔴 A FAILED PASS IS NOT DROPPED. It used to be: the root stayed stale until its next upload or a
+// restart, which for a finished session is never. It is retried for as long as the root exists.
+func (x *Indexer) failed(root string, err error) {
+	x.mu.Lock()
+	r := x.retries[root]
+	r.attempt++
+	step := x.retryFirst
+	for i := 1; i < r.attempt && step < RetryMax; i++ {
+		step *= 2
+	}
+	step = min(step, RetryMax)
+	r.due = x.now().Add(step)
+	x.retries[root] = r
+	x.mu.Unlock()
+	x.log(fmt.Sprintf("transcript index: indexing a session failed (attempt %d), retrying in %v: %v", r.attempt, step, err))
+}
+
+// nextRetry is how long until the earliest scheduled retry, false when none is scheduled.
+func (x *Indexer) nextRetry() (time.Duration, bool) {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var first time.Time
+	for _, r := range x.retries {
+		if first.IsZero() || r.due.Before(first) {
+			first = r.due
 		}
 	}
+	if first.IsZero() {
+		return 0, false
+	}
+	return max(first.Sub(x.now()), 0), true
+}
+
+// pass runs one pass over `root` and keeps the retry schedule: a success clears it, a failure
+// schedules the next step.
+func (x *Indexer) pass(ctx context.Context, s *Store, root string) bool {
+	if err := x.IndexRoot(ctx, s, root); err != nil {
+		if ctx.Err() == nil {
+			x.failed(root, err)
+		}
+		return false
+	}
+	x.mu.Lock()
+	delete(x.retries, root)
+	x.mu.Unlock()
+	return true
 }
 
 // Backfill indexes every stored root from its cursor, and first removes the rows of every root the
@@ -372,12 +449,11 @@ func (x *Indexer) Backfill(ctx context.Context, s *Store) {
 			return
 		}
 		x.drain(ctx, s)
-		if err := x.IndexRoot(ctx, s, root); err != nil {
+		if !x.pass(ctx, s, root) {
 			failed++
-			x.log("transcript index: backfill of one session failed: " + err.Error())
 		}
 	}
-	x.log(fmt.Sprintf("transcript index: backfill done — %d session(s) in the archive, %d failed, %d orphan(s) forgotten",
+	x.log(fmt.Sprintf("transcript index: backfill done — %d session(s) in the archive, %d failed (retried on backoff), %d orphan(s) forgotten",
 		len(roots), failed, forgot))
 }
 
@@ -402,7 +478,7 @@ func (x *Indexer) sweepOrphans(ctx context.Context, s *Store) (int, error) {
 	return n, nil
 }
 
-// drain indexes every root queued so far.
+// drain indexes every root queued so far, and every failed root whose retry is due.
 func (x *Indexer) drain(ctx context.Context, s *Store) {
 	x.mu.Lock()
 	roots := make([]string, 0, len(x.pending))
@@ -410,15 +486,19 @@ func (x *Indexer) drain(ctx context.Context, s *Store) {
 		roots = append(roots, r)
 	}
 	clear(x.pending)
+	now := x.now()
+	for r, rt := range x.retries {
+		if !rt.due.After(now) && !slices.Contains(roots, r) {
+			roots = append(roots, r)
+		}
+	}
 	x.mu.Unlock()
 	slices.Sort(roots)
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			return
 		}
-		if err := x.IndexRoot(ctx, s, root); err != nil {
-			x.log("transcript index: indexing an upload failed: " + err.Error())
-		}
+		x.pass(ctx, s, root)
 	}
 }
 
