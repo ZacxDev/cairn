@@ -216,7 +216,10 @@ func TestAStoppedInstancesSessionsAreNotOpened(t *testing.T) {
 	p := newPod(t, podOpts{disarmed: true})
 	a, _ := podAgent(t, e, p, 0, &bytes.Buffer{})
 	var opened []string
-	openStream = func(base, path string) (*os.File, error) { opened = append(opened, path); return openIn(base, path) }
+	openStream = func(in projectsRoot, path string) (*os.File, error) {
+		opened = append(opened, path)
+		return openIn(in, path)
+	}
 	defer func() { openStream = openIn }()
 	sum := mustRun(t, a)
 	probe := opened

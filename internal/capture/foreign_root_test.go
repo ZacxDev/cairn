@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,13 +317,13 @@ func TestOpenInRefusesLinksAndNonRegularFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if f, err := openIn(base, regular); err != nil {
+	if f, err := openIn(heldRoot(t, base), regular); err != nil {
 		t.Fatalf("CONTROL: a regular file was refused: %v", err)
 	} else {
 		f.Close()
 	}
 	for _, p := range []string{finalOut, finalIn, filepath.Join(parentLink, filepath.Base(outside)), fifo, outside} {
-		if f, err := openIn(base, p); err == nil {
+		if f, err := openIn(heldRoot(t, base), p); err == nil {
 			f.Close()
 			t.Fatalf("openIn(%s) succeeded; want refused", p)
 		}
@@ -351,8 +352,52 @@ func TestOpenInRefusesAFileSwappedForALinkAfterItsLstat(t *testing.T) {
 		}
 	}
 	defer func() { openInRace = func() {} }()
-	if f, err := openIn(base, p); err == nil {
+	if f, err := openIn(heldRoot(t, base), p); err == nil {
 		f.Close()
 		t.Fatal("a file swapped for a link between lstat and open was opened")
+	}
+}
+
+// TestACorrectedOwnerReroutesASessionNothingOfWhichShipped: run 1 names the owner wrongly
+// (`acmee=`) and nothing of the session is acknowledged; run 2 corrects it (`acme=`) and the session
+// lands on acme's instance — the owner is re-read from the flag, not trusted from the state.
+func TestACorrectedOwnerReroutesASessionNothingOfWhichShipped(t *testing.T) {
+	e := repoEnv(t)
+	root := foreignIn(t, filepath.Join(t.TempDir(), "projects"), "s-pod", "/work", 3)
+	e.sink.fail = map[string]error{"main": errors.New("the instance is down")}
+	a := newAgent(t, e, repoRouting, &fakeRunner{}, &bytes.Buffer{})
+	setOwnerRoutes(a, OwnerRoutes{"acme": "client"})
+	a.ForeignClaudeRoots = []string{"acmee=" + root}
+	if _, err := a.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if ss := a.State.Sessions["s-pod"]; ss == nil || (ss.Streams["main"] != nil && ss.Streams["main"].Offset != 0) {
+		t.Fatalf("CONTROL: run 1 must acknowledge nothing; state %+v", ss)
+	}
+	e.sink.fail = nil
+	a.ForeignClaudeRoots = []string{"acme=" + root}
+	mustRun(t, a)
+	if got := a.State.Sessions["s-pod"].Instance; got != "client" {
+		t.Fatalf("after the owner was corrected the session is bound to %q, want client", got)
+	}
+	if n := len(spooled(t, e, "client", "s-pod", "main")); n != 3 || e.sink.has("personal", "s-pod") {
+		t.Fatalf("client holds %d records, personal holds any=%v — want 3 and false", n, e.sink.has("personal", "s-pod"))
+	}
+}
+
+// TestAnOwnerChangeNeverMovesAShippedSession: once anything is acknowledged the owner the session
+// was placed by is kept — a flag edit is not a decision to move shipped transcripts.
+func TestAnOwnerChangeNeverMovesAShippedSession(t *testing.T) {
+	e := repoEnv(t)
+	root := foreignIn(t, filepath.Join(t.TempDir(), "projects"), "s-pod", "/work", 3)
+	a := newAgent(t, e, repoRouting, &fakeRunner{}, &bytes.Buffer{})
+	setOwnerRoutes(a, OwnerRoutes{"acme": "client"})
+	a.ForeignClaudeRoots = []string{"acmee=" + root}
+	mustRun(t, a)
+	a.ForeignClaudeRoots = []string{"acme=" + root}
+	mustRun(t, a)
+	if got := a.State.Sessions["s-pod"].Instance; got != "personal" || e.sink.has("client", "s-pod") || len(e.sink.withdrawn) != 0 {
+		t.Fatalf("a shipped session moved on an owner edit: bound %q, on client=%v, withdrawals %v", got,
+			e.sink.has("client", "s-pod"), e.sink.withdrawn)
 	}
 }

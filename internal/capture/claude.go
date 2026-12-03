@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -37,9 +39,9 @@ type claudeSession struct {
 	// its repo's `origin` owner ([decideByRepo]'s rule 2, `-route-origin-owner`); "" places it on the
 	// default instance (rule 3).
 	Owner string
-	// Base is the projects root the session was found under. EVERY file of the session is opened
-	// beneath it and only beneath it ([openIn]).
-	Base string
+	// In is the projects root the session was found under, HELD OPEN for the run. EVERY file of
+	// the session is opened beneath that handle and only beneath it ([openIn]).
+	In projectsRoot
 }
 
 // foreignRepo is the [Repo] a foreign session that recorded no scope is placed by: its root's
@@ -85,9 +87,11 @@ var errNotRegular = errors.New("not a regular file")
 // 🔴 A PROJECTS ROOT MAY BE WRITTEN BY SOMEONE ELSE, AND THE HOST READS IT. A container agent owns
 // its volume: a `<id>.jsonl` it makes a symlink to a host path would otherwise be opened ON THE
 // HOST, following the link, and its lines shipped as transcript. So:
-//   - the path is resolved through an [os.Root] on `base`: no component — a project directory, the
-//     session directory, `subagents/` — may lead outside `base`, however it is swapped mid-run
-//     (the root's traversal is openat-based, not a string check);
+//   - the path is resolved through the run's HELD [os.Root] ([projectsRoot]) — never by re-opening
+//     the root's path: no component — a project directory, the session directory, `subagents/` — may
+//     lead outside it, however it is swapped mid-run (openat-based traversal; measured on this Go: a
+//     relative in-root link pointing out is refused, "path escapes from parent", as are `..` and
+//     absolute links);
 //   - the final component must not be a symlink even when its target lies inside `base`: it is
 //     lstat'ed (beneath the root) and must be a REGULAR file, then opened, and the OPENED file must
 //     be that same file (fstat, [os.SameFile]) — a swap to a link between the two is refused. ⚠
@@ -99,16 +103,15 @@ var errNotRegular = errors.New("not a regular file")
 //
 // Discovery already skips non-regular entries by their directory type (an lstat); this is the
 // check that holds at READ time, when the container may have replaced the file since.
-func openIn(base, path string) (*os.File, error) {
-	rel, err := filepath.Rel(base, path)
+func openIn(in projectsRoot, path string) (*os.File, error) {
+	rel, err := filepath.Rel(in.base, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return nil, fmt.Errorf("capture: %s is not beneath %s", path, base)
+		return nil, fmt.Errorf("capture: %s is not beneath %s", path, in.base)
 	}
-	r, err := os.OpenRoot(base)
-	if err != nil {
-		return nil, err
+	if in.r == nil {
+		return nil, fmt.Errorf("capture: %s: its projects root is not open", path)
 	}
-	defer r.Close()
+	r := in.r
 	listed, err := r.Lstat(rel)
 	if err != nil {
 		return nil, err
@@ -138,8 +141,8 @@ func openIn(base, path string) (*os.File, error) {
 var openInRace = func() {}
 
 // statIn is [openIn] plus fstat: a blob's size and time, from the file that would be read.
-func statIn(base, path string) (os.FileInfo, error) {
-	f, err := openIn(base, path)
+func statIn(in projectsRoot, path string) (os.FileInfo, error) {
+	f, err := openIn(in, path)
 	if err != nil {
 		return nil, err
 	}
@@ -148,8 +151,8 @@ func statIn(base, path string) (os.FileInfo, error) {
 }
 
 // readIn is [openIn] plus a whole read.
-func readIn(base, path string) ([]byte, error) {
-	f, err := openIn(base, path)
+func readIn(in projectsRoot, path string) ([]byte, error) {
+	f, err := openIn(in, path)
 	if err != nil {
 		return nil, err
 	}
@@ -157,63 +160,98 @@ func readIn(base, path string) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-// checkForeignRoot refuses a foreign root whose own path runs through a symlink.
+// projectsRoot is one Claude Code projects root HELD OPEN for one run.
 //
-// 🔴 THE ROOT'S LAST COMPONENTS ARE THE CONTAINER'S TOO. `<volume>/claude/projects` names
-// directories the container created; `claude` replaced by a link to a host directory would make
-// [os.OpenRoot] open THAT as the root, and everything beneath it would pass [openIn]'s checks. So
-// the configured path must already be the real one (EvalSymlinks changes nothing), and the root a
-// run opens must be the same directory as that path afterwards — a swap between the two is caught
-// by the second check.
-func checkForeignRoot(dir string) error {
-	real, err := filepath.EvalSymlinks(dir)
+// 🔴 EVERY DISCOVERY AND EVERY READ OF A ROOT GOES THROUGH THIS HANDLE — NOTHING RE-OPENS THE ROOT
+// BY ITS PATH. A foreign root's last components (`<volume>/claude/projects`) are the container's:
+// re-resolving the path for each listing or read let a container swap `projects` for a link to a
+// host directory AFTER the root was checked, and every later lstat/open/SameFile check then held
+// for host files (round-2 audit: a host marker shipped in a stream, a host key as a blob). The
+// handle pins the directory that was checked; a swap afterwards changes the path, not the handle.
+type projectsRoot struct {
+	r    *os.Root
+	base string // the path it was opened from: for logs, and to name files relative to it
+}
+
+// openRootFn is [os.OpenRoot], a variable only so a test can see that a run opens each projects
+// root ONCE ([openProjectsRoot] is its only caller).
+var openRootFn = os.OpenRoot
+
+// openProjectsRoot opens `dir` for this run.
+//
+// For a FOREIGN root it also refuses one whose path runs through a symlink anywhere (EvalSymlinks
+// must change nothing, and the last component is lstat'ed as a directory), and requires the opened
+// handle to BE that directory (same dev/inode as the lstat): a swap between the check and the open
+// is refused, and nothing later can move the handle. A host root is opened as configured — its
+// path is the operator's, and a home directory reached through a link is an ordinary layout.
+func openProjectsRoot(dir string, foreign bool) (projectsRoot, error) {
+	var before os.FileInfo
+	if foreign {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return projectsRoot{}, err
+		}
+		if real != dir {
+			return projectsRoot{}, fmt.Errorf("capture: foreign root %s runs through a symlink (to %s); refused", dir, real)
+		}
+		if before, err = os.Lstat(dir); err != nil {
+			return projectsRoot{}, err
+		}
+		if !before.IsDir() {
+			return projectsRoot{}, fmt.Errorf("capture: foreign root %s is not a directory; refused", dir)
+		}
+	}
+	r, err := openRootFn(dir)
 	if err != nil {
-		return err
+		return projectsRoot{}, err
 	}
-	if real != dir {
-		return fmt.Errorf("capture: foreign root %s runs through a symlink (to %s); refused", dir, real)
+	if foreign {
+		opened, err := r.Stat(".")
+		if err != nil || !os.SameFile(before, opened) {
+			r.Close()
+			return projectsRoot{}, fmt.Errorf("capture: foreign root %s changed while it was opened; refused", dir)
+		}
 	}
-	r, err := os.OpenRoot(dir)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	opened, err := r.Stat(".")
-	if err != nil {
-		return err
-	}
-	now, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(opened, now) {
-		return fmt.Errorf("capture: foreign root %s changed while it was opened; refused", dir)
-	}
-	return nil
+	return projectsRoot{r: r, base: dir}, nil
 }
 
 // claudeSessions is every root session under [Agent.ClaudeRoot] and then each of
-// [Agent.ForeignClaudeRoots], in that order, and how many foreign roots were refused.
+// [Agent.ForeignClaudeRoots], in that order, how many foreign roots were refused, and the closer
+// of every root it opened (the caller defers it: the handles live for the whole run).
 //
 // 🔴 THE HOST ROOT FAILS THE RUN; A FOREIGN ROOT FAILS ONLY ITSELF. An unreadable host root is what
 // it always was (the run's error). A foreign root is a volume another system creates and deletes —
 // a container removed between two passes takes its volume with it — so one that cannot be read is
 // logged and counted as one refusal, and every other session still ships. A root that does not
-// exist is no sessions, as for the host root.
+// exist is no sessions, and for a foreign one the run says so.
 //
 // 🔴 A SESSION ID IS CAPTURED FROM THE FIRST ROOT THAT HOLDS IT. The state is keyed by id; two roots
 // holding one id (a copied volume) would otherwise interleave two files' offsets in one stream. The
 // later copy is logged and skipped.
-func (a *Agent) claudeSessions() ([]claudeSession, int, error) {
+func (a *Agent) claudeSessions() ([]claudeSession, int, func(), error) {
 	var out []claudeSession
+	var opened []*os.Root
+	closeAll := func() {
+		for _, r := range opened {
+			r.Close()
+		}
+	}
 	refused := 0
 	if a.ClaudeRoot != "" {
-		d, err := discoverClaude(a.ClaudeRoot)
-		if err != nil {
-			return nil, 0, err
+		pr, err := openProjectsRoot(a.ClaudeRoot, false)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			return nil, 0, closeAll, err
+		default:
+			opened = append(opened, pr.r)
+			d, err := discoverIn(pr)
+			if err != nil {
+				return nil, 0, closeAll, err
+			}
+			refused += a.logRejected(d)
+			out = d.sessions
 		}
-		refused += a.logRejected(d)
-		out = d.sessions
 	}
 	seen := map[string]bool{}
 	for _, cs := range out {
@@ -221,8 +259,9 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, error) {
 	}
 	for _, spec := range a.ForeignClaudeRoots {
 		owner, root, err := parseForeignRoot(spec)
+		var pr projectsRoot
 		if err == nil {
-			err = checkForeignRoot(root)
+			pr, err = openProjectsRoot(root, true)
 			if errors.Is(err, os.ErrNotExist) {
 				// 🔴 SAID, NOT SILENT: a removed volume is no sessions and no failure, but a root
 				// that is absent reads exactly like one that is empty unless the run says which.
@@ -232,7 +271,8 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, error) {
 		}
 		var d discovery
 		if err == nil {
-			d, err = discoverClaude(root)
+			opened = append(opened, pr.r)
+			d, err = discoverIn(pr)
 		}
 		if err != nil {
 			a.logf("refused claude root %s: %v", root, err)
@@ -250,7 +290,7 @@ func (a *Agent) claudeSessions() ([]claudeSession, int, error) {
 			out = append(out, cs)
 		}
 	}
-	return out, refused, nil
+	return out, refused, closeAll, nil
 }
 
 // logRejected logs each entry discovery refused and returns how many.
@@ -268,7 +308,19 @@ type discovery struct {
 	rejected []string
 }
 
-// discoverClaude lists every root session under a Claude Code projects root.
+// readDirIn lists `name` beneath the held root, sorted by name (as [os.ReadDir] would).
+func readDirIn(r *os.Root, name string) ([]os.DirEntry, error) {
+	f, err := r.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	entries, err := f.ReadDir(-1)
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	return entries, err
+}
+
+// discoverIn lists every root session under a projects root, through its HELD handle.
 //
 // ⚠ `<project>/memory/` and anything else that is not `<project>/<id>.jsonl` or under
 // `<project>/<id>/` is NOT transcript content and is never read (R1).
@@ -276,29 +328,26 @@ type discovery struct {
 // 🔴 ENTRY TYPES ARE THE DIRECTORY'S OWN (lstat), SO NO LINK IS FOLLOWED HERE: a project
 // "directory" or a `<id>.jsonl` that is a symlink is REJECTED, by path, and counted by the caller;
 // inside a session directory the walk neither follows a linked directory nor lists a linked file.
-// [openIn] repeats the check at read time.
-func discoverClaude(root string) (discovery, error) {
+// [openIn] repeats the check at read time, through the same handle.
+func discoverIn(pr projectsRoot) (discovery, error) {
 	var out discovery
-	projects, err := os.ReadDir(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return out, nil
-	}
+	projects, err := readDirIn(pr.r, ".")
 	if err != nil {
 		return out, err
 	}
 	for _, p := range projects {
 		if p.Type()&os.ModeSymlink != 0 {
-			out.rejected = append(out.rejected, filepath.Join(root, p.Name()))
+			out.rejected = append(out.rejected, filepath.Join(pr.base, p.Name()))
 			continue
 		}
 		if !p.IsDir() {
 			continue
 		}
-		pdir := filepath.Join(root, p.Name())
-		entries, err := os.ReadDir(pdir)
+		entries, err := readDirIn(pr.r, p.Name())
 		if err != nil {
 			return out, err
 		}
+		pdir := filepath.Join(pr.base, p.Name())
 		for _, e := range entries {
 			name := e.Name()
 			if e.IsDir() || !strings.HasSuffix(name, ".jsonl") {
@@ -310,20 +359,20 @@ func discoverClaude(root string) (discovery, error) {
 			}
 			id := strings.TrimSuffix(name, ".jsonl")
 			cs := claudeSession{Root: id, Streams: map[string]string{"main": filepath.Join(pdir, name)},
-				Blobs: map[string]string{}, Base: root}
-			sdir := filepath.Join(pdir, id)
-			_ = filepath.WalkDir(sdir, func(path string, d os.DirEntry, err error) error {
+				Blobs: map[string]string{}, In: pr}
+			sdir := p.Name() + "/" + id // an fs.FS path, slash-separated, beneath the handle
+			_ = fs.WalkDir(pr.r.FS(), sdir, func(fp string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() || !d.Type().IsRegular() {
 					return nil
 				}
-				rel, _ := filepath.Rel(sdir, path)
-				rel = filepath.ToSlash(rel)
-				if dir, file := filepath.Split(rel); dir == "subagents/" && strings.HasPrefix(file, "agent-") &&
+				rel := strings.TrimPrefix(fp, sdir+"/")
+				full := filepath.Join(pr.base, filepath.FromSlash(fp))
+				if dir, file := path.Split(rel); dir == "subagents/" && strings.HasPrefix(file, "agent-") &&
 					strings.HasSuffix(file, ".jsonl") {
-					cs.Streams["subagent:"+strings.TrimSuffix(strings.TrimPrefix(file, "agent-"), ".jsonl")] = path
+					cs.Streams["subagent:"+strings.TrimSuffix(strings.TrimPrefix(file, "agent-"), ".jsonl")] = full
 					return nil
 				}
-				cs.Blobs[rel] = path
+				cs.Blobs[rel] = full
 				return nil
 			})
 			out.sessions = append(out.sessions, cs)
@@ -353,8 +402,8 @@ var ErrRewritten = errors.New("capture: the file was rewritten, not appended; re
 // file already shipped is fingerprinted and re-checked before every resume.
 //
 // `limit` >= 0 stops at that offset: a re-ship from 0 reads only up to what the derivation saw.
-func readNewLines(base, path string, st *StreamState, limit int64) ([][]byte, int64, string, int, error) {
-	f, err := openStream(base, path)
+func readNewLines(in projectsRoot, path string, st *StreamState, limit int64) ([][]byte, int64, string, int, error) {
+	f, err := openStream(in, path)
 	if err != nil {
 		return nil, 0, "", 0, err
 	}

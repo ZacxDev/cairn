@@ -140,7 +140,10 @@ session is placed by its repo, first match wins (`decideByRepo`):
 **A session found under a `-foreign-claude-root [OWNER=]DIR`** (repeatable, `--run` and `--dry-run`;
 DIR absolute) records NO directory. An empty-`V` one is placed by OWNER as if OWNER were its repo's
 `origin` owner — rule 2, through `-route-origin-owner` (`TestAForeignRootsOwnerPlacesItsSessionsByOriginOwner`)
-— and with no OWNER, or one no rule names, reaches rule 3. Such a root holds sessions that ran on ANOTHER
+— and with no OWNER, or one no rule names, reaches rule 3. OWNER is re-read from the flag on every run until anything of
+the session is acknowledged, and kept after: a corrected flag re-routes what has not shipped
+(`TestACorrectedOwnerReroutesASessionNothingOfWhichShipped`) and never moves what has
+(`TestAnOwnerChangeNeverMovesAShippedSession`). Such a root holds sessions that ran on ANOTHER
 filesystem — a container's volume read from the host — and the `cwd` they recorded is a path THERE:
 asked of this host it is either absent or, by coincidence, a different repository whose `origin`
 owner would route the session (`TestAForeignSessionsCwdIsNeverResolvedOnThisHost`). A session that
@@ -157,7 +160,11 @@ host one included, no session file is read through a symlink: discovery rejects 
 file when lstat'ed, and the opened descriptor must be that same file
 (`TestASymlinkedSessionFileUnderAForeignRootIsRefusedNotFollowed`, `TestOpenInRefusesLinksAndNonRegularFiles`,
 `TestOpenInRefusesAFileSwappedForALinkAfterItsLstat`). A foreign root whose own path runs through a
-symlink is refused (`TestAForeignRootWhosePathRunsThroughASymlinkIsRefused`); an absent one is logged.
+symlink is refused (`TestAForeignRootWhosePathRunsThroughASymlinkIsRefused`); an absent one is logged. 🔴 **Each root is opened ONCE per run and every listing and read goes through that held
+handle** — nothing re-opens a root by its path, so swapping a foreign root for a link after it was
+checked reaches nothing (`TestARootSwappedForAHostLinkAfterItsCheckShipsNoHostStream`,
+`…NoHostBlob`, `TestARootSwappedBetweenItsCheckAndItsOpenIsRefused`,
+`TestEachProjectsRootIsOpenedOncePerRun`).
 
 A session that recorded ANY scope is placed by its scopes alone; the repo is not consulted
 (`TestARecordedScopeIsNeverOverruledByTheRepo`).

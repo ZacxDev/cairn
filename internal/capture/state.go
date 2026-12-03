@@ -61,6 +61,20 @@ type StreamState struct {
 	Rechecked map[string]string `json:"rechecked,omitempty"`
 }
 
+// shippedNothing reports that no write of the session was ever acknowledged: no stream holds an
+// offset, a cursor, a shipped unit or a pending plan, and no blob is recorded.
+func (ss *SessionState) shippedNothing() bool {
+	for _, st := range ss.Streams {
+		if st == nil {
+			continue
+		}
+		if st.Offset != 0 || st.Cursor != "" || len(st.Units) != 0 || len(st.Pending) != 0 {
+			return false
+		}
+	}
+	return len(ss.Blobs) == 0
+}
+
 // PendingUnit is one unit of a sent, unacknowledged write: its key, the version (digest of its
 // raw bytes) that was sent, and the stream cursor once it is stored.
 type PendingUnit struct {

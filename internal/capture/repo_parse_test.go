@@ -158,13 +158,13 @@ func TestClaudeCwdIsTheFirstRecordsDirectory(t *testing.T) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := claudeCwd(filepath.Dir(path), path); got != "/fixture/first" {
+	if got := claudeCwd(heldRoot(t, filepath.Dir(path)), path); got != "/fixture/first" {
 		t.Fatalf("claudeCwd = %q, want /fixture/first", got)
 	}
 	if err := os.WriteFile(path, []byte(`{"type":"mode"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := claudeCwd(filepath.Dir(path), path); got != "" {
+	if got := claudeCwd(heldRoot(t, filepath.Dir(path)), path); got != "" {
 		t.Fatalf("a stream with no cwd answered %q", got)
 	}
 }
@@ -236,4 +236,15 @@ func TestABoundSessionIsNeverShippedToAnInstanceItsRepoNoLongerRoutesTo(t *testi
 			t.Errorf("%s: %+v, want instance %q deferred=%v", c.name, d, c.want, c.deferred)
 		}
 	}
+}
+
+// heldRoot opens `dir` as a run would hold a projects root, closed with the test.
+func heldRoot(t *testing.T, dir string) projectsRoot {
+	t.Helper()
+	pr, err := openProjectsRoot(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pr.r.Close() })
+	return pr
 }
