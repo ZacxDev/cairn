@@ -513,6 +513,11 @@ host and can be re-shipped. Per root, in this ORDER — each step assumes the on
 1. **Server:** remove the root's `withdrawn` lines from the instance's deletion journal (only those —
    never an owner-delete or retention line; the journal's `reason` is the authority, not the local
    hold reason), then **restart the server** so it re-reads the journal.
+   🔴 **Keep the journal's backup copy OUTSIDE the transcript directory.** `cairn-ui` refuses to start
+   when that directory holds any entry the transcript store does not own (`the transcript directory
+   holds an entry the transcript store does not own`, `archive.ErrForeignEntry`), so a
+   `journal.bak` left beside the journal turns the restart this step asks for into an outage —
+   measured, not inferred.
 2. **Host:** stop the capture timer (`systemctl --user stop cairn-capture.timer`) and confirm no pass
    holds the run lock (`<state>.lock`; `--clear-held` answers "another run holds the lock" while one
    does).
