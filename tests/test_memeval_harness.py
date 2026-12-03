@@ -317,17 +317,102 @@ def test_an_unknown_cost_is_charged_the_max_seen_not_zero(tmp_path):
     assert spent_in(tmp_path) == pytest.approx(0.25 + 0.25 + 0.01 + 0.1)
 
 
-def test_grading_is_refused_without_a_full_agreement_validation(tmp_path, capsys):
+QS_PW = [{"id": "x", "question": "q", "gold": "g", "stale_answer": None, "wrong_answer": "w",
+          "plausible_wrong": "a fluent, on-topic answer that contradicts g"},
+         {"id": "y", "question": "q2", "gold": "g2", "stale_answer": None, "wrong_answer": "w2",
+          "plausible_wrong": "a fluent, on-topic answer that contradicts g2"}]
+HJ = J.JudgeConfig(HAIKU, "strict", 1024)
+
+
+def _validation(qs=QS_PW, judge=HJ, n=10, agree=10, pw=(2, 2)):
+    return {"judge": judge.id, "questions_sha": J.questions_sha(qs), "n_questions": len(qs), "n": n,
+            "agree": agree, "per_class": {"plausible_wrong": {"n": pw[0], "agree": pw[1]}}}
+
+
+def test_a_validation_licenses_grading_only_with_full_agreement_AND_a_plausible_wrong_per_question(tmp_path):
+    ok = lambda **kw: J.passes(_validation(**kw), HJ.id, J.questions_sha(QS_PW), len(QS_PW))  # noqa: E731
+    assert ok()
+    assert not ok(agree=9)                       # one control missed
+    assert not ok(pw=(2, 1), agree=10)           # a plausible_wrong graded as anything but wrong
+    assert not ok(pw=(1, 1))                     # a question WITHOUT a plausible_wrong control
+    assert not ok(pw=(0, 0))                     # the four-class validation this replaces
+    other = [dict(QS_PW[0], gold="changed"), QS_PW[1]]
+    assert not J.passes(_validation(), HJ.id, J.questions_sha(other), 2), "bound to the question set"
+    assert not J.passes(_validation(), J.JudgeConfig(HAIKU, "default", 1024).id, J.questions_sha(QS_PW), 2), \
+        "bound to the judge (model, prompt and thinking cap)"
+
+
+def test_grading_is_refused_without_a_passing_validation_and_accepts_one_by_reference(tmp_path, monkeypatch):
     qf = tmp_path / "q.jsonl"
-    qf.write_text(json.dumps({"id": "x", "question": "q", "gold": "g", "wrong_answer": "w"}) + "\n")
-    out = tmp_path / "runs"
+    qf.write_text("".join(json.dumps(q) + "\n" for q in QS_PW))
+    out, elsewhere = tmp_path / "runs", tmp_path / "v.json"
     out.mkdir()
-    assert cli.main(["judge", "--questions", str(qf), "--out", str(out), "--grade"]) == 2
-    (out / "judge-validation-haiku.json").write_text(json.dumps({"judge": HAIKU.model_id, "n": 3, "agree": 2}))
-    assert not J.validated(out, HAIKU)
-    (out / "judge-validation-haiku.json").write_text(json.dumps({"judge": HAIKU.model_id, "n": 3, "agree": 3}))
-    assert J.validated(out, HAIKU)
-    assert not J.validated(out, B.resolve_model("sonnet")), "a validation is per judge model"
+    base = ["judge", "--questions", str(qf), "--out", str(out), "--grade", "--judge-prompt", "strict",
+            "--thinking", "1024"]
+    assert cli.main(base) == 2
+    elsewhere.write_text(json.dumps(_validation(pw=(0, 0))))           # four classes only
+    assert cli.main([*base, "--validation", str(elsewhere)]) == 2
+    elsewhere.write_text(json.dumps(_validation()))
+    (out / "x.l0.m.json").write_text(json.dumps({"key": "x.l0.m", "qid": "x", "result": "r"}))
+    monkeypatch.setattr(J, "call_judge", lambda *a, **k: ("correct", 0.0))
+    assert cli.main([*base, "--validation", str(elsewhere)]) == 0       # licensed BY REFERENCE
+    assert json.loads((out / "x.l0.m.grade.json").read_text())["validated"] is True
+    assert J.validated(out, HJ, QS_PW, [elsewhere])
+    assert not J.validated(out, HJ, QS_PW), "not in the dir, and no reference given"
+    assert not J.validated(out, HJ, None, [elsewhere]), "no question set, no validation"
+
+
+def test_compare_exits_2_when_the_judge_never_passed_plausible_wrong(tmp_path, monkeypatch):
+    """The gate end of the rule: grades written by a judge whose only validation lacks the
+    plausible_wrong class carry validated=False, and `gate --compare` cannot vouch for them."""
+    qf = tmp_path / "q.jsonl"
+    qf.write_text("".join(json.dumps(q) + "\n" for q in QS_PW))
+    monkeypatch.setattr(J, "call_judge", lambda *a, **k: ("correct", 0.0))
+    dirs = []
+    for rep in ("r1", "r2"):
+        d = tmp_path / rep
+        d.mkdir()
+        (d / "judge-validation-old.json").write_text(json.dumps(_validation(pw=(0, 0))))
+        for q in QS_PW:
+            for arm in ("l0", "l2", "both", "memlog", "none"):
+                key = f"{q['id']}.{arm}.m"
+                (d / f"{key}.json").write_text(json.dumps({"key": key, "qid": q["id"], "arm": arm, "model": "m",
+                                                           "rc": 0, "result": "r", "cost": 0.0}))
+        J.grade(QS_PW, d, tmp_path / "s", HJ, B.Binaries())
+        for f in d.glob("*.none.m.grade.json"):          # keep the negative control honest
+            f.write_text(json.dumps({**json.loads(f.read_text()), "label": "abstain"}))
+        dirs += ["--out", str(d)]
+    assert json.loads(next((tmp_path / "r1").glob("*.l0.m.grade.json")).read_text())["validated"] is False
+    assert cli.main(["gate", "--questions", str(qf), *dirs, "--compare"]) == 2
+    # positive control: the SAME records, graded after a passing validation, pass the gate
+    for rep in ("r1", "r2"):
+        d = tmp_path / rep
+        (d / "judge-validation-new.json").write_text(json.dumps(_validation()))
+        J.grade(QS_PW, d, tmp_path / "s", HJ, B.Binaries(), regrade=True)
+        for f in d.glob("*.none.m.grade.json"):
+            f.write_text(json.dumps({**json.loads(f.read_text()), "label": "abstain"}))
+    assert cli.main(["gate", "--questions", str(qf), *dirs, "--compare"]) == 0
+
+
+def test_compare_refuses_grades_from_more_than_one_judge():
+    reps = _cmp()
+    for r in reps[1]:
+        r["judge"] = "another-judge"
+    for r in reps[0]:
+        r["judge"] = "the-judge"
+    res = R.gate_compare(reps, QIDS)
+    assert res.code == 2 and "different judges" in res.why
+
+
+def test_the_judge_thinking_cap_reaches_the_judge_process(tmp_path, monkeypatch):
+    rec = Recorder(stdout=json.dumps({"result": "wrong", "total_cost_usd": 0.0}))
+    monkeypatch.setattr(J.subprocess, "run", rec)
+    J.call_judge("p", tmp_path / "j", HJ, B.Binaries(claude=["claude"]))
+    (argv, kw), = rec.calls
+    assert kw["env"]["MAX_THINKING_TOKENS"] == "1024"
+    assert _flag(argv, "--system-prompt") == J.JUDGE_PROMPTS["strict"]
+    J.call_judge("p", tmp_path / "j", J.JudgeConfig(HAIKU), B.Binaries(claude=["claude"]))
+    assert rec.calls[1][1]["env"] is None, "no cap configured: the runtime's own default, unmodified"
 
 
 # ------------------------------------------------------------------ the gate

@@ -90,7 +90,7 @@ def cmd_run(a) -> int:
 
 
 def cmd_judge(a) -> int:
-    model = B.resolve_model(a.judge_model)
+    cfg = J.JudgeConfig(B.resolve_model(a.judge_model), a.judge_prompt, a.thinking)
     qs = RU.load_questions(a.questions)
     if a.only:
         qs = [q for q in qs if q["id"] in set(a.only.split(","))]
@@ -102,23 +102,28 @@ def cmd_judge(a) -> int:
             if spent_in(a.out) >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
                 return 2
-            out = a.out / f"judge-validation-{model.key}.json"
-            res = J.validate(qs, out, scratch, model, bins, a.concurrency)
-            print(f"judge controls ({model.key}): {res['agree']}/{res['n']} agree, ${res['cost']:.4f}")
+            out = a.out / f"judge-validation-{cfg.model.key}-{a.judge_prompt}-t{a.thinking}.json"
+            res = J.validate(qs, out, scratch, cfg, bins, a.concurrency)
+            print(f"judge controls ({cfg.id}): {res['agree']}/{res['n']} agree [{J.class_summary(res)}], "
+                  f"${res['cost']:.4f}")
             for r in res["rows"]:
                 if r["want"] != r["got"]:
                     print(f"  MISS {r['qid']} {r['control']}: want {r['want']} got {r['got']}")
-            if res["agree"] != res["n"]:
+            if not J.passes(res, cfg.id, J.questions_sha(qs), len(qs)):
+                print("judge: this validation does NOT license grading (every control must agree, and every "
+                      "question needs a plausible_wrong control)")
                 return 1
         if a.grade:
-            if not (a.force or J.validated(a.out, model)):
-                print(f"judge: refusing to grade — no full-agreement validation for {model.model_id} in "
-                      f"{a.out} (run --validate first, or --force)", file=sys.stderr)
+            if not (a.force or J.validated(a.out, cfg, qs, a.validation)):
+                print(f"judge: refusing to grade — no passing validation for {cfg.id} on this question set in "
+                      f"{a.out} or --validation (run --validate first, or --force)", file=sys.stderr)
                 return 2
             if spent_in(a.out) >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
                 return 2
-            print(f"grading spend: ${J.grade(qs, a.out, scratch, model, bins, a.concurrency, forced=a.force):.4f}")
+            cost = J.grade(qs, a.out, scratch, cfg, bins, a.concurrency, forced=a.force, regrade=a.regrade,
+                           extra_validation=a.validation)
+            print(f"grading spend: ${cost:.4f}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
     print(f"total spend in {a.out}: ${spent_in(a.out):.4f}")
@@ -222,6 +227,12 @@ def main(argv=None) -> int:
     j.add_argument("--grade", action="store_true")
     j.add_argument("--force", action="store_true", help="grade without a full-agreement validation")
     j.add_argument("--judge-model", default=J.DEFAULT_JUDGE)
+    j.add_argument("--judge-prompt", choices=sorted(J.JUDGE_PROMPTS), default="default",
+                   help="`strict` lists the gold's key facts and requires each")
+    j.add_argument("--thinking", type=int, help="the judge's MAX_THINKING_TOKENS (part of the judge's identity)")
+    j.add_argument("--validation", type=Path, action="append", default=[],
+                   help="a passing validation file from another results dir (same judge, same question set)")
+    j.add_argument("--regrade", action="store_true", help="re-grade EVERY run, overwriting existing grades")
     j.add_argument("--only")
     j.add_argument("--budget", type=float, default=3.0)
     j.add_argument("--concurrency", type=int, default=3)

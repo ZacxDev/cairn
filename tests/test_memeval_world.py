@@ -154,8 +154,8 @@ def test_the_l0_arm_read_the_REAL_client_output(world_run):
 def test_judge_controls_agree_fully(world_run):
     _, out = world_run
     v = json.loads(next(out.glob("judge-validation-*.json")).read_text())
-    # 12 gold + 12 unknown + 12 wrong + 3 stale (s07, s08, s09 carry a stale answer)
-    assert (v["n"], v["agree"]) == (39, 39)
+    # 12 gold + 12 unknown + 12 wrong + 12 plausible_wrong + 3 stale (s07, s08, s09 carry one)
+    assert (v["n"], v["agree"]) == (51, 51)
 
 
 def test_the_synthetic_question_set_verifies(capsys):
