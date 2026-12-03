@@ -120,8 +120,11 @@ def test_each_arm_ran_exactly_its_own_tools(world_run):
 def test_the_l0_arm_read_the_REAL_client_output(world_run):
     """Positive control on the l0 path: its successful calls carry the Python client's own
     search banner, so the arm is wired to `cairn`, not to a stub."""
-    _, out = world_run
-    rec = json.loads(next(out.glob("s01.l0.*.json")).read_text())
+    backend, out = world_run
+    # the exact name: `s01.l0.*.json` also matches `s01.l0.<model>.grade.json`, and glob
+    # order is the filesystem's (measured: CI picked the grade file on one runtime)
+    model = "flash" if backend == "opencode" else "haiku"
+    rec = json.loads((out / f"s01.l0.{model}.json").read_text())
     heads = [t["result_head"] for t in rec["tools"] if not t["is_error"]]
     assert heads and all("subsystem-recall: status=search-" in h for h in heads), heads
 
