@@ -152,10 +152,15 @@ Current baseline (private set, 16 questions, DeepSeek flash, Haiku judge, 3 repe
 The round-2 single-run numbers (`l0` 7, `memlog` 12, `none` 0) were one sample each; the
 original harness, re-run today, does not reproduce `memlog` 12 either (it scores 10).
 
-## Grading by key facts (the rubric)
+## Grading by key facts (the rubric) — 🔴 EXPERIMENTAL, NOT A VALID GATE GRADER YET
 
-The primary grader is deterministic (`rubric.py`, `judge --rubric`); the LLM judge below is only a
-tie-breaker for a fact no pattern can express. Each question carries 1–3 `key_facts`:
+`rubric.py` / `judge --rubric` grades deterministically by key facts, with the LLM judge only as a
+tie-breaker for a fact no pattern can express. 🔴 **Do not gate on its grades yet.** Hand-checked on a
+private set it was wrong on every one of ten records read (0/10), through four failure modes the
+controls cannot see — negation passing a match, a forbid firing on a refutation, a paraphrase missing a
+narrow match, and a guessable yes/no essential (details under "Measured limits" below). The code, the
+format and the tests stay so the approach can be improved; a gate result still needs a validated LLM
+judge. Each question carries 1–3 `key_facts`:
 
 ```json
 {"id": "s08", "question": "How does the kestrel relay handle a failed batch?",

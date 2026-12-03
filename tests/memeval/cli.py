@@ -264,7 +264,8 @@ def main(argv=None) -> int:
                    help="a passing validation file from another results dir (same judge, same question set)")
     j.add_argument("--regrade", action="store_true", help="re-grade EVERY run, overwriting existing grades")
     j.add_argument("--rubric", action="store_true",
-                   help="grade by the questions' key_facts (rubric.py); the LLM judge decides judge_ok facts only")
+                   help="EXPERIMENTAL, not a valid gate grader yet (see README): grade by the questions' key_facts "
+                        "(rubric.py); the LLM judge decides judge_ok facts only")
     j.add_argument("--only")
     j.add_argument("--budget", type=float, default=3.0)
     j.add_argument("--concurrency", type=int, default=3)
@@ -284,7 +285,8 @@ def main(argv=None) -> int:
             g.add_argument("--baseline", type=Path, help="recorded spread (JSON from `baseline --write`)")
             g.add_argument("--compare", action="store_true",
                            help="Phase 1 relative gate over the repeats of ONE run: l2 >= memlog - spread, "
-                                "both >= l0, none == 0")
+                                "both >= l0, none == 0. Grade with a validated LLM judge: rubric grades "
+                                "(judge --rubric) are EXPERIMENTAL and not a valid gate grader yet")
             g.add_argument("--expect", help="point values arm[@model]=N,… for ONE results dir (the synthetic gate)")
             g.add_argument("--tolerance", type=float, default=1,
                            help="answers allowed outside the band: [min-T, max+T] for --baseline, N±T for --expect")

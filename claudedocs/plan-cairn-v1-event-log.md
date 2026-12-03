@@ -425,11 +425,47 @@ exit criterion.
 | phase | what | exit criterion (measurable) |
 |---|---|---|
 | **0 — harness** | Port the eval harness: arms (L0 only, L2 only, both, none), pluggable models, synthetic fixture world. | Synthetic set runs green in CI; on the private set it reproduces the recorded baseline within ±1 answer per arm per model; no-tools arm = 0. |
-| **1 — L2 single-user** | Index schema, ingest, backfill, deletion inside the cascade; `sessions_list/search/read`; CLI verbs on the client listener. Single-user instances only. | (a) per stream, indexed units = classifier output over the archive (count both, report the pair); (b) a deleted or swept session returns `UnseenBody` from all four tools — test shown RED before the cascade change; (c) a ranking test proves `ts_rank` order is unchanged by adding hidden rows; (d) eval: L2-via-cairn arm ≥ the host-local raw arm's 12/16 on the strong cheap model, and "both" ≥ 12/16 on both models. |
+| **1 — L2 single-user** — *closed on ordering, 2026-12-03 (§6.1)* | Index schema, ingest, backfill, deletion inside the cascade; `sessions_list/search/read`; CLI verbs on the client listener. Single-user instances only. | (a) per stream, indexed units = classifier output over the archive (count both, report the pair); (b) a deleted or swept session returns `UnseenBody` from all four tools — test shown RED before the cascade change; (c) a ranking test proves `ts_rank` order is unchanged by adding hidden rows; (d) eval: L2-via-cairn arm ≥ the host-local raw arm's 12/16 on the strong cheap model, and "both" ≥ 12/16 on both models. |
 | **2 — SQL, single-user** | `sessions_query` on a SELECT-only login role, caps. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
 | **3 — L0 slim + consolidation** | Fact shape, citations, invalidation; consolidation plugin; agents stop the per-session append ritual. | 100% of new facts cite ≥1 event visible to every reader of their scope (checked, not sampled); seeded contradictions in a synthetic world are marked invalidated; eval "curated-store facts" category stays ≥ 7/8 pooled and weak-model "both" does not drop. |
 | **4 — shared instances** | §5's six preconditions; a materialised, refreshed trailer-walk result so `View` re-checks are cheap at list scale. | Authz battery: each prefilter clause and the re-check mutated one at a time, each caught by its OWN failing test; identical bodies for absent/hidden/deleted across all tools; held-back re-measured on indexed text and recorded; operator decision recorded. |
 | **5 — deletions** | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row; `leakscan` still passes with both controls. |
+
+### 6.1 Phase 1 outcome — closed on ordering, 2026-12-03
+
+Criterion (d) was run against the deployed L2 index with `gate --compare` (`tests/memeval/`): the private
+16-question set, DeepSeek flash on all five arms, 3 repeats each. The `l2`/`both` arms read the live index
+through a wrapper clamping every read to the private set's corpus cutoff (search and list forced to
+`--until` the cutoff; `read` only for sessions that ended before it), proved first with a negative control
+(question-specific tokens: hits unclamped, none through the clamp) and a positive one (pre-cutoff
+provenance sessions still found and readable). The same 240 answers were graded three ways; no answering
+run was repeated. Correct answers out of 16, mean over the repeats (min–max):
+
+| arm | lenient LLM judge | strict LLM judge | key-fact rubric (experimental) |
+|---|---|---|---|
+| `l0` (curated) | 7.33 (6–8) | 5.67 (4–8) | 8.67 (7–10) |
+| `l2` (cairn log) | 6.67 (5–9) | 4.67 (2–8) | 7.00 (7–7) |
+| `both` | 12.67 (12–14) | 10.33 (10–11) | 12.33 (12–13) |
+| `memlog` (external raw log) | 9.00 (6–11) | 8.00 (7–9) | 9.67 (7–11) |
+| `none` (no tools) | 0.33 (0–1) | 0 (0–0) | 0.67 (0–1) |
+
+The lenient judge passed its four control classes but credited a fabricated no-tools answer; the strict
+judge (validated with the added `plausible_wrong` class) was hand-checked as over-penalising correct
+answers that omit minor details; the rubric passed all six control classes and was hand-checked as wrong
+on every record read where it disagreed with both judges (it is marked experimental in the harness).
+
+**What all three graders agree on — the ordering:** curated + search (`both`) is best by a wide margin;
+search alone through cairn (`l2`) trails the external raw-log reader (`memlog`); the no-tools arm is at or
+near 0. `both` beat `l0` under every grader.
+
+**Criterion (d) was NOT met as a formal gate.** Its clauses — `l2` ≥ `memlog` − spread, `both` ≥ `l0`,
+`none` = 0 — come out PASS or FAIL depending on the grader (strict: `l2` fails clause 1; lenient and
+rubric: `none` > 0 in a repeat), because the grading instrument moves an arm by 2–3 answers between
+graders, which exceeds the margins the gate decides on. The numbers above are a measurement of the
+ordering, not of those margins.
+
+**Decision (operator, 2026-12-03): close Phase 1 on the ordering result.** A formal relative gate waits on
+a grader whose noise is below the margin it gates.
 
 ## 7. Open questions for the operator
 
