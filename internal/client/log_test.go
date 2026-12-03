@@ -110,6 +110,16 @@ func TestTheLogVerbPrintsTheContractFormat(t *testing.T) {
 			"s-cli-01 #3  -  agent/prompt  cwd=-  stream=subagent:a1\n" +
 			"    the parent's prompt\n" +
 			"(partial: matches older than the last 7 days were not searched in time; narrow with --since/--until)\n"},
+		// A TRANSLATED answer (the query held grep syntax, searched as its translation) says what it
+		// searched, after its hits — and after "no matches" too. A plain query (every row above) prints
+		// no such line.
+		{[]string{"log", "search", `zircon\|ledger`, "--limit", "1"}, "" +
+			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
+			"    a synthetic **request** with a newline\n" +
+			"(more hits: narrow the query or raise --limit)\n" +
+			"(searched as: zircon OR ledger — regex syntax is not supported; this is full-text search)\n"},
+		{[]string{"log", "search", `^nothing$`}, "no matches\n" +
+			"(searched as: nothing — regex syntax is not supported; this is full-text search)\n"},
 		{[]string{"log", "search", "zircon", "--limit", "1"}, "" +
 			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
 			"    a synthetic **request** with a newline\n" +

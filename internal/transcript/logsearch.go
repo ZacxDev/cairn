@@ -83,8 +83,10 @@ func (s *Store) LogEnabled() bool {
 // LogQuery is one list or search request.
 type LogQuery struct {
 	// Query is the search text (search only), read by Postgres's `websearch_to_tsquery` — never
-	// spliced into SQL.
+	// spliced into SQL. It is what was SEARCHED: a grep-style query arrives here translated.
 	Query string
+	// TranslatedFrom is the query as the caller wrote it when [TranslateGrepQuery] rewrote it, else "".
+	TranslatedFrom string
 	// Session keeps one session; Cwd keeps sessions whose working directory starts with it.
 	Session, Cwd string
 	// Since is inclusive and Until EXCLUSIVE; a date-only `until` is the END of that day.
@@ -122,6 +124,13 @@ func ParseLogQuery(route string, q url.Values) (LogQuery, error) {
 		}
 		if len(lq.Query) > MaxQueryBytes {
 			return lq, &QueryError{transcriptwire.ParamQuery, fmt.Sprintf("is longer than %d bytes", MaxQueryBytes)}
+		}
+		if as, ok := TranslateGrepQuery(lq.Query); ok {
+			if as == "" {
+				return lq, &QueryError{transcriptwire.ParamQuery, "names no word once its regex syntax is removed (" +
+					transcriptwire.TranslationHint + ")"}
+			}
+			lq.Query, lq.TranslatedFrom = as, lq.Query
 		}
 	}
 	lq.Session = q.Get(ParamSession)
@@ -232,6 +241,10 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 	vis := &visibility{s: s, viewer: viewer, verdict: map[string]bool{}}
 	if err := vis.named(lq.Session); err != nil {
 		return out, err
+	}
+	if lq.TranslatedFrom != "" {
+		out.Translated = &transcriptwire.LogTranslation{From: lq.TranslatedFrom, SearchedAs: lq.Query,
+			Hint: transcriptwire.TranslationHint}
 	}
 	page := lq.Limit + 1
 	var hits []IndexHit

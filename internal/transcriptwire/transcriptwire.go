@@ -110,6 +110,20 @@ type LogSearchBody struct {
 	// Truncated is set when the search matched more units than it ranked (the candidate cap) — a
 	// different thing from Partial. Absent when every match was ranked.
 	Truncated *LogTruncation `json:"truncated,omitempty"`
+	// Translated is set when the query held regex/grep syntax and was searched as its web-search
+	// translation instead. Absent when the query was searched as written.
+	Translated *LogTranslation `json:"translated,omitempty"`
+}
+
+// TranslationHint is what a translated search tells its caller.
+const TranslationHint = "regex syntax is not supported; this is full-text search"
+
+// LogTranslation says what a grep-style query was searched as.
+type LogTranslation struct {
+	// From is the query as written; SearchedAs is what was searched.
+	From       string `json:"translated_from"`
+	SearchedAs string `json:"searched_as"`
+	Hint       string `json:"hint"`
 }
 
 // TruncationHint is what a truncated search tells its caller to do.

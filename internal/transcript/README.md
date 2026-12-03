@@ -180,6 +180,16 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
   many were ranked and their `oldest_at`..`newest_at` span — and the CLI prints it after the hits or after
   `no matches`. `partial` is different: the budget ran out. A query with nothing to look for (only `-word`s,
   querytree `T`) and one whose window step outlives the statement timeout are each a 400 naming `q` and why.
+- 🔴 **The QUERY is full-text, not regex — and grep syntax is TRANSLATED, then TOLD** (operator decision).
+  `websearch_to_tsquery` knows words, `"a phrase"`, `or` and `-excluded`; every other character is
+  punctuation, so `deploy\|fail` searched for BOTH words and `deploy.*fail` for the adjacent pair, and either
+  read as an empty answer. `ParseLogQuery` therefore runs `TranslateGrepQuery` (`grepquery.go`) on every search:
+  `a\|b`/`a|b` → `a OR b`; `.*` `^` `$` `\b` `\s+` `[...]` `(...)` `{n,m}` → word boundaries; `\.` → `.`;
+  `(?i)` and one-letter flags (`-i`) dropped; a quoted regex is read unquoted. It runs ONLY when the query
+  matches the `regexSyntax` set — a plain query (`"exact phrase"`, `-term`, `or`, `ledger.md`, `c++`) is
+  searched byte for byte — and the answer then carries `translated` (`translated_from`, `searched_as`, `hint`),
+  printed by the CLI as `(searched as: … — regex syntax is not supported; this is full-text search)`. A query
+  that names no word once translated (`.*`) is a 400 naming `q`. Server-side, so every client gets it.
 - **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
   by `websearch_to_tsquery` (never spliced), a 4 s search budget; the `log` verb also cuts every printed
   record at 16 KiB.
