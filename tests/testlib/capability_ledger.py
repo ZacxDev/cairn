@@ -340,6 +340,23 @@ LEDGER: tuple[Capability, ...] = (
         go_only_why="decision 17 of the transcripts plan (Q15 adopted under O13): the agent read verb is "
                     "Go-only and the Python oracle is not extended — P8 retires it",
     ),
+    # L2 SEARCH over the stored transcripts (Phase 1 of the v1 event-log plan). Like `transcript` it is a
+    # client of `cairn-ui`'s CLIENT LISTENER, never of the pod: its routes are `clientapi.ClientRoutes()`
+    # (`/client/v1/log/{list,search}`, GATED to single-user instances), and `log read` is the
+    # `transcript` row's records route.
+    Capability(
+        name="log",
+        effect=READS,
+        cli="log",
+        route=None,
+        no_route_because="reads `GET /client/v1/log/{list,search}` and `GET /client/v1/transcript/records` on "
+                         "`cairn-ui`'s client listener, never the pod; the index lives in `cairn-ui`'s database",
+        note="one verb, three actions (`list`, `search QUERY`, `read SESSION`) as its positional; renders "
+             "the listener's answers as bounded lines and records `*` in the read ledger",
+        go_only=True,
+        go_only_why="Phase 1 of the v1 event-log plan: L2 search is Go-only and the Python oracle is not "
+                    "extended — P8 retires it",
+    ),
     Capability(
         name="cache-validate",
         effect=READS,

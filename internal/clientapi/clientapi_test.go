@@ -185,7 +185,13 @@ func TestTheClientRouteLedgerMatchesTheDispatchTable(t *testing.T) {
 		"GET /client/v1/transcript/skeleton",
 		"GET /client/v1/transcript/tool",
 	}
-	want := append(append([]string{}, memoRows[:2]...), transcriptRows...)
+	// The L2 search routes (Phase 1 of the v1 event-log plan): two GET rows, GATED — dispatched only
+	// where the transcript store serves search (`TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch`).
+	logRows := []string{
+		"GET /client/v1/log/list",
+		"GET /client/v1/log/search",
+	}
+	want := append(append(append([]string{}, logRows...), memoRows[:2]...), transcriptRows...)
 	want = append(want, memoRows[2:]...)
 	if got := clientapi.ClientRoutes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ClientRoutes() = %q\nwant          %q\nA row added or removed here is an endpoint an agent credential reaches; "+
@@ -551,5 +557,81 @@ func TestTheAgentReadRoutesAnswerTheRequestsOwnNarrowedAuthority(t *testing.T) {
 	}
 	if got := r.do(http.MethodGet, records("s-capi-alpha"), "", peerA, bearer(garbage)); got.status != http.StatusUnauthorized {
 		t.Errorf("a garbage credential reached the read API: %+v", got)
+	}
+}
+
+// stubIndex is a `transcript.Index` answering one hit and one session row for `root`: enough to watch
+// the search routes dispatch through `transcript.Store.AnswerLog`. The SQL is the Postgres tier's.
+type stubIndex struct{ root string }
+
+func (s stubIndex) Cursors(context.Context, string) (map[string]int64, error) { return nil, nil }
+func (s stubIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
+func (s stubIndex) Forget(context.Context, string) error                      { return nil }
+func (s stubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
+func (s stubIndex) Search(_ context.Context, q transcript.IndexSearch) ([]transcript.IndexHit, error) {
+	return []transcript.IndexHit{{Root: s.root, Stream: "main", Seq: 1, Class: transcript.HumanText, Snippet: "a **zircon** line"}}, nil
+}
+func (s stubIndex) Sessions(context.Context, transcript.IndexList) ([]transcript.IndexSession, error) {
+	return []transcript.IndexSession{{Root: s.root, Runtime: "claude"}}, nil
+}
+
+// TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch — the GATE: on a listener with no transcript
+// store, a MULTI-USER store, and a single-user store with no index, both search routes answer exactly
+// what a path that is no route answers — status, body and content type — for GET and POST, with and
+// without a credential, so a multi-user instance does not even say the feature exists. On a
+// single-user store with an index they are real routes: 401 without a credential, the owner's
+// narrowed credential served, a malformed request the read API's 400, a session it cannot see the
+// ONE miss, POST 405. RED with the gate removed from `ServeHTTP` (measured: the multi-user rows answer
+// 401 / 404 `not-found` instead of the no-route 404).
+func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
+	a := transcripttest.Open(t)
+	transcripttest.Append(t, a, transcripttest.Session{Root: "s-capi-alpha", Owner: "user:" + string(uWriter)}, "main",
+		[]string{`{"type":"user","message":{"role":"user","content":"a synthetic zircon line"}}`})
+	ix := stubIndex{root: "s-capi-alpha"}
+	base := transcript.NewStore(a, t.TempDir())
+	single := transcript.Policy{SingleUser: true}
+	noRoute := newRig(t, nil).do(http.MethodGet, "/client/v1/no-such-route", "", peerA, nil)
+	if noRoute.status != http.StatusNotFound {
+		t.Fatalf("INSTRUMENT CONTROL: a path that is no route answered %+v", noRoute)
+	}
+	paths := []string{transcriptwire.LogPathPrefix + transcriptwire.RouteLogList, transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch + "?q=zircon"}
+	for name, st := range map[string]*transcript.Store{
+		"no transcript store":   nil,
+		"multi-user":            base.WithIndex(ix),
+		"single-user, no index": base.WithPolicy(single),
+	} {
+		r := newRigWith(t, nil, st)
+		for _, path := range paths {
+			for _, method := range []string{http.MethodGet, http.MethodPost} {
+				for _, hdr := range []map[string]string{nil, bearer(tokA)} {
+					if got := r.do(method, path, "", peerA, hdr); got != noRoute {
+						t.Errorf("%s: %s %s (credential %v) answered %+v, want the no-route %+v", name, method, path, hdr != nil, got, noRoute)
+					}
+				}
+			}
+		}
+	}
+	r := newRigWith(t, nil, base.WithPolicy(single).WithIndex(ix))
+	if off, on := len(newRig(t, nil).h.ServedRoutes()), len(r.h.ServedRoutes()); off != len(clientapi.ClientRoutes())-2 || on != len(clientapi.ClientRoutes()) {
+		t.Errorf("ServedRoutes counts %d without search and %d with it, want the ledger less the two search rows, and all of it", off, on)
+	}
+	for _, path := range paths {
+		if got := r.do(http.MethodGet, path, "", peerA, nil); got.status != http.StatusUnauthorized || got.body != clientapi.UnauthorizedBody {
+			t.Errorf("%s without a credential: %+v", path, got)
+		}
+		if got := r.do(http.MethodGet, path, "", peerA, bearer(tokA)); got.status != http.StatusOK || !strings.Contains(got.body, "s-capi-alpha") {
+			t.Errorf("POSITIVE CONTROL: %s with the owner's narrowed credential: %+v", path, got)
+		}
+		if got := r.do(http.MethodPost, path, "", peerA, bearer(tokA)); got.status != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: %+v, want 405", path, got)
+		}
+	}
+	if got := r.do(http.MethodGet, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch, "", peerA, bearer(tokA)); got.status != http.StatusBadRequest ||
+		!strings.Contains(got.body, `"detail":"q: is required"`) {
+		t.Errorf("a search with no query: %+v, want the 400 naming q", got)
+	}
+	miss := answer{http.StatusNotFound, clientapi.NotFoundBody, "application/json"}
+	if got := r.do(http.MethodGet, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch+"?q=zircon&session=s-capi-never", "", peerA, bearer(tokA)); got != miss {
+		t.Errorf("a search naming a session never stored: %+v, want %+v", got, miss)
 	}
 }

@@ -29,8 +29,11 @@ var transcriptStubRecords = []string{
 }
 
 type transcriptStub struct {
-	srv      *httptest.Server
-	store    *transcript.Store
+	srv   *httptest.Server
+	store *transcript.Store
+	// logStore answers the search routes (single-user, over [logStubIndex]); nil makes the stub answer
+	// them as a listener that does not serve search does — the no-route 404.
+	logStore *transcript.Store
 	viewer   transcript.Viewer
 	mu       sync.Mutex
 	requests []string
@@ -41,7 +44,8 @@ func newTranscriptStub(t *testing.T) *transcriptStub {
 	a := transcripttest.Open(t)
 	transcripttest.Append(t, a, transcripttest.Session{Root: transcriptStubSession, Owner: "user:usr_clireader"}, "main",
 		transcriptStubRecords)
-	s := &transcriptStub{store: transcript.NewStore(a, t.TempDir()),
+	base := transcript.NewStore(a, t.TempDir())
+	s := &transcriptStub{store: base, logStore: base.WithPolicy(transcript.Policy{SingleUser: true}).WithIndex(&logStubIndex{}),
 		viewer: transcript.Viewer{Principal: control.Principal{Kind: control.KindUser, ID: "usr_clireader"}}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -50,6 +54,20 @@ func newTranscriptStub(t *testing.T) *transcriptStub {
 		if r.Header.Get("Authorization") != "Bearer "+stubToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = fmt.Fprint(w, `{"error":"unauthorized"}`+"\n")
+			return
+		}
+		if route, ok := strings.CutPrefix(r.URL.Path, transcriptwire.LogPathPrefix); ok {
+			s.mu.Lock()
+			ls := s.logStore
+			s.mu.Unlock()
+			if ls == nil {
+				http.NotFound(w, r)
+				return
+			}
+			code, body, _ := ls.AnswerLog(r.Context(), s.viewer, route, r.URL.Query())
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(code)
+			_, _ = w.Write(body)
 			return
 		}
 		route, ok := strings.CutPrefix(r.URL.Path, transcriptwire.ClientPathPrefix)

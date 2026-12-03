@@ -109,6 +109,27 @@ var pgstoreLedger = map[string]string{
 	"TeamLinkStore.RevokeLink":        "(*TeamLinkStore) func(string, time.Time) error",
 	"TeamLinkStore.LinksBy":           "(*TeamLinkStore) func(control.ID) ([]invite.TeamLink, error)",
 	"TeamLinkStore.LinkRedemptions":   "(*TeamLinkStore) func(string) ([]invite.LinkRedemption, error)",
+	// ── the L2 transcript index (migration 4): no memo text — it holds transcript units, and its
+	// results are `transcript`'s own types, re-checked through `transcript.Store.View` before they
+	// leave that package ──
+	"TranscriptIndex":          "struct",
+	"NewTranscriptIndex":       "func(*DB) *TranscriptIndex",
+	"TranscriptIndex.Apply":    "(*TranscriptIndex) func(context.Context, transcript.IndexBatch) error",
+	"TranscriptIndex.Cursors":  "(*TranscriptIndex) func(context.Context, string) (map[string]int64, error)",
+	"TranscriptIndex.Forget":   "(*TranscriptIndex) func(context.Context, string) error",
+	"TranscriptIndex.Roots":    "(*TranscriptIndex) func(context.Context) ([]string, error)",
+	"TranscriptIndex.Search":   "(*TranscriptIndex) func(context.Context, transcript.IndexSearch) ([]transcript.IndexHit, error)",
+	"TranscriptIndex.Sessions": "(*TranscriptIndex) func(context.Context, transcript.IndexList) ([]transcript.IndexSession, error)",
+	// The batch's `jsonb` row: exported FIELDS of an unexported type (they are `encoding/json`'s).
+	"unitRow.At":    "*time.Time",
+	"unitRow.Bytes": "int",
+	"unitRow.Call":  "string",
+	"unitRow.Class": "string",
+	"unitRow.Key":   "string",
+	"unitRow.Seq":   "int64",
+	"unitRow.Text":  "string",
+	"unitRow.Tool":  "string",
+	"unitRow.Unit":  "int",
 }
 
 // memoResultTypes is the CLOSED set of result types a `MemoStore` method may have: ids, times,

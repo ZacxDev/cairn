@@ -336,7 +336,7 @@ func main() {
 	// 🔴 SCOPE MAIL'S CLIENT LISTENER (S2 of the scope-mail plan): one flag, NO default and no
 	// environment spelling — see `clientapi.go` beside this file for why, and for its refusals.
 	clientAPIAddr := flag.String(flagClientAPIAddr, "",
-		"host:port of the THIRD listener serving the four memo routes and the three transcript read routes to agents' narrowed journal credentials "+
+		"host:port of the THIRD listener serving the four memo routes, the three transcript read routes and (single-user only) the two transcript search routes to agents' narrowed journal credentials "+
 			"(machine tokens only). NO DEFAULT: unset, there is no listener. Needs -control-journal and -db-dsn")
 	dsnDefault, dsnErr := databaseDSNDefault(os.Getenv)
 	dbDSN := flag.String("db-dsn", dsnDefault,
@@ -777,6 +777,9 @@ func main() {
 	var workerNet net.Listener
 	var transcripts *archive.Archive
 	var pluginService *plugins.Service
+	// The L2 search index and its indexer (nil without a database) — see `transcriptIndexer`.
+	var logIndexer *transcript.Indexer
+	var logIndex transcript.Index
 	if workerOn {
 		if err := workerBindRefusal(*workerAddr, proxyErr); err != nil {
 			fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error())
@@ -802,7 +805,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error()+". Refusing to start")
 			os.Exit(exitConfig)
 		}
-		transcripts, err = openTranscriptArchive(workerConf)
+		logIndexer, logIndex = transcriptIndexer(pgDB, func(line string) { fmt.Fprintln(os.Stderr, "cairn-ui: "+line) })
+		transcripts, err = openTranscriptArchive(workerConf, logIndexer)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "cairn-ui: the transcript store cannot be opened: "+err.Error()+". Refusing to start")
 			os.Exit(exitConfig)
@@ -869,7 +873,7 @@ func main() {
 	var transcriptReads *transcript.Store
 	if transcripts != nil {
 		var clause string
-		transcriptReads, clause = transcriptReadSide(transcripts, *store, workerFlags.singleUser)
+		transcriptReads, clause = transcriptReadSide(transcripts, *store, workerFlags.singleUser, logIndex)
 		workerModeLine += clause
 	}
 
@@ -1151,6 +1155,12 @@ func main() {
 			}
 		}()
 		go runRetentionSweep(ctx.Done(), transcripts, func(line string) { fmt.Fprintln(os.Stderr, line) })
+	}
+	// 🔴 THE L2 INDEXER RUNS ONLY WHERE THE SEARCH ROUTES EXIST (`LogEnabled`: single-user, a
+	// database, a transcript store). Its backfill is a goroutine of its own — the listeners serve
+	// throughout, and an upload to a root waits on it for one bounded batch at most.
+	if logIndexer != nil && transcriptReads.LogEnabled() {
+		go logIndexer.Run(ctx, transcriptReads)
 	}
 	if clientAPIServer != nil {
 		go func() {
