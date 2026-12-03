@@ -25,7 +25,7 @@ func TestAnOpencodeStreamSurvivesALostAckWhenUnitsChange(t *testing.T) {
 			t.Fatal("no case was resumed from a persisted plan — the mutation between runs did not reach a sent unit")
 		}
 	}()
-	for _, lost := range []int64{1, 2} {
+	for _, lost := range []int64{2, 3} { // request 1 is the first binding's position probe
 		w := loadWorld(t)
 		e := materialize(t, w, "oc-root")
 		root := w.Sessions["oc-root"].ID

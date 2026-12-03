@@ -98,6 +98,12 @@ func newStoppedInstance(t *testing.T) *stoppedInstance {
 			_, _ = io.WriteString(rw, `{"deleted":true}`+"\n")
 			return
 		}
+		if bytes.Contains(raw, []byte(`"cairn-capture-position-probe"`)) && in.status.Load() == 0 {
+			// A position probe of a healthy instance: the CAS's 409, nothing stored.
+			rw.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(rw, `{"stored_to":""}`+"\n")
+			return
+		}
 		switch in.status.Load() {
 		case http.StatusServiceUnavailable:
 			rw.WriteHeader(http.StatusServiceUnavailable)

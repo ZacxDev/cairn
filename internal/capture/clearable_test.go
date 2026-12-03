@@ -2,6 +2,7 @@ package capture
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,7 +191,7 @@ func TestA410AfterASelfWithdrawalHoldsNotDeletes(t *testing.T) {
 	if e.sink.attempts["main"] == attempts {
 		t.Fatal("CONTROL: no upload reached the sink, so the 410 backstop was never exercised")
 	}
-	if ss.Deleted != "" || sum.Deleted != 0 || !ss.Held || !strings.Contains(ss.HeldReason, "withdrawal is final") {
+	if ss.Deleted != "" || sum.Deleted != 0 || !ss.Held || !strings.Contains(ss.HeldReason, "410: withdrawn or deleted there") {
 		t.Fatalf("a 410 after a self-withdrawal: deleted=%q held=%v (%q) %+v — want held with the reason, never deleted",
 			ss.Deleted, ss.Held, ss.HeldReason, sum)
 	}
@@ -237,5 +238,68 @@ func TestALegacyUnboundSessionIsProbedBeforeItsFirstBinding(t *testing.T) {
 	mustRun(t, b)
 	if !e2.sink.has("client", s.ID) || len(e2.sink.probes) != 1 {
 		t.Fatalf("CONTROL: a legacy session whose destination answers a position did not ship (probes %v)", e2.sink.probes)
+	}
+}
+
+// lostAckSink performs every withdrawal (the instance journals the deletion) and then loses the
+// answer, as a dropped connection or a kill before the state is saved does.
+type lostAckSink struct{ *memSink }
+
+func (s lostAckSink) Withdraw(instance, root string) (bool, error) {
+	if _, err := s.memSink.Withdraw(instance, root); err != nil {
+		return false, err
+	}
+	return false, errors.New("connection reset: the withdrawal's answer was lost")
+}
+
+// TestALostWithdrawalAckThenRouteBackHoldsNotDeletes: the instance deleted the session on a
+// withdrawal whose answer was lost, so `instance` still names it. When the table routes the session
+// back THERE, no move (and so no probe) happens: the upload is answered 410. Red before the
+// withdrawal was recorded ahead of the request: marked `deleted="client"`. Now: held.
+func TestALostWithdrawalAckThenRouteBackHoldsNotDeletes(t *testing.T) {
+	w := loadWorld(t)
+	e := materialize(t, w, "cc-plain")
+	s := w.Sessions["cc-plain"]
+	path := filepath.Join(e.claude, s.Project, s.ID+".jsonl")
+	appendTo(t, path, betaRead)
+	e.sink.tombstone = true
+	a := newAgent(t, e, gammaRoutes, &fakeRunner{}, &bytes.Buffer{})
+	mustRun(t, a)
+	appendTo(t, path, gammaRead)
+	a.Sink = lostAckSink{e.sink}
+	a.Run()
+	ss := a.State.Sessions[s.ID]
+	if ss.Instance != "client" || !e.sink.deletedOn["client/"+s.ID] {
+		t.Fatalf("CONTROL: the lost-ack withdrawal did not leave the session bound to a client that deleted it: %+v", ss)
+	}
+	a.Sink, a.Routing = e.sink, fixedGamma
+	sum, _ := a.Run()
+	ss = a.State.Sessions[s.ID]
+	if ss.Deleted != "" || sum.Deleted != 0 || !ss.Held {
+		t.Fatalf("lost ack, then routed back: deleted=%q held=%v %+v — want held, never deleted", ss.Deleted, ss.Held, sum)
+	}
+}
+
+// TestAFirstBindingIsProbedEvenWithNoStateFile: the state file is absent (lost or wiped), so every
+// root looks new and its history complete — but the server remembers withdrawing it. The first
+// binding is probed, unconditionally, and the 410 holds the session. Red when only legacy or
+// withdrawn sessions were probed: uploaded, 410, `deleted="client"`.
+func TestAFirstBindingIsProbedEvenWithNoStateFile(t *testing.T) {
+	w := loadWorld(t)
+	e := materialize(t, w, "cc-plain")
+	s := w.Sessions["cc-plain"]
+	appendTo(t, filepath.Join(e.claude, s.Project, s.ID+".jsonl"), betaRead)
+	a := newAgent(t, e, twoInstances, &fakeRunner{}, &bytes.Buffer{})
+	st, err := LoadState(filepath.Join(t.TempDir(), "absent.json"))
+	if err != nil || len(st.Sessions) != 0 {
+		t.Fatalf("CONTROL: an absent state file did not load empty: %v", err)
+	}
+	a.State = st
+	e.sink.deletedOn = map[string]bool{"client/" + s.ID: true}
+	sum := mustRun(t, a)
+	ss := a.State.Sessions[s.ID]
+	if ss.Deleted != "" || sum.Deleted != 0 || !ss.Held || e.sink.attempts["main"] != 0 {
+		t.Fatalf("no state file vs a server that withdrew it: deleted=%q held=%v writes=%d — want held, nothing sent",
+			ss.Deleted, ss.Held, e.sink.attempts["main"])
 	}
 }

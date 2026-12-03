@@ -13,6 +13,18 @@ import (
 	"github.com/ZacxDev/cairn/internal/capture"
 )
 
+// passProbe hands a position probe (which stores nothing) to the real pod and reports that it did,
+// so a front's fixed answer reaches the UPLOAD it exists to drive, not the first binding's probe.
+func passProbe(real http.Handler, rw http.ResponseWriter, r *http.Request) bool {
+	raw, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if !bytes.Contains(raw, []byte(`"cairn-capture-position-probe"`)) {
+		return false
+	}
+	real.ServeHTTP(rw, r)
+	return true
+}
+
 // interceptedPod is the real worker (newRunPod) behind a front that answers every upload for ONE
 // root with a fixed status and body, so a run can be driven into one outcome for that session
 // while every other session is stored for real.
@@ -25,7 +37,9 @@ func interceptedPod(t *testing.T, root string, status int, body string) runPod {
 				real.ServeHTTP(rw, r)
 				return
 			}
-			_, _ = io.Copy(io.Discard, r.Body)
+			if passProbe(real, rw, r) {
+				return
+			}
 			rw.Header().Set("Content-Type", "application/json")
 			rw.WriteHeader(status)
 			_, _ = io.WriteString(rw, body+"\n")
@@ -229,6 +243,9 @@ func TestTheUnresumableRemedyOnAMultiInstanceHostNeverSaysToClearTheEntry(t *tes
 func TestARecheckHoldBesideATransientFailureStillExitsZero(t *testing.T) {
 	p := newRunPodFronted(t, true, func(real http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if passProbe(real, rw, r) {
+				return
+			}
 			switch r.URL.Path {
 			case "/capture/v1/sessions/s-0001/streams/main/records":
 				rw.WriteHeader(http.StatusUnprocessableEntity)
@@ -276,6 +293,9 @@ func subagentWorld(t *testing.T) (home, tokenFile string, env func(string) strin
 func TestARecurringRefusalBehindATransientFirstFailureStillExitsThree(t *testing.T) {
 	p := newRunPodFronted(t, true, func(real http.Handler) http.Handler {
 		return http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if passProbe(real, rw, r) {
+				return
+			}
 			switch r.URL.Path {
 			case "/capture/v1/sessions/s-0001/streams/main/records":
 				rw.WriteHeader(http.StatusBadGateway)

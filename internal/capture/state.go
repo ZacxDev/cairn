@@ -114,9 +114,10 @@ type SessionState struct {
 	// by the shipping history below, never by this field.
 	Instance string `json:"instance,omitempty"`
 	// BoundEver is every instance this session was EVER bound to, recorded with the binding — so
-	// saved before its first upload there left. WithdrawnFrom is every instance that answered a
-	// withdrawal of it `{"deleted": true}`: the instance journaled that deletion, and a deletion is
-	// FINAL for this (owner, host) there — any later upload of the root is answered 410.
+	// saved before its first upload there left. WithdrawnFrom is every instance this agent ASKED to
+	// withdraw it, saved BEFORE the request leaves (a lost answer must not hide one): such an instance
+	// may have journaled a deletion, which is FINAL for this (owner, host) there — any later upload
+	// of the root is answered 410.
 	//
 	// 🔴 HistoryKept says both lists are COMPLETE: true only for a session this state first recorded
 	// with an agent that keeps them. A state written by an earlier agent loads with it false, and for
@@ -290,7 +291,7 @@ func (e HeldEntry) Kept() string {
 	case e.Instance != "":
 		return "its prefix is bound to instance " + e.Instance
 	case len(e.WithdrawnFrom) != 0:
-		return "it was withdrawn from " + strings.Join(e.WithdrawnFrom, ",") + ", where a re-send is refused for good (410)"
+		return "it was withdrawn from " + strings.Join(e.WithdrawnFrom, ",") + ", which may refuse a re-send for good (410)"
 	case len(e.BoundEver) != 0:
 		return "it was bound to " + strings.Join(e.BoundEver, ",") + ", so something of it may have left this host"
 	case !e.HistoryKept:

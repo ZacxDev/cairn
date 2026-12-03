@@ -69,6 +69,7 @@ func boundToClient(t *testing.T, id string) *boundWorld {
 	w.a = newAgent(t, w.e, repoRouting, &fakeRunner{}, w.log)
 	w.a.Now = func() time.Time { return w.clock }
 	mustRun(t, w.a)
+	w.e.sink.probes = nil // the first binding's probe; what a deferred pass asks is counted from here
 	mustBeEmptyV(t, w.a, id)
 	if ss := w.a.State.Sessions[id]; ss.Instance != "client" || len(spooled(t, w.e, "client", id, "main")) != 2 || f1Since(ss) != 0 {
 		t.Fatalf("CONTROL: run 1 must bind the empty-V session to client by its repo, ship both records, and start no "+

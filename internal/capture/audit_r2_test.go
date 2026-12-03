@@ -92,7 +92,7 @@ func TestALostAckSurvivesManyFailedRuns(t *testing.T) {
 		e := materialize(t, w, "oc-root")
 		root := w.Sessions["oc-root"].ID
 		p := newPod(t, podOpts{})
-		p.lose.Store(1)
+		p.lose.Store(2) // request 1 is the first binding's position probe
 		runner := &fakeRunner{exports: exportsOf(w, "before"), list: w.Opencode.SessionList}
 		var log bytes.Buffer
 		a, _ := podAgent(t, e, p, 0, &log)
@@ -285,7 +285,7 @@ func TestTheAcknowledgedPrefixIsCommitted(t *testing.T) {
 		appendTo(t, path, fmt.Sprintf(`{"type":"user","message":{"role":"user","content":"line %d %s"}}`, i, strings.Repeat("lorem ", 60)))
 	}
 	p := newPod(t, podOpts{})
-	p.failFrom.Store(2)
+	p.failFrom.Store(3) // request 1 is the first binding's position probe
 	var log bytes.Buffer
 	a, _ := podAgent(t, e, p, 4<<10, &log)
 	if sum := mustRun(t, a); sum.Refused != 1 || sum.Records == 0 {
@@ -309,7 +309,7 @@ func TestTheAcknowledgedPrefixIsCommitted(t *testing.T) {
 	e = materialize(t, w, "oc-root")
 	root := w.Sessions["oc-root"].ID
 	p = newPod(t, podOpts{})
-	p.failFrom.Store(2)
+	p.failFrom.Store(3) // request 1 is the first binding's position probe
 	log.Reset()
 	a, _ = podAgent(t, e, p, 2<<10, &log)
 	a.Runner, a.ClaudeRoot, a.OpencodeDirs = &fakeRunner{exports: exportsOf(w, "before"), list: w.Opencode.SessionList}, "", []string{"/work/alpha"}

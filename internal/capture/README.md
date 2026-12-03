@@ -468,7 +468,7 @@ so ([`HeldEntry.Kept`](state.go)):
 | state field | meaning | a hold with it is |
 |---|---|---|
 | `instance` non-empty, or `deleted` | a prefix is bound there / an instance answered 410 | kept |
-| `withdrawn_from` | instances that answered a withdrawal `{"deleted": true}` — each holds a FINAL deletion of the root | kept |
+| `withdrawn_from` | instances this agent ASKED to withdraw the session — recorded and saved BEFORE the request leaves, so a lost answer or a kill cannot hide one; each may hold a FINAL deletion of the root | kept |
 | `bound_ever` | every instance the session was ever bound to (saved before its first upload there) — the "ever shipped" fact | kept |
 | `history_kept` false | the session was first recorded by an agent that kept no history (a LEGACY state) | kept |
 | none of the above, `history_kept` true | never bound, never withdrawn | **clearable** |
@@ -479,23 +479,56 @@ so nothing in it proves a legacy empty-`instance` hold safe. The cost is that a 
 genuinely never shipped is no longer clearable through `--clear-held`; the alternative is the data
 loss above. A hold recorded by this agent onwards is classified exactly.
 
-**Defence in depth.** A session that may have been withdrawn — `withdrawn_from` names its
-destination, or its state is legacy — is sent the same position probe as a bound session BEFORE it is
-bound: 410 HOLDS it (`HOLD <root>: … where this session's transcript was DELETED (a withdrawal is
-final there)…`, counted `held`), no answer defers it to the next run. And a 410 on an upload to an
-instance in `withdrawn_from` — the agent's own withdrawal answering back — HOLDS the session with that
-reason; it is never marked `deleted`, which is reserved for a deletion this agent did not cause.
+**Defence in depth.** EVERY first binding — a new session, a withdrawn one, a legacy one, and every
+root of a lost or wiped state file — is sent the same position probe as a move BEFORE it is bound (one
+request per new binding): 410 HOLDS it (`HOLD <root>: … which refuses this session (410: withdrawn or
+deleted there)…`, counted `held`), no answer defers it to the next run, and an instance not taking
+uploads this run skips it unbound. And a 410 on an upload to an instance in `withdrawn_from` — the
+agent's own withdrawal answering back — HOLDS the session with the same reason; it is never marked
+`deleted`, which is reserved for a 410 on an upload no withdrawal explains.
+
+⚠ **The hold reason is deliberately neutral** (`410: withdrawn or deleted there`): a 410 may be this
+agent's withdrawal, the owner's delete or retention. 🔴 **A restore goes by the SERVER journal's
+`reason` for the root, never by the local hold reason.**
 
 **Operator note — which holds `--clear-held` now refuses:**
 
 ```sh
 cairn-capture --list-held | awk -F'\t' '$3 == "permanent"'       # $6 is why each is kept
-cairn-capture --list-held | awk -F'\t' '$6 ~ /withdrawn from/'   # the ones a clear would have lost
+cairn-capture --list-held | awk -F'\t' '$6 ~ /withdrawn from|predates the shipping history/'
+#   ^ the ones a clear could lose: recorded withdrawals, AND legacy holds (whose withdrawal, if any,
+#     was never recorded) — check each legacy root against the server journal
 ```
 
 A routing-only hold this agent recorded (never bound, never withdrawn) is cleared as before, and the
 next pass reads the session and routes it under whatever the rules now say. 🔴 **A RULE CHANGE ALONE RECOVERS NOTHING**: `held` is final, so fixing a routing rule that
 held sessions leaves every one of them held until an operator clears it (`--clear-held`).
+
+## Restoring sessions a capture bug deleted
+
+When the server's deletion journal shows a root deleted with `reason: withdrawn` by THIS host's
+uploader, and the local state marks it `deleted` (the bug above), the transcript is still on the
+host and can be re-shipped. Per root, in this ORDER — each step assumes the one before it:
+
+1. **Server:** remove the root's `withdrawn` lines from the instance's deletion journal (only those —
+   never an owner-delete or retention line; the journal's `reason` is the authority, not the local
+   hold reason), then **restart the server** so it re-reads the journal.
+2. **Host:** stop the capture timer (`systemctl --user stop cairn-capture.timer`) and confirm no pass
+   holds the run lock (`<state>.lock`; `--clear-held` answers "another run holds the lock" while one
+   does).
+3. **State edit**, for each root under `sessions`: remove `deleted` and `instance`; set
+   `"withdrawn_from": ["<instance>"]`; leave `held` and `history_kept` ABSENT. Example:
+
+   ```json
+   "<root>": { "runtime": "claude", "withdrawn_from": ["<instance>"], "evidence": {}, ... }
+   ```
+
+   The next pass probes the instance before binding (every first binding is probed), and
+   `withdrawn_from` makes any later 410 a hold — so a journal line you missed holds the session
+   instead of deleting it again.
+4. **One pass** (`cairn-capture --run …`, or start the service once), then verify the run line says
+   `deleted=0`, the roots are bound and shipping, and `--list-held` names none of them. Then restart
+   the timer.
 
 ## A session deleted on its instance (410)
 

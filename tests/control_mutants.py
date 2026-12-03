@@ -6165,8 +6165,8 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="capture-withdrawn-session-not-probed-before-binding",
         path="internal/capture/agent.go",
-        old="\tif ss.Instance == \"\" && dec.Instance != \"\" && !probed && (",
-        new="\tif false && ss.Instance == \"\" && dec.Instance != \"\" && !probed && (",
+        old="\tif ss.Instance == \"\" && dec.Instance != \"\" && !probed {",
+        new="\tif false && ss.Instance == \"\" && dec.Instance != \"\" && !probed {",
         killer="TestAWithdrawnSessionIsProbedBeforeItIsResent",
         why="the position probe reads as a MOVE's concern, so an unbound session seems to need none — but a "
         "withdrawn session is unbound, and its first upload to the instance it left is answered 410.",
