@@ -23,6 +23,7 @@ to write to concurrently, this is what it does.
 | **scope memos** | short notices an agent sends to a scope, which every agent session on that scope sees once, fenced as untrusted data | [*Scope memos*](#scope-memos--messages-between-agent-sessions) |
 | **the browser surface** — `cairn-ui` | browse and search entries, sign in (credential form, or GitHub through the operator's GoTrue), share scopes, team links, the memos tab, sessions and arcs | [*The browser surface*](#the-browser-surface--cairn-ui); [`internal/ui/README.md`](internal/ui/README.md) |
 | **transcripts** — `cairn-capture` | opt-in, redacted capture of agent session transcripts, uploaded to `cairn-ui` and read there or with `cairn transcript`; unarmed until the operator arms it | [*Transcripts, capture and plugins*](#transcripts-capture-and-plugins) |
+| **transcript search** — `cairn log` | full-text search over stored transcripts (`list`, `search`, `read`), from an index in `cairn-ui`'s Postgres; **single-user instances only** (`-transcript-single-user` with a database) | [`internal/transcript/README.md`](internal/transcript/README.md) |
 | **the plugin API** | out-of-process programs that read transcripts and write back derived records (two examples ship in `plugins/`) | [`internal/plugins/README.md`](internal/plugins/README.md); [`plugins/README.md`](plugins/README.md) |
 | **the Helm chart** — `charts/cairn` | the store and the UI, with the known manifest mistakes refused at render time | [`charts/cairn/README.md`](charts/cairn/README.md) |
 
@@ -153,7 +154,7 @@ instance. The keys:
 |---|---|
 | `CAIRN_URL` | the pod's base URL |
 | `CAIRN_TOKEN` | this host's bearer token for the pod |
-| `CAIRN_UI_URL` | `cairn-ui`'s **client listener** (`-client-api-addr`) — needed only by the memo verbs and `cairn transcript` |
+| `CAIRN_UI_URL` | `cairn-ui`'s **client listener** (`-client-api-addr`) — needed only by the memo verbs, `cairn transcript` and `cairn log` |
 | `CAIRN_UI_TOKEN` | this agent's own control-journal credential for that listener (issued by `cairn-server -issue-credential`, usually narrowed) |
 
 Other variables the client reads, each documented where it is used: `CAIRN_ROUTES`
@@ -234,6 +235,7 @@ the Go client.
 | `audit-refs --scope X` | check entries' paths, symbols, commits and PRs against the declared sources | *Go* |
 | `memo-send`, `memo-check`, `memo-read`, `memo-retract` | scope memos — § [*Scope memos*](#scope-memos--messages-between-agent-sessions) | *Go* |
 | `transcript skeleton\|records\|tool` | read a stored session transcript; takes `--timeout` after the verb too, and a smaller positive value is raised to 90 s (a very large session's skeleton takes tens of seconds) | *Go* |
+| `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); single-user instances only | *Go* |
 
 Every verb that takes `--scope` except `sync` also accepts `--repo P` instead, deriving the
 scope from the repository (`sync --repo` is a usage error, exit 2; `routes` and `doctor` take

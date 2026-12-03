@@ -141,7 +141,8 @@ var (
 	scopeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 )
 
-// Config is everything the archive needs. Every field is required.
+// Config is everything the archive needs. Every field is required except [Config.Derived] and
+// [Config.Now].
 type Config struct {
 	// Dir is the transcript directory, already resolved by [ResolveDir].
 	Dir string
@@ -154,6 +155,26 @@ type Config struct {
 	Recheck *redact.Redactor
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+	// Derived is the store DERIVED from this archive's records — the L2 search index — or nil
+	// for none. See [Derived].
+	Derived Derived
+}
+
+// Derived is a store built FROM this archive's content, which therefore lives exactly as long as
+// the archive's copy does: today the L2 search index (`internal/transcript`'s `Indexer` over
+// `internal/pgstore`'s table, Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`).
+//
+// 🔴 ITS DELETION IS INSIDE THE ONE CASCADE, NEVER BESIDE IT. [Archive.deleteLocked] — retention, the
+// owner's delete and a withdrawal all end there — calls [Derived.Forget] after the journal line and
+// BEFORE the directory goes, and an error from it fails the deletion: a derived copy that outlived
+// its session would be the session's content, served from somewhere the cascade forgot.
+type Derived interface {
+	// Committed is told that `root` committed new records. It is called UNDER the root's lock, after
+	// the commit, so it must not block: it queues and returns.
+	Committed(root string)
+	// Forget removes everything derived from `root`. It is called UNDER the root's lock, inside the
+	// cascade, and an error fails the deletion.
+	Forget(root string) error
 }
 
 // Archive is the store. One per process: it assumes ONE `cairn-ui` replica (decision 1, Q12).
@@ -1064,7 +1085,36 @@ func (a *Archive) AppendRecords(who Uploader, u Upload, stream string, recs []Re
 	if err := a.commit(dir, m, u, found); err != nil {
 		return Stored{}, err
 	}
+	if a.cfg.Derived != nil {
+		a.cfg.Derived.Committed(u.Root)
+	}
 	return Stored{StoredTo: u.To, SeqTo: seq}, nil
+}
+
+// Hold runs `fn` UNDER the root's lock with the session's meta, and returns [ErrNoSession] (the
+// output path's own "no session") without calling it when nothing is stored under the root.
+//
+// 🔴 IT EXISTS FOR THE DERIVED INDEX'S WRITES, SO THE CASCADE CANNOT INTERLEAVE WITH ONE. An indexer
+// reads a stream without the lock ([Archive.ScanStream]), and a deletion can land between that read
+// and its write; written without this, the rows would arrive AFTER [Derived.Forget] removed the
+// others and outlive the session. Under the lock, either the cascade ran first (no meta: nothing is
+// written) or it runs after (and forgets what was written). `fn` must be bounded: an upload to the
+// same root waits for it.
+func (a *Archive) Hold(root string, fn func(*Meta) error) error {
+	if !write.SessionComponent.MatchString(root) {
+		return ErrNoSession
+	}
+	l := a.rootLock(root)
+	l.Lock()
+	defer l.Unlock()
+	m, err := a.readMeta(root)
+	if err != nil {
+		return err
+	}
+	if m == nil {
+		return ErrNoSession
+	}
+	return fn(m)
 }
 
 func cutPrefix(s, p string) (string, bool) {

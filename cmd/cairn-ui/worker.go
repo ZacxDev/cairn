@@ -16,6 +16,7 @@ import (
 	"github.com/ZacxDev/cairn/internal/arcs"
 	"github.com/ZacxDev/cairn/internal/control"
 	"github.com/ZacxDev/cairn/internal/identity"
+	"github.com/ZacxDev/cairn/internal/pgstore"
 	"github.com/ZacxDev/cairn/internal/plugins"
 	"github.com/ZacxDev/cairn/internal/redact"
 	"github.com/ZacxDev/cairn/internal/transcript"
@@ -194,7 +195,12 @@ func workerBindRefusal(addr string, proxyErr error) error {
 // 🔴 THE KEY IS FRESH PER PROCESS AND NEVER THE HOST'S. The re-check reads only whether a rule
 // matched; a tag it computes is never stored or shown, so the key needs no persistence, and a pod
 // that held the host key could confirm a guessed secret against a stored tag (T15).
-func openTranscriptArchive(p workerPlan) (*archive.Archive, error) {
+//
+// `index` is the L2 search index's indexer when this surface has a database (nil without one): it is
+// the archive's [archive.Derived], so every deletion cascade forgets the session's rows — on EVERY
+// instance with a database, single-user or not, because rows written while the flag was on must not
+// outlive a deletion made while it is off.
+func openTranscriptArchive(p workerPlan, index *transcript.Indexer) (*archive.Archive, error) {
 	key := make([]byte, redact.HostKeyBytes)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
@@ -203,7 +209,27 @@ func openTranscriptArchive(p workerPlan) (*archive.Archive, error) {
 	if err != nil {
 		return nil, err
 	}
-	return archive.Open(archive.Config{Dir: p.dir, Retention: p.retention, Quota: p.quota, Recheck: red})
+	cfg := archive.Config{Dir: p.dir, Retention: p.retention, Quota: p.quota, Recheck: red}
+	// 🔴 NEVER A NIL `*Indexer` IN THE INTERFACE: a typed nil is a non-nil `archive.Derived`, and the
+	// first upload would call a method on it.
+	if index != nil {
+		cfg.Derived = index
+	}
+	return archive.Open(cfg)
+}
+
+// transcriptIndexer is the L2 search index (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`) over
+// this surface's database, and the indexer that keeps it — (nil, nil) without a database.
+//
+// The indexer is BUILT whenever there is a database, for the deletion cascade (see
+// [openTranscriptArchive]); it INDEXES only where `main` runs it, which is only under
+// `-transcript-single-user` ([transcriptReadSide]'s store says so: `LogEnabled`).
+func transcriptIndexer(db *pgstore.DB, log func(string)) (*transcript.Indexer, transcript.Index) {
+	if db == nil {
+		return nil, nil
+	}
+	ix := pgstore.NewTranscriptIndex(db)
+	return transcript.NewIndexer(ix, transcript.DefaultUnitsPerSecond, log), ix
 }
 
 // statePath is one file `cairn-ui` itself reads or writes, named by what sets it as an operator
@@ -289,12 +315,22 @@ const armedWarning = "cairn-ui: WARNING transcript capture is ARMED (-" + flagAr
 
 // transcriptReadSide is the transcript read side over an opened archive, under the instance's read
 // policy, and the clause the startup line appends for it ("" for the multi-user default).
-func transcriptReadSide(a *archive.Archive, storeRoot string, singleUser bool) (*transcript.Store, string) {
+//
+// `index` is the L2 search index (nil without a database). The search routes exist only when BOTH
+// it and `singleUser` are set (`transcript.Store.LogEnabled`), and the clause says which.
+func transcriptReadSide(a *archive.Archive, storeRoot string, singleUser bool, index transcript.Index) (*transcript.Store, string) {
 	s := transcript.NewStore(a, storeRoot).WithPolicy(transcript.Policy{SingleUser: singleUser})
+	if index != nil {
+		s = s.WithIndex(index)
+	}
 	if !singleUser {
 		return s, ""
 	}
-	return s, ", transcript reads SINGLE-USER (-" + flagSingleUser + ": the owner's narrowed credentials read every owned session)"
+	clause := ", transcript reads SINGLE-USER (-" + flagSingleUser + ": the owner's narrowed credentials read every owned session)"
+	if s.LogEnabled() {
+		clause += ", transcript SEARCH on (L2 index in postgres; backfill runs in the background)"
+	}
+	return s, clause
 }
 
 // workerMode is the startup line's clause about the third listener and capture.

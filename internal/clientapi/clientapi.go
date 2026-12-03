@@ -1,5 +1,5 @@
 // Package clientapi is scope mail's CLIENT LISTENER: the four memo routes (and, since the transcripts
-// plan's S8, three transcript read routes — below) a host-side agent
+// plan's S8, three transcript read routes, and since v1 Phase 1 two GATED search routes — below) a host-side agent
 // reaches with its own narrowed journal credential (S2 of `claudedocs/plan-cairn-scope-mail.md`,
 // decisions 3, 8, 10, 12 and 19; threats T3, T9 and T12).
 //
@@ -39,6 +39,11 @@
 // predicate of its own either: the answer is decision 4's (`transcript.Store.View`) over the request's
 // own — narrowed — authority, and every miss is `transcriptwire.UnseenBody`, which is [NotFoundBody]
 // byte for byte. With no transcript store configured every named session is that miss.
+//
+// 🔴 AND TWO L2 SEARCH ROUTES (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`) under
+// [transcriptwire.LogPathPrefix] — `list` and `search`, through `transcript.Store.AnswerLog`, which
+// re-checks every session a hit names through `transcript.Store.View`. They are GATED ([Handler.gated]):
+// only where `cairn-ui` runs `-transcript-single-user` with a database do they exist at all.
 //
 // 🔴 ONE ANSWER FOR EVERY MISS (decision 4, T12). A scope the caller cannot read, a scope that
 // does not exist, an id that does not exist, an id asked under a scope it does not belong to and
@@ -163,6 +168,21 @@ var routes = map[routeKey]func(*Handler, http.ResponseWriter, *http.Request, ide
 	{http.MethodGet, transcriptwire.ClientPathPrefix + transcriptwire.RouteSkeleton}: (*Handler).transcriptSkeleton,
 	{http.MethodGet, transcriptwire.ClientPathPrefix + transcriptwire.RouteRecords}:  (*Handler).transcriptRecords,
 	{http.MethodGet, transcriptwire.ClientPathPrefix + transcriptwire.RouteTool}:     (*Handler).transcriptTool,
+	// The L2 search routes (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`): GATED — see
+	// [Handler.gated]. `cairn log read` is the records route above.
+	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogList}:   (*Handler).logList,
+	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch}: (*Handler).logSearch,
+}
+
+// gated is whether `path` is a route this listener answers as ABSENT on this deployment: the search
+// routes, everywhere `transcript.Store.LogEnabled` is false (no `-transcript-single-user`, no
+// database, no transcript store).
+//
+// 🔴 ABSENT, NOT REFUSED: the same `http.NotFound` an unknown path gets, BEFORE authentication and
+// whatever the method — so a multi-user instance does not even say that the feature exists, and a
+// caller cannot tell a gated route from one this build never had.
+func (h *Handler) gated(path string) bool {
+	return strings.HasPrefix(path, transcriptwire.LogPathPrefix) && !h.cfg.Transcripts.LogEnabled()
 }
 
 // ClientRoutes is every `<METHOD> <path>` the client listener dispatches, sorted.
@@ -175,6 +195,19 @@ func ClientRoutes() []string {
 		out = append(out, k.method+" "+k.path)
 	}
 	slices.Sort(out)
+	return out
+}
+
+// ServedRoutes is [ClientRoutes] less every row this deployment answers as absent ([Handler.gated]):
+// what the startup line counts, so it never announces a route the listener will 404.
+func (h *Handler) ServedRoutes() []string {
+	var out []string
+	for _, row := range ClientRoutes() {
+		_, path, _ := strings.Cut(row, " ")
+		if !h.gated(path) {
+			out = append(out, row)
+		}
+	}
 	return out
 }
 
@@ -193,7 +226,7 @@ func allowed(path string) []string {
 // ServeHTTP dispatches: route, method, client identity, lockout, authentication, then the handler.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	methods := allowed(r.URL.Path)
-	if methods == nil {
+	if methods == nil || h.gated(r.URL.Path) {
 		http.NotFound(w, r)
 		return
 	}
@@ -451,6 +484,27 @@ func (h *Handler) transcriptRead(w http.ResponseWriter, r *http.Request, id iden
 	status, body, err := h.cfg.Transcripts.Answer(transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, route, r.URL.Query())
 	if err != nil {
 		h.cfg.Log("client-api: transcript " + route + " failed: " + err.Error())
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+func (h *Handler) logList(w http.ResponseWriter, r *http.Request, id identity.Identity) {
+	h.logRead(w, r, id, transcriptwire.RouteLogList)
+}
+
+func (h *Handler) logSearch(w http.ResponseWriter, r *http.Request, id identity.Identity) {
+	h.logRead(w, r, id, transcriptwire.RouteLogSearch)
+}
+
+// logRead answers one search route through `transcript.Store.AnswerLog`, with the request's own
+// authority — the read routes' shape, and for their reason: this package asks no predicate of its own.
+func (h *Handler) logRead(w http.ResponseWriter, r *http.Request, id identity.Identity, route string) {
+	status, body, err := h.cfg.Transcripts.AnswerLog(r.Context(), transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, route, r.URL.Query())
+	if err != nil {
+		h.cfg.Log("client-api: log " + route + " failed: " + err.Error())
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")

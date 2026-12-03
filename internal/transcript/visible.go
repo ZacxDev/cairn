@@ -55,7 +55,14 @@ func (v Viewer) owns(meta *archive.Meta) bool {
 // isUploader is `(Kind, ID)` equality with `meta.Owner` and nothing else — no narrowing check, no
 // display name. Both owner arms are built on it.
 func (v Viewer) isUploader(meta *archive.Meta) bool {
-	return meta.Owner == string(v.Principal.Kind)+":"+string(v.Principal.ID)
+	return meta.Owner == v.uploaderKey()
+}
+
+// uploaderKey is the viewer's `(Kind, ID)` spelled as a session's `meta.Owner` is — `<kind>:<id>`. The
+// ONE spelling: [Viewer.isUploader] compares with it, and the L2 index's owner prefilter
+// (`logsearch.go`) selects by it, so the prefilter cannot drift from the arm it narrows to.
+func (v Viewer) uploaderKey() string {
+	return string(v.Principal.Kind) + ":" + string(v.Principal.ID)
 }
 
 // Policy is the instance's transcript READ policy: the one input to the content predicate that is
@@ -242,6 +249,8 @@ type Store struct {
 	archive   *archive.Archive
 	storeRoot string
 	policy    Policy
+	// index is the L2 search index, nil where there is none ([Store.WithIndex]).
+	index Index
 }
 
 // NewStore is the read side over `a`, whose write trailers are in the store at `storeRoot`. A nil

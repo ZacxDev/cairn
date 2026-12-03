@@ -18,6 +18,8 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 | `mine.go` | S7: `Store.Mine` — the viewer's OWN stored sessions for "My sessions", newest upload first: the owner arm alone, metadata only |
 | `read.go` | S4: the collapsed reading (decision 18) — turns of classified items, at most 50 turns and 1,000 items a page (ending at a turn boundary), child streams nested under the call that spawned them |
 | `agent.go` | S8: the agent read API (decision 17) — `View.Skeleton`, `View.Page` (two views, filters, ranges, a byte bound), `View.Tool`, and `Store.Answer`, the ONE entry point both listeners serve it through. Its spellings are `internal/transcriptwire`'s |
+| `index.go` | v1 Phase 1: the L2 SEARCH INDEX's units (the ONE classifier's, Q3's classes, bounded excerpts), the `Index` interface `internal/pgstore`'s `TranscriptIndex` implements, and the `Indexer` (live ingest and backfill, one code path) |
+| `logsearch.go` | v1 Phase 1: `Store.AnswerLog` — the `log list` / `log search` answers, every session re-checked through `Store.View`, gated by `Store.LogEnabled` |
 | `transcripttest/` | a fixture archive for tests in this package and `internal/ui`; nothing that ships imports it |
 
 `tests/test_transcript_fixtures.py` refuses a stale world and any date outside the year 2000.
@@ -138,6 +140,39 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
   stored half already refuses — `internal/plugins/README.md` has the defect that shortcut was.
 - **One unreadable `outputs.jsonl` does not fail `Open`**: it is counted at its on-disk size
   against no plugin.
+
+## The L2 search index (v1 Phase 1)
+
+`claudedocs/plan-cairn-v1-event-log.md` §3, §6 Phase 1. `cairn log list | search QUERY | read SESSION`.
+
+- **Single-user instances only.** The routes (`/client/v1/log/{list,search}`) exist only where `cairn-ui`
+  runs `-transcript-single-user` WITH a database (`Store.LogEnabled`); elsewhere the client listener answers
+  them as a path that is no route, before authentication. `log read` is the records route above.
+- **Derived, never a source of truth.** Postgres (`internal/pgstore`, migration 4): one row per indexed UNIT
+  of the ONE classifier — `human-text`, `agent-prompt`, `assistant-text`, `tool-call` (name + input),
+  `tool-result` — each at most `ExcerptBytes` (16 KiB) with its whole size kept; never thinking, bookkeeping,
+  duplicates, runtime, binary. A `CHECK` on the class column states Q3 again. Two `tsvector`s (`english`,
+  `simple`), each GIN-indexed.
+- **Ingest = backfill.** The archive tells the indexer which root committed (`archive.Derived.Committed`,
+  non-blocking); the indexer re-reads each stream from its CURSOR and writes a batch (≤ 500 units / 4 MiB)
+  replacing its keys, the cursor in the same transaction — so a crash re-indexes a suffix and an upload in
+  pieces never duplicates. An opencode unit's later version replaces the earlier rows. The backfill is the same
+  per-root pass over every stored root, in the indexer's own goroutine, rate-limited
+  (`DefaultUnitsPerSecond`), after forgetting the rows of every root the archive no longer holds.
+- **Deletion is inside the one cascade.** `archive.deleteLocked` calls `Derived.Forget` after the journal and
+  before the directory goes; an error fails the deletion. A batch is written under the root's lock
+  (`archive.Hold`), so a deletion cannot land between an indexer's read and its write.
+- **Authorization is the query layer's.** A prefilter selects the caller's OWN sessions (`Viewer.uploaderKey`,
+  the owner arm's spelling); every session a hit or row names is then re-checked through `Store.View`, and a
+  refused one contributes nothing. ⚠ The prefilter is narrower than `View` (no scope arm): a principal who can
+  open somebody else's session cannot search it. A named `session` that cannot be opened is `UnseenBody`.
+- **Ranking is per document** (`ts_rank`, no corpus statistic) and the owner prefilter runs before the limit,
+  so another principal's rows move neither the order nor the page (the Postgres tier pins the rank values).
+- **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
+  by `websearch_to_tsquery` (never spliced), a 5 s statement timeout; the `log` verb also cuts every printed
+  record at 16 KiB.
+- ⚠ **Size: about 15× the archive's gzipped bytes** on a synthetic corpus (15.1× at 20 sessions, 15.8× at 80;
+  roughly 45% GIN, the rest text and the two stored vectors). A synthetic corpus, not a real one.
 
 ## Shapes deliberately NOT declared
 

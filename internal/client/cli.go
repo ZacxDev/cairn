@@ -174,6 +174,12 @@ func Verbs() []Verb {
 		// it prints ANOTHER session's transcript, whose visibility set may hold any scope (decision 3a).
 		{Name: "transcript", Ledger: LedgerAll, Help: "read a stored session transcript: skeleton | records | tool (asks cairn-ui's client listener)",
 			Notes: transcriptNotes, Flags: transcriptVerbFlags(), Run: Transcript},
+		// 🔴 GO-ONLY, DECLARED: L2 search over the stored transcripts (Phase 1 of the v1 event-log
+		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`.
+		// ONE verb with the action as its positional, `transcript`'s shape and for its reason: all three
+		// actions READ. Class `*`, `transcript`'s: it prints other sessions' content. See `log.go`.
+		{Name: "log", Ledger: LedgerAll, Help: "search the stored session transcripts: list | search QUERY | read SESSION (asks cairn-ui's client listener)",
+			Notes: logNotes, Flags: logVerbFlags(), Run: Log},
 	}
 }
 
@@ -287,6 +293,10 @@ func Usage(verb string) string {
 		}
 		if v.Name == "transcript" {
 			b.WriteString("  <action>        (required, positional: " + strings.Join(transcriptActions, ", ") + ")\n")
+		}
+		if v.Name == "log" {
+			b.WriteString("  <action>        (required, positional: " + strings.Join(logActions, ", ") + ")\n")
+			b.WriteString("  <operand>       (search: the QUERY; read: the SESSION)\n")
 		}
 		b.WriteString("\n")
 		b.WriteString(exitLegendText())
@@ -475,6 +485,11 @@ func Parse(argv []string) (Verb, Options, error) {
 	if verb.Name == "search" || verb.Name == "transcript" {
 		positionalsWanted = 1
 	}
+	// `log` takes its action and, for `search` and `read`, ONE operand after it; the verb checks
+	// which action needs which (`log.go`).
+	if verb.Name == "log" {
+		positionalsWanted = -1
+	}
 	var positionals []string
 	// 🔴 `--` ENDS THE FLAGS, AND THE ORACLE HONOURS IT. Measured: `search --scope s -- -h` passes
 	// `-h` through as the QUERY there, where a port that kept scanning for help printed help
@@ -559,6 +574,18 @@ func Parse(argv []string) (Verb, Options, error) {
 			}
 			i++
 			value = argv[i]
+		}
+		// The `log` verb's own flags, kept by name (`log.go`).
+		if verb.Name == "log" {
+			opts.LogFlagsGiven = append(opts.LogFlagsGiven, name)
+			if logOnlyFlags[name] {
+				if opts.LogParams == nil {
+					opts.LogParams = map[string]string{}
+				}
+				opts.LogParams[name] = value
+				i++
+				continue
+			}
 		}
 		// The `transcript` verb's read parameters, collected as the query they become (`transcript.go`).
 		if param, ok := transcriptFlags[name]; ok {
@@ -662,6 +689,17 @@ func Parse(argv []string) (Verb, Options, error) {
 		if !found {
 			return verb, opts, usagef("cairn: %s requires %s", verb.Name, strings.Join(group, " or "))
 		}
+	}
+	if positionalsWanted == -1 {
+		if len(positionals) < 1 || len(positionals) > 2 {
+			return verb, opts, usagef("cairn: %s takes an action and at most one operand, got %d positional argument(s)",
+				verb.Name, len(positionals))
+		}
+		opts.Action = positionals[0]
+		if len(positionals) == 2 {
+			opts.Query = positionals[1]
+		}
+		return verb, opts, nil
 	}
 	if len(positionals) != positionalsWanted {
 		return verb, opts, usagef("cairn: %s takes %d positional argument(s), got %d",

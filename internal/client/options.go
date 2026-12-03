@@ -107,6 +107,13 @@ type Options struct {
 	Action               string
 	TranscriptParams     map[string][]string
 	TranscriptFlagsGiven []string
+
+	// The `log` verb's operands (Phase 1 of the v1 event-log plan): the action is [Options.Action],
+	// a search's query or a read's session is the second positional ([Options.Query]), and every
+	// `log`-only flag is kept by name, with every flag given — so the verb can refuse one its action
+	// does not take.
+	LogParams     map[string]string
+	LogFlagsGiven []string
 }
 
 // Selection is recall's FLAGS mapped onto the reader's arguments.

@@ -1,0 +1,550 @@
+//go:build pgtest
+
+package pgstore_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ZacxDev/cairn/internal/control"
+	"github.com/ZacxDev/cairn/internal/pgstore"
+	"github.com/ZacxDev/cairn/internal/redact"
+	"github.com/ZacxDev/cairn/internal/transcript"
+	"github.com/ZacxDev/cairn/internal/transcript/archive"
+	"github.com/ZacxDev/cairn/internal/transcript/transcripttest"
+	"github.com/ZacxDev/cairn/internal/transcriptwire"
+)
+
+// THE L2 TRANSCRIPT INDEX (migration 4; Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`) against a
+// real server: the class CHECK, the batch write's replace-by-key, the query parser, the RANKING
+// (exit criterion c) and — end to end over a real archive and the real indexer — the deletion cascade
+// (exit criterion b) and the unit count (exit criterion a). Everything is SYNTHETIC: owners
+// `user:usr_pgidx_*`, sessions `s-pgidx-…`, year 2000.
+
+const (
+	pgOwnerA = "user:usr_pgidx_a"
+	pgOwnerB = "user:usr_pgidx_b"
+)
+
+var pgT0 = time.Date(2000, 1, 2, 3, 0, 0, 0, time.UTC)
+
+func unit(key string, n int, class transcript.Class, text string) transcript.IndexUnit {
+	return transcript.IndexUnit{Key: key, Unit: n, Seq: int64(len(key)) + int64(n), At: pgT0, Class: class, Text: text, TextBytes: len(text)}
+}
+
+func pgBatch(root, owner, stream string, through int64, units ...transcript.IndexUnit) transcript.IndexBatch {
+	b := transcript.IndexBatch{Session: transcript.IndexSession{Root: root, Owner: owner, Host: "host-a", Runtime: "claude",
+		Cwd: "/work/" + root, FirstAt: pgT0, LastAt: pgT0}, Stream: stream, Units: units, Through: through}
+	for _, u := range units {
+		if !slices.Contains(b.Keys, u.Key) {
+			b.Keys = append(b.Keys, u.Key)
+		}
+	}
+	return b
+}
+
+func mustApply(t *testing.T, ix *pgstore.TranscriptIndex, b transcript.IndexBatch) {
+	t.Helper()
+	if err := ix.Apply(context.Background(), b); err != nil {
+		t.Fatalf("Apply(%s/%s): %v", b.Session.Root, b.Stream, err)
+	}
+}
+
+func countRows(t *testing.T, db *pgstore.DB, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := db.SQL().QueryRow(query, args...).Scan(&n); err != nil {
+		t.Fatalf("%s: %v", query, err)
+	}
+	return n
+}
+
+// TestTheIndexTableRefusesAClassQ3DoesNotIndex — the class CHECK is Q3 stated by the database: a
+// `thinking` unit cannot be stored, whatever the indexer does. POSITIVE CONTROL: the same batch with a
+// `human-text` unit is stored.
+func TestTheIndexTableRefusesAClassQ3DoesNotIndex(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	for _, class := range []transcript.Class{transcript.Thinking, transcript.Bookkeeping, transcript.Runtime, transcript.Duplicate} {
+		if err := ix.Apply(context.Background(), pgBatch("s-pgidx-check", pgOwnerA, "main", 1, unit("1", 0, class, "a musing"))); err == nil ||
+			!strings.Contains(err.Error(), "check") {
+			t.Errorf("a %s unit was stored (err %v), want the class CHECK's refusal", class, err)
+		}
+	}
+	mustApply(t, ix, pgBatch("s-pgidx-check", pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, "a prompt")))
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units`); n != 1 {
+		t.Fatalf("POSITIVE CONTROL: %d rows after a human-text batch, want 1", n)
+	}
+}
+
+// TestABatchReplacesByKeyAndResolvesAResultsToolAcrossBatches — the write's idempotence and the tool
+// join: re-applying both batches (a crash before the cursor moved) leaves the same rows, the cursor
+// only moves forward, and a Claude result arriving in a LATER batch than its call is indexed under
+// the call's tool.
+func TestABatchReplacesByKeyAndResolvesAResultsToolAcrossBatches(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	call := unit("2", 1, transcript.ToolCall, "Bash\nls")
+	call.Tool, call.CallID = "Bash", "toolu_pg1"
+	result := unit("3", 0, transcript.ToolResult, "alpha beta")
+	result.CallID = "toolu_pg1"
+	one := pgBatch("s-pgidx-tool", pgOwnerA, "main", 2, unit("2", 0, transcript.AssistantText, "running it"), call)
+	two := pgBatch("s-pgidx-tool", pgOwnerA, "main", 3, result)
+	for round := 0; round < 2; round++ {
+		mustApply(t, ix, one)
+		mustApply(t, ix, two)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units WHERE root = 's-pgidx-tool'`); n != 3 {
+		t.Fatalf("%d rows after applying both batches twice, want 3", n)
+	}
+	var tool string
+	if err := db.SQL().QueryRow(`SELECT tool_name FROM transcript_units WHERE class = 'tool-result'`).Scan(&tool); err != nil || tool != "Bash" {
+		t.Fatalf("the result's tool is %q (%v), want its call's Bash", tool, err)
+	}
+	mustApply(t, ix, pgBatch("s-pgidx-tool", pgOwnerA, "main", 1)) // an older cursor
+	if c, err := ix.Cursors(context.Background(), "s-pgidx-tool"); err != nil || c["main"] != 3 {
+		t.Fatalf("the cursor is %v (%v), want main=3 — it never moves back", c, err)
+	}
+}
+
+// rankWorld is owner A's documents: pairwise-distinct term counts for "zircon", so the ranking has a
+// strict order to keep.
+func rankWorld(t *testing.T, ix *pgstore.TranscriptIndex) {
+	t.Helper()
+	texts := []string{
+		"zircon",
+		"zircon zircon and a lot of other words around it so the vector is long",
+		"zircon zircon zircon",
+		"zircon ledger zircon ledger zircon ledger zircon",
+		"a ledger that never names the mineral",
+	}
+	for i, text := range texts {
+		mustApply(t, ix, pgBatch(fmt.Sprintf("s-pgidx-a%d", i), pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, text)))
+	}
+}
+
+func searchA(t *testing.T, ix *pgstore.TranscriptIndex, limit int) []string {
+	t.Helper()
+	hits, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, h := range hits {
+		out = append(out, fmt.Sprintf("%s#%d@%.6f", h.Root, h.Seq, h.Rank))
+	}
+	return out
+}
+
+// TestTheRankingOfOneOwnersHitsIgnoresEveryOtherOwnersRows — EXIT CRITERION (c): owner A's hits — the
+// set, the ORDER and each RANK VALUE — are identical before and after another owner's rows are added,
+// rows chosen to move any corpus statistic (two hundred documents, most repeating the term, some
+// sharing A's exact texts). And at a limit smaller than A's hit count, the page holds A's best hits,
+// not fewer because B's ranked above them.
+//
+// Mutants, each RED here (measured): `s.owner = $2` dropped from the WHERE (B's hits are A's), and
+// `ts_rank` divided by the corpus's match count (every rank value moves).
+func TestTheRankingOfOneOwnersHitsIgnoresEveryOtherOwnersRows(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	rankWorld(t, ix)
+	before, page := searchA(t, ix, 50), searchA(t, ix, 2)
+	if len(before) != 4 {
+		t.Fatalf("INSTRUMENT CONTROL: owner A has %d hits, want 4 (the fifth never names the term): %v", len(before), before)
+	}
+	ranks := map[string]bool{}
+	for _, h := range before {
+		ranks[h[strings.LastIndex(h, "@"):]] = true
+	}
+	if len(ranks) != 4 {
+		t.Fatalf("INSTRUMENT CONTROL: A's ranks are not pairwise distinct (%v), so an order change could hide", before)
+	}
+	for i := 0; i < 200; i++ {
+		text := strings.Repeat("zircon ", 1+i%9) + "padding words"
+		if i%10 == 0 {
+			text = "zircon zircon zircon" // one of A's own texts, under another owner
+		}
+		mustApply(t, ix, pgBatch(fmt.Sprintf("s-pgidx-b%03d", i), pgOwnerB, "main", 1, unit("1", 0, transcript.HumanText, text)))
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units u JOIN transcript_sessions s USING (root) WHERE s.owner = $1`, pgOwnerB); n != 200 {
+		t.Fatalf("INSTRUMENT CONTROL: %d hidden rows, want 200", n)
+	}
+	after, pageAfter := searchA(t, ix, 50), searchA(t, ix, 2)
+	t.Logf("before: %v", before)
+	t.Logf("after:  %v", after)
+	if !slices.Equal(before, after) {
+		t.Errorf("owner A's ranking moved when another owner's rows were added:\n  before %v\n  after  %v", before, after)
+	}
+	if !slices.Equal(page, pageAfter) || len(pageAfter) != 2 {
+		t.Errorf("owner A's first page moved: before %v, after %v", page, pageAfter)
+	}
+}
+
+// TestTheSearchTextIsNeverSQL — injection safety: every hostile string is a QUERY (parsed by
+// `websearch_to_tsquery`, which accepts any input), answered without error, and the tables are intact
+// after. POSITIVE CONTROL: a text holding a quote and a double quote is FOUND by a query naming it, so
+// the parser is not simply matching nothing.
+func TestTheSearchTextIsNeverSQL(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	rankWorld(t, ix)
+	mustApply(t, ix, pgBatch("s-pgidx-quote", pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, `ask O'Brien about the "quoted" zircon`)))
+	rows := countRows(t, db, `SELECT count(*) FROM transcript_units`)
+	for _, q := range []string{
+		`'; DROP TABLE transcript_units; --`, `") OR 1=1 --`, `zircon' OR '1'='1`, `\`, `'`, `"`, `"unterminated`,
+		`!!!`, `& | ! <->`, `zircon:*`, `-zircon`, `zircon or`, `or or or`, `$1`, `%`, `_`, "\x01\x02", "zircon\x00",
+		`(((`, `)))`, strings.Repeat("(", 200), `\u0000`, `E'\\x00'`,
+	} {
+		if _, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: q, Limit: 10}); err != nil {
+			if strings.Contains(q, "\x00") {
+				continue // a NUL never reaches here: `transcript.ParseLogQuery` is upstream, and lib/pq refuses it client-side
+			}
+			t.Errorf("query %q: %v", q, err)
+		}
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units`); n != rows {
+		t.Fatalf("the table holds %d rows after the hostile queries, %d before", n, rows)
+	}
+	hits, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: `O'Brien "quoted"`, Limit: 10})
+	if err != nil || len(hits) != 1 || hits[0].Root != "s-pgidx-quote" {
+		t.Fatalf("POSITIVE CONTROL: a query naming the quoted text found %v (%v)", hits, err)
+	}
+	if !strings.Contains(hits[0].Snippet, "**") {
+		t.Errorf("the snippet %q does not mark the match", hits[0].Snippet)
+	}
+}
+
+// TestSearchAndListFilterAndPage — the filters each narrow (session, cwd prefix, the time window with
+// `until` EXCLUSIVE), and two pages are disjoint and together the whole.
+func TestSearchAndListFilterAndPage(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	for i := 0; i < 6; i++ {
+		u := unit("1", 0, transcript.HumanText, "zircon")
+		u.At = pgT0.Add(time.Duration(i) * time.Hour)
+		b := pgBatch(fmt.Sprintf("s-pgidx-f%d", i), pgOwnerA, "main", 1, u)
+		b.Session.FirstAt, b.Session.LastAt = u.At, u.At
+		if i >= 3 {
+			b.Session.Cwd = "/other/place"
+		}
+		mustApply(t, ix, b)
+	}
+	ctx := context.Background()
+	n := func(q transcript.IndexSearch) int {
+		q.Owner, q.Query = pgOwnerA, "zircon"
+		if q.Limit == 0 {
+			q.Limit = 50
+		}
+		hits, err := ix.Search(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(hits)
+	}
+	for name, tc := range map[string]struct {
+		q    transcript.IndexSearch
+		want int
+	}{
+		"all":                  {transcript.IndexSearch{}, 6},
+		"one session":          {transcript.IndexSearch{Session: "s-pgidx-f2"}, 1},
+		"a cwd prefix":         {transcript.IndexSearch{Cwd: "/other"}, 3},
+		"a prefix, not a LIKE": {transcript.IndexSearch{Cwd: "/work/s-pgidx-f_"}, 0},
+		"since (inclusive)":    {transcript.IndexSearch{Since: pgT0.Add(2 * time.Hour)}, 4},
+		"until (exclusive)":    {transcript.IndexSearch{Until: pgT0.Add(2 * time.Hour)}, 2},
+	} {
+		if got := n(tc.q); got != tc.want {
+			t.Errorf("%s: %d hits, want %d", name, got, tc.want)
+		}
+	}
+	p1, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4})
+	p2, _ := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 4, Offset: 4})
+	seen := map[string]bool{}
+	for _, h := range append(p1, p2...) {
+		seen[h.Root] = true
+	}
+	if len(p1) != 4 || len(p2) != 2 || len(seen) != 6 {
+		t.Errorf("pages of %d and %d covering %d sessions, want 4, 2 and 6", len(p1), len(p2), len(seen))
+	}
+	sessions, err := ix.Sessions(ctx, transcript.IndexList{Owner: pgOwnerA, Limit: 50, Until: pgT0.Add(3 * time.Hour)})
+	if err != nil || len(sessions) != 3 || sessions[0].Root != "s-pgidx-f2" {
+		t.Errorf("sessions before 03:00 are %v (%v), want three, newest (f2) first", sessions, err)
+	}
+	if other, _ := ix.Sessions(ctx, transcript.IndexList{Owner: pgOwnerB, Limit: 50}); len(other) != 0 {
+		t.Errorf("owner B lists %d of owner A's sessions", len(other))
+	}
+}
+
+// TestForgetRemovesEveryRowOfTheRoot — the session row, its units and its cursors, through the
+// foreign keys; another root's rows untouched.
+func TestForgetRemovesEveryRowOfTheRoot(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	for _, root := range []string{"s-pgidx-gone", "s-pgidx-kept"} {
+		mustApply(t, ix, pgBatch(root, pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, "zircon")))
+		mustApply(t, ix, pgBatch(root, pgOwnerA, "subagent:x1", 1, unit("1", 0, transcript.AgentPrompt, "zircon")))
+	}
+	if err := ix.Forget(context.Background(), "s-pgidx-gone"); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"transcript_sessions", "transcript_units", "transcript_index_cursors"} {
+		if n := countRows(t, db, `SELECT count(*) FROM `+table+` WHERE root = 's-pgidx-gone'`); n != 0 {
+			t.Errorf("%s holds %d row(s) of the forgotten root", table, n)
+		}
+		if n := countRows(t, db, `SELECT count(*) FROM `+table+` WHERE root = 's-pgidx-kept'`); n == 0 {
+			t.Errorf("POSITIVE CONTROL: %s holds nothing of the kept root", table)
+		}
+	}
+}
+
+// TestMigrationFourUpgradesAVersionThreeDatabase — the up-path from the deployed schema.
+func TestMigrationFourUpgradesAVersionThreeDatabase(t *testing.T) {
+	db := openTestDBWith(t, pgstore.OpenThroughForTest(3))
+	const tables = `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name LIKE 'transcript\_%'`
+	if n := countRows(t, db, tables); n != 0 {
+		t.Fatalf("a version-3 database already has %d transcript tables", n)
+	}
+	if err := db.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, tables); n != 3 {
+		t.Fatalf("after migrating, %d transcript tables, want 3", n)
+	}
+}
+
+// TestTheTranscriptIndexRollbackRecipeLetsAnOlderBuildStartAndReUpgrades — the recipe on
+// `refuseFromTheFuture` for version 4, in its three steps.
+func TestTheTranscriptIndexRollbackRecipeLetsAnOlderBuildStartAndReUpgrades(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	mustApply(t, pgstore.NewTranscriptIndex(db), pgBatch("s-pgidx-rb", pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, "zircon")))
+	if err := pgstore.OlderBuildRefusalForTest(ctx, db, 3); err == nil {
+		t.Fatal("an older build would START against a version-4 database — the refusal the recipe exists for is gone")
+	}
+	if _, err := db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgstore.OlderBuildRefusalForTest(ctx, db, 3); err != nil {
+		t.Fatalf("after the recipe an older build still refuses: %v", err)
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("re-upgrading over the tables the rollback left: %v", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units`); n != 1 {
+		t.Fatalf("after rollback and re-upgrade, %d unit rows, want the 1 indexed before", n)
+	}
+}
+
+// ---------------------------------------------------------------- end to end: archive → indexer → index
+
+var pgViewer = transcript.Viewer{Principal: control.Principal{Kind: control.KindUser, ID: "usr_pgidx_a"}}
+
+func pgRecheck(t *testing.T) *redact.Redactor {
+	t.Helper()
+	red, err := redact.New(redact.SelfTestKey(41), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return red
+}
+
+// e2eRig is a real archive whose deletion cascade is wired to a real indexer over a real index.
+type e2eRig struct {
+	db *pgstore.DB
+	a  *archive.Archive
+	x  *transcript.Indexer
+	s  *transcript.Store
+}
+
+func newE2E(t *testing.T, now func() time.Time) *e2eRig {
+	t.Helper()
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	x := transcript.NewIndexer(ix, 0, func(line string) { t.Log(line) })
+	a, err := archive.Open(archive.Config{Dir: t.TempDir(), Retention: transcripttest.Retention, Quota: 1 << 30,
+		Recheck: pgRecheck(t), Now: now, Derived: x})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := transcript.NewStore(a, t.TempDir()).WithPolicy(transcript.Policy{SingleUser: true}).WithIndex(ix)
+	return &e2eRig{db: db, a: a, x: x, s: s}
+}
+
+func (r *e2eRig) index(t *testing.T, roots ...string) {
+	t.Helper()
+	for _, root := range roots {
+		if err := r.x.IndexRoot(context.Background(), r.s, root); err != nil {
+			t.Fatalf("indexing %s: %v", root, err)
+		}
+	}
+}
+
+func (r *e2eRig) rows(t *testing.T, root string) map[string]int {
+	t.Helper()
+	out := map[string]int{}
+	for _, table := range []string{"transcript_sessions", "transcript_units", "transcript_index_cursors"} {
+		out[table] = countRows(t, r.db, `SELECT count(*) FROM `+table+` WHERE root = $1`, root)
+	}
+	return out
+}
+
+var e2eRecords = []string{
+	`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/work/alpha","message":{"role":"user","content":"find the zircon ledger"}}`,
+	`{"type":"assistant","timestamp":"2000-01-02T03:00:01Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"a private musing","signature":"c2ln"},{"type":"text","text":"looking for the zircon ledger"},{"type":"tool_use","id":"toolu_e2e1","name":"Grep","input":{"pattern":"zircon"}}]}}`,
+	`{"type":"user","timestamp":"2000-01-02T03:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_e2e1","content":"ledger.md: zircon"}]},"toolUseResult":{"stdout":"ledger.md: zircon"}}`,
+	`{"type":"attachment","attachment":{"type":"hook_success"}}`,
+}
+
+// TestEveryToolAnswersTheOneMissForADeletedSessionAndItsRowsAreGone — EXIT CRITERION (b) against the
+// real index: for the owner's delete, a withdrawal and the retention sweep, the session's rows leave
+// ALL THREE tables in the cascade, and search, list (each naming the session) and the records route
+// `log read` asks all answer `transcriptwire.UnseenBody` — the same body as a session never stored.
+// RED with the cascade's `Derived.Forget` call removed (measured: 1 session, 4 unit and 1 cursor row
+// left in each case).
+func TestEveryToolAnswersTheOneMissForADeletedSessionAndItsRowsAreGone(t *testing.T) {
+	ask := func(t *testing.T, r *e2eRig, route string, q url.Values) (int, string) {
+		t.Helper()
+		var code int
+		var body []byte
+		var err error
+		if route == transcriptwire.RouteRecords {
+			code, body, err = r.s.Answer(pgViewer, route, q)
+		} else {
+			code, body, err = r.s.AnswerLog(context.Background(), pgViewer, route, q)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return code, string(body)
+	}
+	for _, how := range []string{"owner-delete", "withdrawn", "retention"} {
+		t.Run(how, func(t *testing.T) {
+			clock := transcripttest.Clock
+			r := newE2E(t, func() time.Time { return clock })
+			for _, root := range []string{"s-pgidx-gone", "s-pgidx-kept"} {
+				transcripttest.Append(t, r.a, transcripttest.Session{Root: root, Owner: pgOwnerA}, "main", e2eRecords)
+			}
+			r.index(t, "s-pgidx-gone", "s-pgidx-kept")
+			if got := r.rows(t, "s-pgidx-gone"); got["transcript_units"] != 4 || got["transcript_sessions"] != 1 {
+				t.Fatalf("INSTRUMENT CONTROL: before the deletion the session's rows are %v", got)
+			}
+			if code, body := ask(t, r, transcriptwire.RouteLogSearch, url.Values{"q": {"zircon"}, "session": {"s-pgidx-gone"}}); code != 200 ||
+				!strings.Contains(body, "s-pgidx-gone") {
+				t.Fatalf("INSTRUMENT CONTROL: before the deletion its search answers %d %s", code, body)
+			}
+			switch how {
+			case "owner-delete":
+				owner := transcript.Viewer{Principal: pgViewer.Principal}
+				if ok, err := r.s.Delete(owner, "s-pgidx-gone"); !ok || err != nil {
+					t.Fatalf("delete: %v %v", ok, err)
+				}
+			case "withdrawn":
+				if ok, err := r.a.Withdraw(archive.Uploader{Owner: pgOwnerA, Host: transcripttest.Host}, "s-pgidx-gone"); !ok || err != nil {
+					t.Fatalf("withdraw: %v %v", ok, err)
+				}
+			case "retention":
+				clock = clock.Add(transcripttest.Retention)
+				transcripttest.Append(t, r.a, transcripttest.Session{Root: "s-pgidx-kept", Owner: pgOwnerA}, "main",
+					[]string{`{"type":"user","message":{"role":"user","content":"still here"}}`})
+				clock = clock.Add(time.Hour)
+				if swept, err := r.a.Sweep(); err != nil || !slices.Equal(swept, []string{"s-pgidx-gone"}) {
+					t.Fatalf("the sweep deleted %v (%v)", swept, err)
+				}
+			}
+			if got := r.rows(t, "s-pgidx-gone"); got["transcript_sessions"]+got["transcript_units"]+got["transcript_index_cursors"] != 0 {
+				t.Errorf("after %s the index still holds %v for the session", how, got)
+			}
+			for name, q := range map[string]struct {
+				route string
+				q     url.Values
+			}{
+				"search":       {transcriptwire.RouteLogSearch, url.Values{"q": {"zircon"}, "session": {"s-pgidx-gone"}}},
+				"list":         {transcriptwire.RouteLogList, url.Values{"session": {"s-pgidx-gone"}}},
+				"read":         {transcriptwire.RouteRecords, url.Values{"session": {"s-pgidx-gone"}, "view": {"raw"}}},
+				"never-stored": {transcriptwire.RouteLogSearch, url.Values{"q": {"zircon"}, "session": {"s-pgidx-never"}}},
+				"read, never":  {transcriptwire.RouteRecords, url.Values{"session": {"s-pgidx-never"}}},
+			} {
+				if code, body := ask(t, r, q.route, q.q); code != http.StatusNotFound || body != transcriptwire.UnseenBody {
+					t.Errorf("%s: %d %q, want 404 %q", name, code, body, transcriptwire.UnseenBody)
+				}
+			}
+			if code, body := ask(t, r, transcriptwire.RouteLogSearch, url.Values{"q": {"zircon"}}); code != 200 ||
+				strings.Contains(body, "s-pgidx-gone") || !strings.Contains(body, "s-pgidx-kept") {
+				t.Errorf("an unfiltered search answers %d %s — want the kept session only", code, body)
+			}
+		})
+	}
+}
+
+// TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking — EXIT CRITERION (a) against the real index,
+// on a Claude Code session with a subagent and an opencode session shipped twice (a part changed): per
+// stream, the rows equal the classifier's indexed-class units counted by hand, and no row holds the
+// thinking text. (The whole synthetic world is counted against the in-memory index in
+// `internal/transcript`, which reads the generator's file; this is the same relationship through the
+// SQL.)
+func TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking(t *testing.T) {
+	r := newE2E(t, func() time.Time { return transcripttest.Clock })
+	cc := transcripttest.Session{Root: "s-pgidx-cc", Owner: pgOwnerA}
+	transcripttest.Append(t, r.a, cc, "main", e2eRecords)
+	transcripttest.Append(t, r.a, cc, "subagent:a1", []string{
+		`{"type":"user","isSidechain":true,"message":{"role":"user","content":"the parent's zircon prompt"}}`,
+		`{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`})
+	oc := transcripttest.Session{Root: "ses_pgidxoc01", Owner: pgOwnerA, Runtime: "opencode"}
+	transcripttest.Append(t, r.a, oc, "main", []string{
+		`{"id":"ses_pgidxoc01","directory":"/work/beta"}`,
+		`{"id":"msg_u1","role":"user","time":{"created":946782000000}}`,
+		`{"id":"prt_1","messageID":"msg_u1","type":"text","text":"zircon in opencode"}`,
+		`{"id":"msg_a1","role":"assistant"}`,
+		`{"id":"prt_2","messageID":"msg_a1","type":"reasoning","text":"a private musing"}`,
+		`{"id":"prt_3","messageID":"msg_a1","type":"tool","tool":"bash","callID":"c1","state":{"status":"running","input":{"command":"ls"}}}`,
+	}, "info@01", "msg:msg_u1@01", "prt:prt_1@01", "msg:msg_a1@01", "prt:prt_2@01", "prt:prt_3@01")
+	r.index(t, "s-pgidx-cc", "ses_pgidxoc01")
+	transcripttest.Append(t, r.a, oc, "main", []string{
+		`{"id":"prt_3","messageID":"msg_a1","type":"tool","tool":"bash","callID":"c1","state":{"status":"completed","input":{"command":"ls"},"output":"zircon.txt"}}`,
+	}, "prt:prt_3@02")
+	r.index(t, "ses_pgidxoc01")
+	// An upload of bookkeeping alone: a batch with no keys, which only moves the cursor.
+	transcripttest.Append(t, r.a, cc, "main", []string{`{"type":"attachment","attachment":{"type":"hook_success"}}`})
+	r.index(t, "s-pgidx-cc")
+	if c, err := pgstore.NewTranscriptIndex(r.db).Cursors(context.Background(), "s-pgidx-cc"); err != nil || c["main"] != 5 {
+		t.Fatalf("after a bookkeeping-only upload the cursor is %v (%v), want main=5", c, err)
+	}
+	want := map[string]int{
+		"s-pgidx-cc/main":        4, // the prompt, the text, the call, the result (the thinking block is not one)
+		"s-pgidx-cc/subagent:a1": 2, // the parent's prompt, the subagent's text
+		"ses_pgidxoc01/main":     3, // the user text, the call, the result (the reasoning part is not one)
+	}
+	for key, n := range want {
+		root, stream, _ := strings.Cut(key, "/")
+		got := countRows(t, r.db, `SELECT count(*) FROM transcript_units WHERE root = $1 AND stream = $2`, root, stream)
+		t.Logf("%s: classifier=%d index=%d", key, n, got)
+		if got != n {
+			t.Errorf("%s holds %d rows, the classifier says %d", key, got, n)
+		}
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM transcript_units WHERE text LIKE '%private musing%'`); n != 0 {
+		t.Errorf("%d rows hold thinking text", n)
+	}
+	var result string
+	if err := r.db.SQL().QueryRow(`SELECT text FROM transcript_units WHERE root = 'ses_pgidxoc01' AND class = 'tool-result'`).Scan(&result); err != nil ||
+		result != "zircon.txt" {
+		t.Errorf("the opencode result reads %q (%v), want its LAST version's output", result, err)
+	}
+	body, err := r.s.Search(context.Background(), pgViewer, transcript.LogQuery{Query: "zircon", Limit: 50})
+	if err != nil || len(body.Hits) == 0 {
+		t.Fatalf("the store's search found %v (%v)", body, err)
+	}
+	for _, h := range body.Hits {
+		if h.Kind == "tool-result" && h.Session == "s-pgidx-cc" && h.Tool != "Grep" {
+			t.Errorf("the Claude result is indexed under tool %q, want its call's Grep", h.Tool)
+		}
+		if h.Cwd == "" {
+			t.Errorf("hit %s #%d carries no cwd", h.Session, h.Seq)
+		}
+	}
+}
