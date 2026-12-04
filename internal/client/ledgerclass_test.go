@@ -96,7 +96,7 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		// L2 search (Phase 1 of the v1 event-log plan): a served search prints OTHER sessions' content,
 		// `transcript`'s class and for its reason.
 		"log": func(string) probe {
-			return probe{"transcript", []string{"log", "search", "zircon"}, "", nil}
+			return probe{"transcript", []string{"log", "search", "zircon", "--all-repos"}, "", nil}
 		},
 	}
 	// `arcs --check` is a MODE of `arcs`, not a verb: probed beside it, under the same class.

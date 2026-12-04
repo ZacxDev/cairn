@@ -64,8 +64,8 @@ func TestTheBinaryBackfillsSearchesAndForgetsOnASingleUserInstance(t *testing.T)
 		t.Fatalf("a single-user child with a database does not announce search:\n%s", c.out.String())
 	}
 	m := clientAPIRoutes.FindStringSubmatch(c.out.String())
-	if m == nil || m[2] != "9" {
-		t.Fatalf("the client listener does not announce its 9 routes (the 7 plus search's 2):\n%s", c.out.String())
+	if m == nil || m[2] != "11" {
+		t.Fatalf("the client listener does not announce its 11 routes (the 7 plus search's 2, GET and POST):\n%s", c.out.String())
 	}
 	base := "http://" + m[1]
 	search := base + transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch + "?q=zircon"
@@ -80,6 +80,18 @@ func TestTheBinaryBackfillsSearchesAndForgetsOnASingleUserInstance(t *testing.T)
 	}
 	if got.status != http.StatusOK || !strings.Contains(got.body, `"session":"s-e2e-0001"`) || !strings.Contains(got.body, `"cwd":"/work/alpha"`) {
 		t.Fatalf("the backfill never made the stored session searchable: %d %s", got.status, got.body)
+	}
+	// `cairn log`'s repo scope, through the real listener and the real SQL: POSTed as a form, the
+	// session's own directory keeps it and is echoed; a directory whose NAME merely starts the same
+	// keeps nothing.
+	searchPath := transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch
+	if got := call(t, base, http.MethodPost, searchPath, capiTokAgentA, "q=zircon&cwd_under=%2Fwork%2Falpha"); got.status != http.StatusOK ||
+		!strings.Contains(got.body, `"session":"s-e2e-0001"`) || !strings.Contains(got.body, `"cwd_under":["/work/alpha"]`) {
+		t.Fatalf("a POSTed search under the session's directory answered %d %s", got.status, got.body)
+	}
+	if got := call(t, base, http.MethodPost, searchPath, capiTokAgentA, "q=zircon&cwd_under=%2Fwork%2Falp"); got.status != http.StatusOK ||
+		strings.Contains(got.body, `"session":"s-e2e-0001"`) {
+		t.Fatalf("a POSTed search under a string-prefix sibling answered %d %s", got.status, got.body)
 	}
 
 	req, _ := http.NewRequest(http.MethodPost, "http://"+c.workerAddr(t)[1]+"/capture/v1/sessions/s-e2e-0001/withdraw", nil)
