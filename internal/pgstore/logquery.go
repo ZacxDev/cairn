@@ -265,7 +265,9 @@ type LogQueryProvisioning struct {
 	Role, Password string
 	// Owner is the ONE uploader key (`<kind>:<id>`) the views serve — `-worker-owner`.
 	Owner string
-	// MainRole is the role `cairn-ui` runs as, granted back every function revoked from PUBLIC. REQUIRED.
+	// MainRole is the role `cairn-ui` runs as, granted back every function revoked from PUBLIC. REQUIRED,
+	// and it must be the OWNER of `schema_migrations` (the role that applied the schema), or provisioning
+	// refuses, naming the owner.
 	//
 	// 🔴 THERE IS NO DEFAULT, AND THE ONE THERE WAS IS WHY (#328 audit round 1, measured on 18.6). It
 	// defaulted to the provisioning connection's `session_user` — which this mode requires to be a
@@ -365,6 +367,24 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) 
 		return err
 	}
 	mainRole := p.MainRole
+	// 🔴 THE MAIN ROLE MUST BE THE ROLE `cairn-ui` RUNS AS, AND THAT IS CHECKED, NOT TRUSTED (#328 audit round
+	// 2): naming an existing WRONG role (the admin) granted the revoked functions to it, and a non-superuser
+	// `cairn-ui` then died 78/42501 on its migration lock. `cairn-ui` applies the schema as itself, so the
+	// role that OWNS `schema_migrations` is the role it runs as; anything else is refused, naming the owner.
+	var ledgerOwner sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT pg_get_userbyid(c.relowner) FROM pg_class c
+		WHERE c.oid = to_regclass('schema_migrations')`).Scan(&ledgerOwner); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("pgstore: provisioning the query role: reading the schema's owner: %w", err)
+	}
+	if !ledgerOwner.Valid {
+		return fmt.Errorf("%w: there is no schema_migrations table; start cairn-ui against this database first, as "+
+			"the role it runs as", ErrSchemaNotMigrated)
+	}
+	if ledgerOwner.String != mainRole {
+		return fmt.Errorf("pgstore: provisioning the query role: the main role %q is not the role cairn-ui runs as — "+
+			"schema_migrations is owned by %q, the role that applied the schema. Name that role as the main role. "+
+			"Nothing was changed", mainRole, ledgerOwner.String)
+	}
 	// 🔴 NEVER TAKE OVER A ROLE THIS MODE DID NOT CREATE. Roles are CLUSTER-wide and the statements below
 	// rewrite one (NOINHERIT, a connection limit, read-only defaults, a new password): a query DSN naming
 	// `cairn-ui`'s own login, or any other role, was measured being rewritten and the run answering 0

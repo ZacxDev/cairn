@@ -220,7 +220,8 @@ the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healin
   - it creates or repairs the role, its settings and its grants, and DROPS roles it created earlier under other
     names (they carry its `COMMENT ON ROLE` mark);
   - it revokes TEMP and the deny list from PUBLIC, and GRANTS them back to the main role — the role `cairn-ui`
-    runs as, named by **`-log-query-main-role`, which is REQUIRED** (no default: the admin user is a superuser,
+    runs as, named by **`-log-query-main-role`, which is REQUIRED and must OWN `schema_migrations`** — the role
+    that applied the schema; any other is refused, naming the owner (no default: the admin user is a superuser,
     and granting to it left a non-superuser `cairn-ui` without `set_config` and its migration lock) — so
     `cairn-ui` never needs to be a superuser;
   - it REFUSES a query-role name that already exists without its own mark for this database (it would

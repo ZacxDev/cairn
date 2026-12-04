@@ -141,6 +141,11 @@ var (
 // variable so the re-exec'd test child can shorten it.
 var logQueryRecheckEvery = 60 * time.Second
 
+// logQueryLabelTimeout bounds the AVAILABLE line's server read (`queryWhere`), like every other read the
+// loop makes: without it a connect that hangs between open and the label stalled the loop until TCP gave
+// up (#328 audit round 2). A variable so the plain tier can shorten it.
+var logQueryLabelTimeout = dbConnectTimeout
+
 // logQueryConn is what the gate serves through: a verified `*pgstore.LogQuerier` in production, a fake in
 // the plain tier (so the gate's loop is tested without a server).
 type logQueryConn interface {
@@ -202,10 +207,14 @@ func (g *logQueryGate) Query(ctx context.Context, stmt string, maxRows, maxBytes
 	ans, err := q.Query(ctx, stmt, maxRows, maxBytes)
 	var refused *transcript.QueryRefusal
 	if err != nil && !errors.As(err, &refused) && ctx.Err() == nil {
-		g.set(nil, "the query connection failed: "+err.Error())
-		select {
-		case g.failed <- struct{}{}:
-		default:
+		// 🔴 ONLY IF `q` IS STILL THE SERVING QUERIER: a periodic re-check may have closed it while this
+		// statement ran, and its failure ("sql: database is closed") must neither overwrite the re-check's
+		// reason nor leave a stale wake that makes the next querier reconnect for nothing.
+		if g.fail(q, "the query connection failed: "+err.Error()) {
+			select {
+			case g.failed <- struct{}{}:
+			default:
+			}
 		}
 		return transcript.QueryAnswer{}, &transcript.QueryUnavailable{Reason: g.state()}
 	}
@@ -224,6 +233,27 @@ func (g *logQueryGate) set(q logQueryConn, reason string) {
 	old, oldReason := g.q, g.reason
 	g.q, g.reason = q, reason
 	g.mu.Unlock()
+	g.changed(old, oldReason, q, reason)
+}
+
+// fail makes the gate unavailable for `reason` ONLY while `expect` is still the serving querier — a
+// compare-and-set, so a query that outlived its querier cannot speak for its successor (or for the
+// re-check that closed it). It answers whether it changed anything.
+func (g *logQueryGate) fail(expect logQueryConn, reason string) bool {
+	g.mu.Lock()
+	if g.q != expect {
+		g.mu.Unlock()
+		return false
+	}
+	old, oldReason := g.q, g.reason
+	g.q, g.reason = nil, reason
+	g.mu.Unlock()
+	g.changed(old, oldReason, nil, reason)
+	return true
+}
+
+// changed closes a replaced querier and logs the transition, once.
+func (g *logQueryGate) changed(old logQueryConn, oldReason string, q logQueryConn, reason string) {
 	if old != nil && old != q {
 		old.Close()
 	}
@@ -251,7 +281,10 @@ func (g *logQueryGate) run(ctx context.Context) {
 			return
 		}
 		if err == nil {
-			g.set(q, "served "+queryWhere(q, ctx))
+			label, cancel := context.WithTimeout(ctx, logQueryLabelTimeout)
+			where := queryWhere(q, label)
+			cancel()
+			g.set(q, "served "+where)
 			wait = logQueryRetryInitial
 			if err = g.serve(ctx, q); ctx.Err() != nil {
 				return

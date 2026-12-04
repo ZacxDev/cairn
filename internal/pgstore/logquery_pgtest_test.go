@@ -881,6 +881,10 @@ func TestTheMainRoleKeepsEveryRevokedFunction(t *testing.T) {
 		}
 		t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP OWNED BY ` + role + `; DROP ROLE IF EXISTS ` + role) })
 	}
+	// The main role is the role that applied the schema: provisioning checks it owns `schema_migrations`.
+	if _, err := r.db.SQL().Exec(`ALTER TABLE schema_migrations OWNER TO ` + mainRole); err != nil {
+		t.Fatal(err)
+	}
 	if err := pgstore.ProvisionLogQueryRole(ctx, r.db, pgstore.LogQueryProvisioning{Role: r.role, Password: r.password,
 		Owner: sqlOwnerA, MainRole: mainRole}); err != nil {
 		t.Fatal(err)
@@ -1068,6 +1072,22 @@ func TestOpenForProvisioningNeverMigrates(t *testing.T) {
 		}
 		t.Fatalf("an unmigrated database: %v, want ErrSchemaNotMigrated", err)
 	}
+	// ProvisionLogQueryRole called DIRECTLY on an unmigrated database (no OpenForProvisioning in front) also
+	// refuses as unmigrated — it reads the schema's owner from schema_migrations, which is not there.
+	raw, err := pgstore.OpenWithoutMigratingForTest(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adminUser string
+	if err := raw.SQL().QueryRow(`SELECT current_user`).Scan(&adminUser); err != nil {
+		t.Fatal(err)
+	}
+	err = pgstore.ProvisionLogQueryRole(ctx, raw, pgstore.LogQueryProvisioning{Role: "cq_unmig_" + randomHex(t, 4),
+		Password: "pw", Owner: sqlOwnerA, MainRole: adminUser})
+	raw.Close()
+	if !errors.Is(err, pgstore.ErrSchemaNotMigrated) {
+		t.Errorf("provisioning an unmigrated database directly: %v, want ErrSchemaNotMigrated", err)
+	}
 	probe, err := sql.Open(pgstore.DriverName, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -1087,4 +1107,30 @@ func TestOpenForProvisioningNeverMigrates(t *testing.T) {
 		t.Fatalf("POSITIVE CONTROL: a migrated database is refused: %v", err)
 	}
 	db.Close()
+}
+
+// TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema — #328 audit round 2: naming an EXISTING but WRONG
+// main role (measured with the admin) granted the revoked functions to it, and a non-superuser `cairn-ui`
+// then died 78/42501. The main role must own `schema_migrations` (the role that applied the schema); any
+// other is refused, the error naming the actual owner, and no query role is created. POSITIVE CONTROL: the
+// owner itself provisions.
+func TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema(t *testing.T) {
+	r := newSQLRig(t)
+	wrong, other := "cq_wrong_"+randomHex(t, 4), "cq_q_"+randomHex(t, 4)
+	if _, err := r.db.SQL().Exec(`CREATE ROLE ` + wrong + ` LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP OWNED BY ` + wrong + `; DROP ROLE IF EXISTS ` + wrong) })
+	err := pgstore.ProvisionLogQueryRole(context.Background(), r.db, pgstore.LogQueryProvisioning{Role: other,
+		Password: "pw", Owner: sqlOwnerA, MainRole: wrong})
+	want := `schema_migrations is owned by "` + r.admin + `"`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("provisioning for main role %s (not the schema's owner) answered %v, want a refusal naming %q", wrong, err, want)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, other); n != 0 {
+		t.Errorf("the refused run created %s", other)
+	}
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Errorf("POSITIVE CONTROL: the schema's owner (%s) as the main role is refused: %v", r.admin, err)
+	}
 }

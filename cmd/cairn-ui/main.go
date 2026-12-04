@@ -353,11 +353,12 @@ func main() {
 			"A physical standby receives the result by replication")
 	logQueryMainRole := flag.String(flagLogQueryMainRole, "",
 		"REQUIRED with -"+flagProvisionLogQuery+": the role cairn-ui RUNS AS (the user in its own -db-dsn), granted "+
-			"back every function provisioning revokes from PUBLIC. No default: -db-dsn in that mode is a superuser, "+
-			"which is never the right answer")
+			"back every function provisioning revokes from PUBLIC. It must OWN schema_migrations (the role that applied "+
+			"the schema), or provisioning refuses and names the owner. No default: -db-dsn in that mode is a superuser")
 	logQueryAllowShared := flag.Bool(flagLogQueryAllowShared, false,
-		"accept a $"+EnvUILogQueryDSN+" that reaches the SAME server as -db-dsn. Without it that refuses to start: a "+
-			"statement's memory is bounded by nothing, so the SQL route belongs on an isolated standby")
+		"accept a $"+EnvUILogQueryDSN+" that reaches the SAME server as -db-dsn. Without it the SQL verb stays "+
+			"UNAVAILABLE (503, logged; cairn-ui otherwise serves): a statement's memory is bounded by nothing, so the "+
+			"SQL route belongs on an isolated standby")
 	dbDSN := flag.String("db-dsn", dsnDefault,
 		"PostgreSQL connection string for the session and invite tables; without one, sessions live in "+
 			"-session-file and no invitation can be held (prefer $"+EnvUIDatabase+": a flag value is in argv)")

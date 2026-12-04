@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -83,12 +84,21 @@ func TestTheGateAnswersUnavailableAndLogsOncePerChange(t *testing.T) {
 type fakeQueryConn struct {
 	mu     sync.Mutex
 	closed bool
+	// query, when set, replaces the default answer; identity likewise.
+	query    func(context.Context) (transcript.QueryAnswer, error)
+	identity func(context.Context) (pgstore.ServerIdentity, error)
 }
 
-func (f *fakeQueryConn) Query(context.Context, string, int, int) (transcript.QueryAnswer, error) {
+func (f *fakeQueryConn) Query(ctx context.Context, _ string, _, _ int) (transcript.QueryAnswer, error) {
+	if f.query != nil {
+		return f.query(ctx)
+	}
 	return transcript.QueryAnswer{Rows: nil}, nil
 }
-func (f *fakeQueryConn) Identity(context.Context) (pgstore.ServerIdentity, error) {
+func (f *fakeQueryConn) Identity(ctx context.Context) (pgstore.ServerIdentity, error) {
+	if f.identity != nil {
+		return f.identity(ctx)
+	}
 	return pgstore.ServerIdentity{SystemID: "7300000000000000003", InRecovery: true}, nil
 }
 func (f *fakeQueryConn) Close() error { f.mu.Lock(); f.closed = true; f.mu.Unlock(); return nil }
@@ -181,6 +191,111 @@ func TestAServingGateReChecksOnItsIntervalAndClosesOnAFailure(t *testing.T) {
 	for _, d := range asked {
 		if d != time.Hour && d != 60*time.Second {
 			t.Errorf("the serving gate asked its clock for %s, want the 60 s re-check", d)
+		}
+	}
+}
+
+// TestAQueryThatOutlivesItsQuerierDoesNotSpeakForTheGate — #328 audit round 2: a statement in flight on a
+// querier that a failing re-check has just CLOSED fails ("sql: database is closed"). That failure must not
+// overwrite the re-check's reason, and must not leave a stale wake (which made the next querier reconnect
+// for nothing). POSITIVE CONTROL: the same failure on the querier that IS serving does close the gate and
+// wake the loop — so the compare is what decides, not a dropped failure path.
+func TestAQueryThatOutlivesItsQuerierDoesNotSpeakForTheGate(t *testing.T) {
+	defer func(a, b time.Duration) { logQueryRetryInitial, logQueryRetryCap = a, b }(logQueryRetryInitial, logQueryRetryCap)
+	logQueryRetryInitial, logQueryRetryCap = time.Hour, time.Hour
+	release, entered := make(chan struct{}), make(chan struct{}, 1)
+	conn := &fakeQueryConn{}
+	conn.query = func(context.Context) (transcript.QueryAnswer, error) {
+		entered <- struct{}{}
+		<-release
+		return transcript.QueryAnswer{}, errors.New("sql: database is closed")
+	}
+	tick := make(chan time.Time)
+	g := newLogQueryGate("user:usr_gate", func(context.Context) (logQueryConn, error) { return conn, nil },
+		func(context.Context, logQueryConn) error { return errors.New("no privilege on any relation") }, func(string) {})
+	g.after = func(d time.Duration) <-chan time.Time {
+		if d == time.Hour {
+			return nil
+		}
+		return tick
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { g.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		g.mu.Lock()
+		up := g.q != nil
+		g.mu.Unlock()
+		if up {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the gate never served")
+		}
+	}
+	queried := make(chan error, 1)
+	go func() { _, err := g.Query(context.Background(), "SELECT 1", 1, 1); queried <- err }()
+	<-entered
+	select {
+	case tick <- time.Now():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the serving gate never waited on its re-check clock")
+	}
+	for deadline := time.Now().Add(5 * time.Second); !conn.isClosed(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the failing re-check never closed the querier")
+		}
+	}
+	close(release)
+	<-queried
+	if r := g.state(); !strings.Contains(r, "re-verification while serving failed") {
+		t.Errorf("a query on the CLOSED querier overwrote the gate's reason: %q", r)
+	}
+	if n := len(g.failed); n != 0 {
+		t.Errorf("a query on the CLOSED querier left %d stale wake(s)", n)
+	}
+	// POSITIVE CONTROL, on a gate whose serving querier is the one that fails.
+	live := &fakeQueryConn{query: func(context.Context) (transcript.QueryAnswer, error) {
+		return transcript.QueryAnswer{}, errors.New("connection reset")
+	}}
+	g2 := newLogQueryGate("user:usr_gate", nil, nil, func(string) {})
+	g2.set(live, "served")
+	if _, err := g2.Query(context.Background(), "SELECT 1", 1, 1); err == nil || !strings.Contains(g2.state(), "connection reset") || len(g2.failed) != 1 {
+		t.Errorf("POSITIVE CONTROL: the SERVING querier's failure: err %v, reason %q, wakes %d; want closed, reason, one wake",
+			err, g2.state(), len(g2.failed))
+	}
+}
+
+// TestTheAvailableLabelIsBounded — #328 audit round 2: the AVAILABLE line's server read (`queryWhere`) ran
+// on the loop's unbounded context, so a connect that hung there stalled the gate until TCP gave up. It is
+// bounded by [logQueryLabelTimeout] now: a querier whose identity read never answers still comes up,
+// labelled "unidentified", within that bound.
+func TestTheAvailableLabelIsBounded(t *testing.T) {
+	defer func(d time.Duration) { logQueryLabelTimeout = d }(logQueryLabelTimeout)
+	logQueryLabelTimeout = 20 * time.Millisecond
+	conn := &fakeQueryConn{identity: func(ctx context.Context) (pgstore.ServerIdentity, error) {
+		<-ctx.Done()
+		return pgstore.ServerIdentity{}, ctx.Err()
+	}}
+	var mu sync.Mutex
+	var lines []string
+	g := newLogQueryGate("user:usr_gate", func(context.Context) (logQueryConn, error) { return conn, nil },
+		func(context.Context, logQueryConn) error { return nil }, func(l string) { mu.Lock(); lines = append(lines, l); mu.Unlock() })
+	g.after = func(time.Duration) <-chan time.Time { return nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { g.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		mu.Lock()
+		got := slices.Clone(lines)
+		mu.Unlock()
+		if len(got) == 1 && strings.Contains(got[0], "AVAILABLE") && strings.Contains(got[0], "on an unidentified server") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a hanging identity read: logged %q after 3 s, want the AVAILABLE line labelled unidentified", got)
 		}
 	}
 }

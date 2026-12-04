@@ -477,6 +477,17 @@ func TestProvisioningKeepsANonSuperuserMainRoleWorking(t *testing.T) {
 		t.Fatalf("without -%s: exit %d, main role lost %q; want exit %d naming the flag and nothing lost:\n%s",
 			flagLogQueryMainRole, code, lost, exitConfig, out)
 	}
+	// #328 audit round 2: an EXISTING but WRONG main role — the admin, the old default's value — must be
+	// refused too (exit 78, naming the schema's real owner), and the main role must have lost nothing.
+	var adminUser string
+	if err := admin.QueryRow(`SELECT current_user`).Scan(&adminUser); err != nil {
+		t.Fatal(err)
+	}
+	code, out = runProvisionMode(t, dsn, queryDSN, owner, adminUser)
+	if lost := mainWorks(); code != exitConfig || !strings.Contains(out, `schema_migrations is owned by "`+mainRole+`"`) || len(lost) != 0 {
+		t.Fatalf("with the WRONG -%s %s: exit %d, main role lost %q; want exit %d naming the owner %s and nothing lost:\n%s",
+			flagLogQueryMainRole, adminUser, code, lost, exitConfig, mainRole, out)
+	}
 	if code, out := runProvisionMode(t, dsn, queryDSN, owner, mainRole); code != 0 {
 		t.Fatalf("with -%s %s: exit %d:\n%s", flagLogQueryMainRole, mainRole, code, out)
 	}

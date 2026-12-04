@@ -201,6 +201,8 @@ DECLARED_TESTS = {
         "TestProvisioningRefusesToTakeOverARoleItDidNotCreate",
         "TestProvisioningNeedsTheMainRole",
         "TestOpenForProvisioningNeverMigrates",
+        # #328 audit round 2: the main role must own schema_migrations.
+        "TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema",
     },
     "internal/pgstore/export_logquery_pgtest_test.go": set(),
     "cmd/cairn-ui/logquery_pgtest_test.go": {
