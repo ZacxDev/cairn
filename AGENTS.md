@@ -62,8 +62,7 @@ every session pays both before doing anything, and the prose rule above did not 
 in one session (the measured curve is in the test).
 `tests/test_agent_instructions_weight.py` owns the ceiling and the working margin and prints WHAT to
 evict and WHERE on failure. Never satisfy it by deleting a claim or narrowing a rule: history goes
-to `tests/parity/README.md` or `tests/conformance/README.md`, which are read on demand and therefore
-free.
+to `tests/conformance/README.md` or a package README, which are read on demand and therefore free.
 
 ## Evidence rules
 
@@ -85,207 +84,87 @@ These are the house style, and they are why the guards here are worth trusting:
 
 | path | what |
 |---|---|
-| `cairn` | the PYTHON client CLI and the ORACLE — every verb `cairn -verbs` prints; do not hand-list them here, a hand-list here silently omitted one for a whole phase |
-| `lib/` | the Python reader: cache resolution, recall rendering, scope/ref resolution, doctor |
-| `server/` | the pod: `server.py`, `Dockerfile`, `seed.sh`, `verify-byte-identity.sh` |
-| `cmd/cairn-server`, `internal/api` | the Go port of the server (P1), stdlib-only — see below |
-| `cmd/cairn`, `internal/client`, `internal/doctor` | the Go port of the CLIENT (P2), over the SAME `internal/report` the pod uses |
+| `cmd/cairn`, `internal/client`, `internal/doctor` | the CLIENT — every verb `cairn -verbs` prints; do not hand-list them here, a hand-list here silently omitted one for a whole phase |
+| `cmd/cairn-server`, `internal/api` | the POD — stdlib-only, **DEPLOYED** (`cairn-store-go`) |
 | `internal/report`, `internal/store` | the ONE renderer and the store loader, shared by pod and CLI |
+| `server/` | the pod's OPERATIONS: `seed.sh` and `README.md` |
 | `cmd/cairn-ui`, `internal/ui` | the BROWSER surface — BROWSE+SEARCH, gomponents, COOKIE SESSIONS, the SHARE FLOW, GitHub sign-in; **DEPLOYED**; 📄 its own README |
 | `internal/depspolicy` | the ALLOWLIST and import BAN that replaced `vendorHash = null` |
 | `internal/control` | P3: the ONE authz predicate the pod now authorises from, and `tokenfile/` (the token file, projected); 📄 its own README |
 | `internal/identity` | P4: the ONE `Authenticator` (🔴 one backend BYPASSES auth on a DIRECTLY-reached pod; never default, refuses to start); 📄 its own README |
 | `cmd/cairn-capture`, `internal/{capture,transcript,worker,plugins}`, `plugins/` | TRANSCRIPTS + PLUGINS: host capture, worker listener, the plugin API; `plugins/` is a NESTED stdlib-only module; 📄 their READMEs |
-| `tests/` | the suites, `leakscan.py`, `conformance/`+`dualrun/` (P1's gates), `parity/` (P2's) |
-| `flake.nix` | both clients (**`default` is the GO one; `#cairn` is the Python one**), BOTH pod images, the UI, and the checks |
+| `tests/` | the Python-run suites, `leakscan.py`, `conformance/` (the HTTP contract gate) |
+| `flake.nix` | the client (`default`), the pod image, the UI, and the checks |
 
-## 🔴 TWO SERVERS ARE ALIVE, AND `server/server.py` IS THE ORACLE
+## 🔴 THE PYTHON IMPLEMENTATION IS RETIRED, AND WHAT IT LEFT BEHIND IS FROZEN
 
-`cmd/cairn-server` is the Go port, and 🔴 **IT IS NOW THE DEPLOYED POD** — the cluster
-pulls `cairn-store-go`. It also exists so the conformance corpus can be replayed against
-both implementations on one store and the difference MEASURED. ⚠ So the ORACLE now runs
-NOWHERE, and a divergence ships before any gate reading `server.py` sees it.
-
-📄 **P1'S HISTORY LIVES IN `tests/conformance/README.md` AND `tests/dualrun/README.md`,
-NOT HERE** — the corpus splits, the runner fixtures, the mutation rounds, the closed
-`ErrFocusSelectorUnported` row, the `?page=<21 digits>` example and the byte-identity
-story. Records of rounds, read on demand. What is below is what binds the next edit.
-
-✅ **ALL THREE STEPS ARE DONE, STEP TWO IS `tests/dualrun/`**, and 🔴 **do not declare a
-step done early** — a sentence about the CORPUS is satisfied by a green corpus while every
-step stands untouched. ⚠ **It reads NEITHER IMAGE, so it licenses an image swap's
-PRECONDITION and never the swap** — diff the two images. See `tests/dualrun/README.md`.
-
-🔴 **AND THE BYTE-IDENTITY GATE IS SCOPED TO THE *UNCOMPRESSED* TAR.** **Do not add a gate on the
-gzip bytes, and do not read this row as "nobody looked"** — why gzip identity is unattainable
-there, and what an extracted-tree comparison cannot see, are in `server/README.md`. **Byte-diff
-the two archives when you change `internal/snapshot/paxtar.go`**: the tree comparison cannot see it.
-
-**The corpus is the specification, and it is GREEN for both implementations** (the
-per-implementation skip counts are in `tests/conformance/README.md`). 🔴 **A GREEN CORPUS IS
-THE START OF THE BYTE-IDENTITY QUESTION, NOT THE END OF IT** — it replays a declared list
-against a declared world; `tests/dualrun/` is what compares the two servers over a store
-nobody wrote a fixture for.
+A Python client and a Python pod (the `cairn` script, `lib/`, `server.py`) were the ORACLE the
+Go port was measured against, through the parity and dual-run gates. All of it is deleted
+(Phase 5 of `claudedocs/plan-cairn-v1-event-log.md`; §6.2 there is the per-item disposition).
+🔴 **What it RECORDED is kept as FROZEN CONTRACTS, recorded at `ec1b756`, pinned by digest, and
+NEVER re-recorded from Go — that would make a test agree with itself:** the conformance goldens
+with no `recorded_from` (`tests/conformance/README.md`), `internal/report/testdata/
+reader_fixtures.json`, `internal/store/testdata/citation_ids.json` and `marker_oracle_sweep.json`.
+A Go change that disagrees with one is a CONTRACT change, argued in review. Comments that say
+"the oracle does X" describe history; `internal/pytext`'s fixture is NOT frozen (it records the
+interpreter, which is still here).
 
 ```bash
-go vet ./... && go test ./...            # the port's own guards
-tests/conformance/run_go.sh              # the P1 gate: the corpus against the Go server
-python3 tests/conformance/suite.py run   # …and against the oracle, which must stay 0 failures
+go vet ./... && go test ./...            # the Go packages' own guards
+tests/conformance/run_go.sh              # the HTTP contract gate: the corpus against the Go server
 ```
 
 ⚠ **A GREEN `run_go.sh` AND A GREEN `go test` ARE DIFFERENT CLAIMS, AND NEITHER IMPLIES THE
-OTHER.** The corpus measures the SERVED HTTP contract over the bodies `requests.json`
-declares; `go test` measures the renderer against the oracle's bytes over shapes the corpus
-never sends (see the reader fixture below) and the decoding differences the corpus is
-structurally blind to. Read both.
+OTHER.** The corpus measures the SERVED HTTP contract over the bodies `requests.json` declares;
+`go test` measures the renderer against the frozen reader fixture over shapes the corpus never
+sends, and the decoding cases the corpus is structurally blind to. Read both.
 
-🔴 **A REFUSAL THAT IS "THE SAME" ON BOTH SERVERS MAY BE THE SAME FOR THE WRONG REASON** —
-two responses that both fail their own golden still satisfy a relation BETWEEN them. So **a
-relation with NO non-5xx member is a FAILURE**: the bar is **one** real answer and the floor
-is **500, not 400**, because a 4xx refusal IS an answer and the uniformity of those refusals
-is itself part of the contract, where every 5xx this server emits is uniform *by design*.
-Why a printed caveat was rejected instead: `tests/conformance/README.md`.
+🔴 **A RELATION WITH NO NON-5xx MEMBER IS A FAILURE** — two responses that both fail their own
+golden still satisfy a relation BETWEEN them, so the bar is **one** real answer and the floor is
+**500, not 400** (a 4xx refusal IS an answer). Why a printed caveat was rejected:
+`tests/conformance/README.md`.
 
-🔴 **A GREEN CORPUS IS NOT A GREEN PORT.** **When the corpus is green, the question left is "what
-does it not send", and DECODING differences are the answer** — the two defects that shipped green in
-the first Go commit, and how they were found, are in `tests/conformance/README.md`.
+🔴 **A NEW GOLDEN IS RECORDED FROM GO AND HAND-REVIEWED** — `run_go.sh record <id>` stamps
+`recorded_from: cmd/cairn-server` and refuses to overwrite any golden; a stamped golden is a
+CHANGE DETECTOR, and its contract witness is a Go test with a literal expectation.
 
-🔴 **AND THE RENDERER'S OWN GATE IS A DIFFERENTIAL FIXTURE, BECAUSE THE CORPUS CANNOT SEND
-MOST OF WHAT IT RENDERS.** `internal/report/testdata/reader_fixtures.json` holds the
-**oracle's own rendered bytes** over a synthetic world, generated by
-`tests/reader_fixtures.py` and replayed by `internal/report`'s tests. Three rules bind
-anyone touching it: **regenerate and diff** rather than hand-edit (a stale fixture is a
-failure, not a weaker comparison); the coverage ledger is keyed on strings only each branch
-can produce, so **the covered set cannot shrink**; and it stays in `flake.nix`'s `onlyGo`
-filter for the same reason `requests.json` is.
+🔴 **THE RENDERER IS A LIBRARY, NOT A HANDLER.** `internal/report` holds `Recall`, `Search`,
+`RecallReport.RenderText`, `SearchReport.RenderText` and `ExitFor` — plain values in, plain
+values out, no `net/http` type in any signature, every error classifiable with
+`errors.As`/`errors.Is`. `report.Reader` is the thin `Renderer` the pod hands to
+`internal/api`; `internal/client` calls the functions directly. Pod and CLI run ONE renderer,
+which is what makes byte-identity between them a property rather than a discipline.
 
-🔴 **THE RENDERER IS A LIBRARY, NOT A HANDLER, BECAUSE P2 IMPORTS IT.** `internal/report`
-holds `Recall`, `Search`, `RecallReport.RenderText`, `SearchReport.RenderText` and
-`ExitFor` — plain values in, plain values out, no `net/http` type in any signature, no
-server config (the instance is a plain string; `""` is the pod's), and every error
-classifiable with `errors.As`/`errors.Is`
-(`store.StoreMissingError`, `store.EntryUnreadableError`). `report.Reader` is the thin
-`Renderer` the pod hands to `internal/api` and the ONLY type in the package that knows a
-server exists. **That shape is no longer a promise about P2: `internal/client` is the second
-consumer, and it calls `Recall`/`Search`/`RenderText`/`ExitFor` directly rather than through
-`Reader`.** Pod and CLI run ONE renderer, which is what makes byte-identity a property
-rather than a discipline.
+🔴 **THE ROUTE SET IS A PUBLIC SURFACE AND IT HAS ONE DECLARATION: `api.DeclaredRoutes()`.** It
+is checked against `tests/conformance/requests.json` in process
+(`TestTheRouteLedgerMatchesTheConformanceCorpus`) and out of the built binary (`suite.py`
+refuses to run without `--server-binary`), against the wiring at construction, against the
+capability ledger by `tests/test_go_client_ledgers.py`, and against its own spelling by
+`checks.go-server-declares-its-routes`. Adding a row to a dispatch table is adding an
+internet-reachable endpoint; all of those move together.
 
-⚠ **TWO PLACES THE PORTED READER DELIBERATELY DIFFERS FROM THE ORACLE**, both in
-`store.ScopeRevision`, both invisible to the corpus, neither a defect, and named here
-because a reader comparing two audit streams has to know they are there: a `.git/HEAD`
-that is not valid UTF-8 logs **one** `400` audit line here against **two** (`200` then
-`400`) on the oracle; and a `ref:` naming `../…` cannot climb out of the git dir here,
-where the oracle's `git / ref` can — a NARROWING, in the safe direction. Why each was
-accepted: `tests/conformance/README.md`.
-
-🔴 **AND ONE DIVERGENCE IS OPEN RATHER THAN DELIBERATE: AN INTEGER QUERY PARAMETER WIDER
-THAN `int64`.** `_int_param` is `int(v)`, which is arbitrary precision; `intParam` is
-`strconv.Atoi`, which is not — so a 21-digit `?page=` or `?limit=` is answered **200 by the
-oracle and 400 by Go**, measured live on both servers over one world. `tests/conformance/`
-cannot see it: the runner builds its targets from `requests.json` and no row carries that
-shape. ⚠ It is NOT fixed in the same change as the renderer, deliberately. **Closing
-condition:** a `requests.json` row carrying a 21-digit `?page=`, regenerated against the
-oracle, and `run_go.sh` exiting 0 with it present — which forces whoever lands it to decide
-between matching `int()` and declaring the difference in `wire.NORMALIZATIONS`. The check is
-mechanical; the decision is not, which is why it is a separate change.
-
-🔴 **THE GO SIDE CARRIES ITS OWN ROUTE LEDGER, BECAUSE THE SUITE CANNOT BUILD ONE FOR
-IT.** `cases.declared_routes` reads the oracle's dispatch tables by AST and has no
-equivalent for a compiled binary, so that blind spot is closed on the Go side by
-`api.DeclaredRoutes()`, checked against `tests/conformance/requests.json` by
-`TestTheRouteLedgerMatchesTheConformanceCorpus`, against the wiring at construction, and
-against the ledger's own spelling by `checks.go-server-declares-its-routes` (which reads it
-out of the RUNNING binary). Adding a row to a dispatch table is adding a public,
-internet-reachable endpoint; all four of those have to move together.
-
-🔴 **THE GO TOOLCHAIN IS PINNED, NOT INHERITED** — the same discipline as the
-interpreter, and for the same reason. `go.mod` says 1.25, `flake.nix` uses
-`buildGo125Module` (nixpkgs' default `go` is **1.26** against the pinned lock), and CI
-pins `go-version: "1.25"`. Move all three together or not at all. ⚠ `buildGoModule`
-with the compiler in `nativeBuildInputs` is a NO-OP for the pin: it uses the `go` from
-its own scope, so the build fetched 1.26 while the derivation advertised 1.25.
+🔴 **THE GO TOOLCHAIN IS PINNED, NOT INHERITED.** `go.mod` says 1.25, `flake.nix` uses
+`buildGo125Module` (nixpkgs' default `go` is **1.26** against the pinned lock), and CI pins
+`go-version: "1.25"`. Move all three together or not at all. ⚠ `buildGoModule` with the
+compiler in `nativeBuildInputs` is a NO-OP for the pin: it uses the `go` from its own scope.
 
 🔴 **THE SERVING PATH IS STILL STDLIB-ONLY — the import BAN measures it, not
 `vendorHash = null`, which is gone. See the dependency section below.**
 
-## 🔴 TWO CLIENTS ARE ALIVE, `cairn` IS THE ORACLE, AND `tests/parity/` IS THE GATE
+## 🔴 THE CLIENT'S LEDGERS ARE READ OUT OF THE RUNNING BINARY
 
-```bash
-python3 tests/parity/harness.py              # the P2 gate: both clients, one cache root
-python3 tests/parity/harness.py --self-test   # prove the differ can go RED
-python3 tests/parity/harness.py --break-pod   # prove the PRE-FLIGHT refuses to vouch
-```
-
-`cmd/cairn` is the Go client; `internal/report` is the one renderer, reached through
-`report.Reader` by the pod and by direct `Recall`/`Search`/`RenderText`/`ExitFor` calls by the CLI.
-
-🔴 **THE PREMISE, AT THE SCOPE IT ACTUALLY CARRIES.** Rewriting the server alone left **two
-renderers in two languages that must agree byte-for-byte forever**, drift arriving as "a different
-order that reads as a stale cache" — no error, no missing entry. That entails **deleting the
-PYTHON RENDERER**; it does **not** entail a full CLI port. What carries the port is the reason to
-state instead: **a single binary, one language, and Python RETIRABLE at P8**. ⚠ And **"one
-renderer" is a P8 property, not a P2 one, AND THE DEFAULT FLIP DID NOT MAKE IT ONE** — the Python
-renderer still ships as `packages.cairn` until the oracle is deleted, so until then this gate IS
-the comparison rather than the absence of one.
-
-🔴 **THE HEADLINE READS WIDER THAN THE GATE, SO KNOW WHICH ROWS ARE LOAD-BEARING BEFORE
-TRUSTING ONE.** "134 cases, 138 PASS, 0 failures, 0 dead normalizations" is NOT 134 byte
-diffs: 103 rows compare stdout, stderr AND the exit code; 23 compare the exit code ONLY; 8
-compare the exit code plus "both sides put something on stdout" — so **31 of 134 never
-compare output text.** Declared per row; what the corpus covers is in `tests/parity/README.md`.
-
-🔴 **TWO CLIENTS FAILING IDENTICALLY COMPARE EQUAL** — its first full run reported 72 PASS / 0
-FAIL against a pod that refused every request. Three controls stand against that, they are three
-different claims, and each refuses with exit **2** ("could not vouch", never "failed"):
-`PREFLIGHT` (the POD answers a non-empty snapshot for this token), `CONTENT-FLOOR` (the CLIENTS
-reached a live fetch and a rendered digest), and `--self-test` → `sabotaged=5 caught=5` (the differ
-goes red on stdout, on stderr, on the exit code, on `exit+stdout` **and** on the read ledger). `--break-pod` is the
-negative control on the first. Read all three; a green without them is a green about nothing.
-
-📄 **READ ON DEMAND RATHER THAN HERE, all in `tests/parity/README.md`:** the worked example behind
-that green, what the gate FOUND (twelve divergences in nine findings), the MUTATION BATTERY over P2,
-and the **P8 RETIREMENT LEDGER** — every file, guard and row that exists only while the Python
-oracle does. Records of rounds, not decision input before acting. This file states the retirement
-condition for the `lib/` rule and for nothing else; the ledger is a list of DECISIONS, not a delete
-script.
-
-🔴 **SEVEN RESIDUALS ARE DECLARED IN `tests/parity/README.md` RATHER THAN NORMALISED AWAY, AND
-THE RULING IS THE SAME EVERY TIME: declare it, never mirror it into the oracle.** Two are traps:
-
-- **the sub-microsecond mtime** is **measured unable to matter** — both sides collapse to the same
-  `float64`, which is what the index order is decided on, and `cache-mtime-parity` pins the doubles
-  equal AND the raw delta under one ULP. Do not "fix" it, and do not read it as unmeasured.
-- **`cairn -verbs` / `cairn -exit-codes`** exit **0** with a table on stdout on the Go client and
-  **2** with argparse's `usage:` on the oracle — the Go client *succeeding* where the oracle
-  refuses, which is the dangerous direction. 🔴 **THAT WIDENING HAS HAPPENED — the default flipped,
-  so `nix run github:…/cairn -verbs`, refused at exit 2 before, answers 0 for anyone not naming
-  `#cairn`.** Announced in `README.md`. P8 still owns the DECISION (public surface, or gated),
-  never the moment.
-
-🔴 **THE GO CLIENT CARRIES TWO LEDGERS OF ITS OWN, BECAUSE THE PYTHON-SIDE GATES ARE BLIND TO A
-COMPILED PROGRAM.** `capability_ledger.cli_verbs_from_parser` asks the PYTHON argparse parser
-what subcommands it has; `tests/test_cairn_doctor.py`'s exit-code ledger walks the `cairn`
-script's AST. Neither has an equivalent for a binary, so a Go-only verb, a Go client that
-silently LOST one, or a Go exit code colliding with `doctor`'s 10 would each leave those gates
-green. `cairn -verbs` and `cairn -exit-codes` print the tables the dispatcher and the exit
-model are built from, and they are read out of the RUNNING binary in **two tiers**:
-`tests/test_go_client_ledgers.py` (the `go` CI job, which REFUSES on a skip — the `tests` job
-has no toolchain, and a skip nobody counts is a pass) and
-`checks.go-client-declares-its-verbs` (the `nix` job). Same shape as
-`api.DeclaredRoutes()`/`cairn-server -routes`, and for the same reason.
+`cairn -verbs`, `cairn -exit-codes` and `cairn-server -routes` print the tables the
+dispatchers are built from — PUBLIC surface, documented in `README.md`. They are read in
+**two tiers**: `tests/test_go_client_ledgers.py` (the `go` CI job, which REFUSES on a skip —
+the `tests` job has no toolchain, and a skip nobody counts is a pass), against
+`testlib/capability_ledger.LEDGER`; and `checks.go-*-declares-its-*` (the `nix` job), against
+hand lists `tests/test_capability_ledger.py` pins to the same ledger.
 
 🔴 **THE EXIT-CODE MODEL IS A PRINTED CONTRACT AND THE `{0, 9}` OVERLAP IS DELIBERATE.** Read
 outcomes `0`/`3`/`4`/`5`, writes `6`/`7`/`8`/`9`, usage `2` — a third bucket, not a read — and
-`doctor`'s own `0`/`9`/`10`. Both clients declare identical values, asserted from BOTH
-discovered operand sets. Do not renumber the 9 to make it unique: it is unambiguous at every
+`doctor`'s own `0`/`9`/`10`. Do not renumber the 9 to make it unique: it is unambiguous at every
 call site (`doctor` never creates an entry, `create` never runs diagnostics), and renumbering
 changes a contract the command PRINTS to remove a collision that was never a defect.
-
-⚠ **THE GATE HAS A NAMED BLIND SET — concurrency, real network failures, a narrowed
-credential, unreached `doctor` states, and multi-instance worlds beyond two.** It is enumerated
-in `tests/parity/README.md` and NOT transcribed here: a copy of it went stale the first time the
-list grew.
 
 ## 🔴 A THIRD-PARTY DEPENDENCY EXISTS NOW, AND `vendorHash = null` IS GONE
 
@@ -324,120 +203,56 @@ session store's mechanics, and the two operator requirements that chose it).
 
 ## 🔴 SEVERAL INSTANCES: AN UNROUTED SCOPE REFUSES
 
-Binding rules: **`lib/README.md`**. Read it before editing any routing path.
+Binding rules: **`internal/client/ROUTING.md`**. Read it before editing any routing path.
 
 ## Installing and building with nix
 
 ```bash
-nix run   github:ZacxDev/cairn -- doctor       # the DEFAULT client — the GO one — uninstalled
-nix build github:ZacxDev/cairn#cairn           # the PYTHON client and the oracle — NOT the default
-nix build github:ZacxDev/cairn#cairn-go        # the Go client by name — same store path as default
-nix build github:ZacxDev/cairn#server-image    # the PYTHON pod image, as a loadable tarball
-nix build github:ZacxDev/cairn#server-image-go # the GO pod image — published, and DEPLOYED
+nix run   github:ZacxDev/cairn -- doctor       # the client, uninstalled
+nix build github:ZacxDev/cairn#cairn-go        # the client by name — same store path as default
+nix build github:ZacxDev/cairn#server-image-go # the pod image — published, and DEPLOYED
 ```
 
-Consumers pin this flake as an input; that is the supported way to get a `cairn`
-whose version cannot disagree with the code in it, because **the version is the
-git revision** and is never written down by hand.
+Consumers pin this flake as an input; **the version is the git revision** and is never written
+down by hand. ⚠ There is no `#cairn` attribute any more — it was the retired Python client.
 
-🔴 **EVERY CLAIM BELOW SAYS WHICH CLIENT IT IS ABOUT.** `cairn` (`packages.cairn`) is
-the Python client and the ORACLE; `cmd/cairn` (`packages.cairn-go`, and now
-`packages.default`/`apps.default` too) is the Go port. **The Python client, its `lib/`
-and its packaging are not deleted here** — P8 retires Python, and the parity gate stays
-the comparison until it does. 🔴 **THE DEFAULT FLIPPED ON AN OPERATOR DECISION, NOT ON A
-GREEN GATE** — the record is `tests/parity/README.md` residual 7.
+🔴 `packages.cairn-go` carries `gitMinimal` on its wrapper's `PATH`:
+`internal/client/reposcope.go` invokes `git` by BARE NAME to derive a repo's scope, so a package
+that did not carry its own answer would make `cairn recall` with no `--scope` fail differently on
+two machines.
 
-🔴 **`lib/` MUST STAY BESIDE THE *PYTHON* CLIENT SCRIPT, AND `packages.cairn` IS
-BUILT THAT WAY ON PURPOSE.** `cairn` finds its modules with
-`Path(__file__).resolve().parent / "lib"`. `.resolve()` follows symlinks, so
-what matters is the directory holding the REAL file — the package therefore
-installs the script and `lib/` together under `libexec` and puts a wrapper in
-`bin/`. Do not "simplify" this by exporting `PYTHONPATH`: that makes the modules
-reachable by a second mechanism which shadows the first, leaving the file's own
-stated one dead and the next layout change silently broken.
-`packages.cairn` fails its own install check if the client cannot import its
-own `lib/`, so a broken client cannot be built at all — and that check is what
-catches a missing `lib/`, because the imports are at module scope and `--help`
-therefore dies too. `checks.client-resolves-its-lib` earns its place on the
-other side: it runs a real subcommand to completion against a real cache root,
-which is behaviour the install check does not exercise.
+⚠ **A NIX SANDBOX PINS DIMENSIONS — ASK WHAT YOURS CANNOT HAVE BEFORE READING ITS GREEN AS
+COVERAGE.** Every `*-declares-its-*` check has no store, token, network or cache-root HOME, so
+each exercises a LEDGER and nothing about behaviour.
 
-🔴 **NONE OF THAT PARAGRAPH APPLIES TO THE GO CLIENT, AND SAYING SO IS THE POINT
-RATHER THAN LEAVING IT TO BE INFERRED.** A single binary has no sibling module
-directory, so neither hazard the paragraph above exists for can arise there.
-What `packages.cairn-go` has instead is a `gitMinimal` on its wrapper's `PATH`,
-for exactly the reason `packages.cairn` has one:
-`internal/client/reposcope.go` invokes `git` by BARE NAME to derive a repo's
-scope, so a package that did not carry its own answer would make `cairn recall`
-with no `--scope` fail differently on two machines.
-⚠ **Do not read the `lib/` rule as retired.** It governs the client that is
-still shipped and still the oracle; it stops governing anything on the day
-`packages.cairn` does, which is P8.
+🔴 **THE POD IMAGE STATES NO CONTRACT OF ITS OWN.** `packages.server-image-go` DERIVES uid, port,
+exposed port and env from `serverUid`/`serverPort`/`serverEnv`; a COPY is the hazard.
+`tests/test_flake_go_image_runtime_contract.py` pins that it stays derived, that it carries
+busybox and a `PATH` (`kubectl exec … tar` seeding and `kill -HUP 1` revocation need them), and
+that its CA bundle is NAMED; `tests/test_server_deployment_defaults.py` pins the server's code
+defaults against what a Deployment assumes, and the image env's absence of every name the rename
+resolver reads. 🔴 **BOTH ARE STRUCTURAL CHECKS ON SOURCE AND BLIND TO LAYER CONTENTS** — that
+blindness once shipped an image that started, passed health checks and served while every
+documented operation against it failed. **Before swapping the deployed image, diff it for what
+the tests cannot read.** The measured layer table and busybox applet surface are in
+`server/README.md`; 🔴 **NO COUNT OF THE APPLET SET IS GIVEN HERE — four drafts gave one and all
+four undercounted. Read it off `busybox --list` on the built image.**
 
-⚠ **A NIX SANDBOX PINS DIMENSIONS — ASK WHAT YOURS CANNOT HAVE BEFORE READING ITS
-GREEN AS COVERAGE.** `checks.client-resolves-its-lib` has no cache root in its
-HOME and therefore missed a crash on every host that HAD one; **every
-`*-declares-its-*` check** has no store, token, network or cache-root HOME
-either, so each exercises a LEDGER and nothing about behaviour. The worked
-example, and why the parity harness is what measures behaviour instead, are in
-`tests/parity/README.md`.
-
-🔴 **TWO WAYS TO BUILD THE *PYTHON* POD, THEY MUST NOT DIVERGE — AND ⚠ NEITHER IS
-DEPLOYED** (the retraction, and the module-set detail, are in `server/README.md`).
-`packages.server-image` is a second way to produce that pod, **not** a build of
-`server/Dockerfile`. The runtime contract — env, port, uid, entrypoint — is
-written in both, so `tests/test_flake_image_matches_dockerfile.py` pins them
-against each other. Change one, change the other, in the same commit. 🔴 **AND
-THAT FILE IS TWO GUARDS, ONLY ONE OF WHOSE PREMISES DIED — it also pins
-`cmd/cairn-server/main.go`'s defaults against what a Deployment assumes, which is
-the GO pod. That half is LIVE. P8 must SPLIT it, never delete it.**
-
-🔴 **AND THE AGREEMENT TEST IS NARROWER THAN "THE TWO IMAGES ARE THE SAME" —
-KNOW WHAT IT DOES NOT SEE.** It pins env, uid, port and entrypoint, and it is
-structurally blind to LAYER CONTENTS. That blindness has already shipped an
-image that started, passed health checks and served while every documented
-operation against it failed — the worked example is beside the guard that closed
-it, in `tests/test_flake_go_image_runtime_contract.py`. So: **before swapping
-the deployed image, diff the two for what the test cannot read.**
-
-📄 **THE MEASURED DIFFERENCES ARE IN `server/README.md`, NOT HERE** — the layer
-table, the busybox applet surface (network **servers** and **clients**, including
-`ssl_client`, beside a mounted credential), the setuid counts, and why that trade
-is RECORDED RATHER THAN FIXED. 🔴 **THIS
-SENTENCE CARRIES NO COUNT AND THE DELETION IS THE POINT — four drafts gave one
-and all four undercounted. The set is whatever `busybox --list` on the built
-image says; read it there, and do not supply a fifth number here.** Neither
-image's tool surface is a subset of the other's, and nothing about it is settled.
-
-🔴 **AND THERE IS A THIRD IMAGE: `packages.server-image-go`, WHICH IS A THIRD
-BUILD AND NOT A THIRD STATEMENT OF THE CONTRACT.** It wraps `cmd/cairn-server`
-and DERIVES uid, port, exposed port and env from the same
-`serverUid`/`serverPort`/`serverEnv` bindings the pin above reads, minus a named
-`serverEnvPythonOnly` set. A COPY is the hazard; a subtraction is what makes a
-variable added for one pod reach both.
-`tests/test_flake_go_image_runtime_contract.py` pins that it stays derived, that
-it carries busybox and a `PATH`, and that its CA bundle is NAMED rather than
-merely present. 🔴 **IT IS PUBLISHED AND IT IS NOW THE DEPLOYED POD — THE
-CUTOVER HAPPENED.** `.github/workflows/publish-image.yml` pushes BOTH pods, to
-two ghcr packages (`cairn-store`, `cairn-store-go`) under one `sha-<40-hex>`
-scheme, and the cluster pulls the second. ⚠ Both are
-PUBLIC and anonymously pullable, verified against a negative control; the
-retracted prediction about that is in `server/README.md`.
-
-🔴 **THE INTERPRETER IS PINNED, NOT INHERITED.** `flake.nix` uses
-`pkgs.python312` because `server/Dockerfile` is `python:3.12-slim` and CI pins
-`python-version: "3.12"`. Move all three together or not at all (📄 `server/README.md`).
+🔴 **THE INTERPRETER IS PINNED, NOT INHERITED.** `flake.nix` uses `pkgs.python312` (the devShell
+and the Python-driven checks) and CI pins `python-version: "3.12"`. Move both together.
 
 ## Naming
 
 The project is **cairn**. 🔴 **THE ENVIRONMENT VARIABLES ARE RENAMED AND BOTH SPELLINGS
 WORK.** `CAIRN_*` is the name; every `SUBSYSTEM_STORE_*` still resolves, the new name WINS,
-and an old name that is present warns **once per process naming its replacement** — sorted by
-new name, because `tests/parity/` diffs the two clients' stderr byte-for-byte. It stops being
-read when **`packages.cairn` is retired (P8)**: a milestone, never a date. The ledger, the
-resolver and the warning text are `internal/envalias` and `lib/env_aliases.py` — two spellings
-only because `packages.cairn` cannot import `internal/`, pinned against each other by
-`tests/test_env_aliases.py`. **Never open-code a fallback at a call site.**
+and an old name that is present warns **once per process naming its replacement**. The ledger,
+the resolver and the warning text are `internal/envalias` — ONE spelling since the Python
+client's twin was deleted — pinned against literals by `tests/test_env_aliases.py`. **Never
+open-code a fallback at a call site.** 🔴 **THE OLD ANCHOR IS MET AND THE ALIASES STILL WORK, BY
+DECISION:** they were to stop being read when `packages.cairn` was retired; that happened, and
+removing them is a BREAKING change for every deployment still exporting an old name, so it is
+its own change, announced in `CHANGELOG.md`. The warning now names that announcement as the
+window; `internal/envalias`'s package doc states the next step.
 
 🔴 **THE LEDGER IS ARBITRARY `(new, old)` PAIRS, NOT A PREFIX RULE, AND IT CARRIES TWO
 RENAMES.** The second is `CAIRN_SUPABASE_*` → `CAIRN_OIDC_*` over the JWT verifier's seven
@@ -447,18 +262,17 @@ LEDGER, NEVER INFER A PAIR FROM A RULE** — the per-pair reasoning and the spel
 deliberately NOT paired (a GoTrue redirect URL; two RETIRED secrets, where a pair would turn
 a startup refusal into a working alias) are in `internal/envalias/envalias.go`'s package doc.
 
-Other identifiers still read `subsystem_store` — the `lib/` module names,
-`~/.config/subsystem-store/`, `/run/secrets/subsystem-store/`, the `subsystem-recall` CLI
-alias. Those are **accepted aliases**, kept so existing deployments do not need a coordinated
+Other identifiers still read `subsystem_store` — `~/.config/subsystem-store/`,
+`/run/secrets/subsystem-store/`, the report banner's `subsystem-recall:` prefix. Those are **accepted aliases**, kept so existing deployments do not need a coordinated
 cutover; do not mass-rename them away without a migration path for people already running this.
 
 ## 🔴 CI runs on CI, not on this workstation
 
-`.github/workflows/ci.yml` (leakscan, changes, tests, go, mutants, parity, dualrun,
-nix, uiaudit, pgtest) is where a change is validated. Do **not** run the whole local
+`.github/workflows/ci.yml` (leakscan, changes, tests, go, mutants, nix, uiaudit, pgtest)
+is where a change is validated. Do **not** run the whole local
 mirror to "reproduce CI" — the box is shared by every agent and the operator's
 desktop, and a whole-suite run spins the disks and slows both. Whole-suite invocations are refused by the local agent tooling.
 
 **A change-scoped subset is the local loop** — `python3 tests/leakscan.py --self-test`,
-one harness directly (`tests/control_mutants.py`, `tests/parity/harness.py`), or one
+one harness directly (`tests/control_mutants.py`, `tests/conformance/run_go.sh`), or one
 test module. The full suite is CI's.

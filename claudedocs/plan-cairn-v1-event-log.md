@@ -429,7 +429,7 @@ exit criterion.
 | **2 — SQL, single-user** — *built, not deployed; battery met, eval not run (§6.2)* | `sessions_query` on a SELECT-only login role, caps. Shipped as `cairn log query SQL [--json]`. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
 | **3 — L0 slim + consolidation** | Fact shape, citations, invalidation; consolidation plugin; agents stop the per-session append ritual. | 100% of new facts cite ≥1 event visible to every reader of their scope (checked, not sampled); seeded contradictions in a synthetic world are marked invalidated; eval "curated-store facts" category stays ≥ 7/8 pooled and weak-model "both" does not drop. |
 | **4 — shared instances** | §5's six preconditions; a materialised, refreshed trailer-walk result so `View` re-checks are cheap at list scale. | Authz battery: each prefilter clause and the re-check mutated one at a time, each caught by its OWN failing test; identical bodies for absent/hidden/deleted across all tools; held-back re-measured on indexed text and recorded; operator decision recorded. |
-| **5 — deletions** | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row; `leakscan` still passes with both controls. |
+| **5 — deletions** — *executed on `chore/delete-python-oracle` (§6.3); stacked on the Stage 2 client-JSON branch, merge-ordered after the consumer port* | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row (§6.2); `leakscan` still passes with both controls. ⚠ One §4 row was NOT taken as written: `tests/conformance/` was KEPT, not removed — its Go half is the HTTP contract gate, and the goldens recorded from the oracle were FROZEN as a fixed corpus rather than deleted (§6.2). |
 
 ### 6.1 Phase 1 outcome — closed on ordering, 2026-12-03
 
@@ -512,6 +512,37 @@ arms (`tests/memeval/arms.py`) do not offer `query`, so a run today measures Pha
 
 **Open from the #328 sandbox audit:** finding 🟢 7, recorded as open by the coordinator. Its text was not in this
 branch's context; it is in the audit report.
+
+### 6.3 Phase 5 outcome — the P8 retirement ledger, row by row
+
+The ledger lived in `tests/parity/README.md`, which is deleted with that directory; its dispositions are
+recorded here so they outlive it. "Frozen" below means: recorded from the retired Python implementation at
+`ec1b756b15ea37469124c635d0d82f6e10d57899` (the last commit that had it), kept as a FIXED contract, pinned
+by digest, and never re-recorded from Go (that would make the test agree with itself).
+
+| ledger row | disposition |
+|---|---|
+| `tests/parity/` (harness, world, hostile, README) and the `parity` CI job | **deleted** — with one client there is nothing to compare. |
+| `tests/dualrun/` (~2,900 lines), `tests/test_dualrun_harness.py`, the `dualrun` CI job | **deleted** — its second arm, `server/server.py`, is gone, so it cannot run. The audit-record `ts=` spelling guard was already Go-side (`internal/api`) and is untouched. ⚠ The two things the row asked to re-home were NOT re-homed: the mode-2 store generator (`genstore.py`) is deleted with the harness, and the "byte-identity is scoped to the uncompressed tar" lesson survives only as history in `server/README.md`. |
+| `internal/store/pyoserror.go` | **kept** — live code reached from `internal/client` and `internal/doctor`. Decision: the CPython `[Errno N] …: '<path>'` spelling stays as the documented error contract; nothing re-records it. |
+| `tests/test_go_client_ledgers.py`'s cross-client tests | **re-pointed** — the verb set and the routes are compared with `testlib/capability_ledger.LEDGER` (and the routes also with the conformance corpus), read out of the running binaries; the cross-client exit-code equality is deleted; `test_the_go_clients_exit_codes_keep_the_shared_set_at_0_and_9` **kept** as is. |
+| residual 7 and `test_the_GO_ONLY_ledger_flags_are_exactly_the_declared_set` | **decided: public surface.** `-verbs` / `-exit-codes` are documented in `README.md`; the guard is re-pointed (no third single-dash flag may answer 0 undeclared), no longer a divergence check. |
+| the Python half of the client READ LEDGER (S11) | **deleted** (`lib/read_ledger.py`, `tests/test_read_ledger.py`). `env_pin.READ_LEDGER_ENV` was not re-homed: `testlib/env_pin.py` had no consumer left and is deleted; the one remaining pytest driver of the client (`tests/memeval/world.py`) runs it under `env -i` with an explicit environment, which carries no session id. `internal/client/readledger.go` and its tests are untouched. |
+| the `go_only` declaration machinery (residual 11) | **folded, not dropped** — every route, verb, row and golden stays; only the mark goes (`requests.json`, `capability_ledger`, the flake's `want-go-only*.txt` merged into one list each, `checkRouteLedger`'s go-only branch). `cases.load_corpus` refuses any unread row key, so the mark cannot linger. |
+| the 31 narrower parity rows | **deleted** with the harness. |
+| `testlib.capability_ledger.cli_verbs_from_parser`, `testlib.cairn_source` | **re-pointed, not deleted** — the ledger is asserted against `cairn -verbs` / `cairn-server -routes`; `cairn_source` (an AST reader of the Python script) is deleted. |
+| `packages.cairn`, `checks.client-resolves-its-lib`, the `lib/` rule in `AGENTS.md` | **deleted** — both conditions met (default flipped earlier; `packages.cairn` now gone). `apps.cairn` and `packages.server-image` (+ its `cairn-store` publish leg) go too. |
+| `report_json`'s key `"tasks"` | **deleted** with `lib/subsystem_recall.py`. The naming decision it deferred was taken by the Go client's `--json` document (Stage 2), which spells the field `refs`. |
+| residuals 3, 4, 5, 6 | **deleted** with the table. Residual 3's ULP property remains measured by the frozen reader fixture (`st_mtime_hex` per entry). ⚠ The four unreadable-entry/scope-dir parity rows are gone with the harness. `internal/client`'s `TestAnUnreadableEntryIsReportedWithTheORACLESSentenceAtExitThree` covers the `validate` unreadable-ENTRY case; no Go test was found for the `recall` variant or for an unreadable SCOPE DIRECTORY — an OPEN GAP, closed by a Go client test that `chmod`s each and asserts the exit code and sentence. |
+| residual 9 and its two paragraphs | **declarations deleted, behaviour kept** — `internal/client/verbs.go` (`opts.Ref` literal) and `snapshot.go` (literal prefix) now state the rule, not a divergence; the `fnmatch`/`filepath.Match`/`HasPrefix` measurement is re-homed in `snapshot.go` as a property of the matchers. |
+| the Python half of the closed `tags:` vocabulary | **deleted**; `tests/test_tag_vocabulary.py` keeps the hand-typed `DECLARED`/`DECLARED_REFUSAL` literals against `internal/write`; the four `put-*-tag-*` goldens are in the frozen corpus. |
+| the Python half of the CITATION ID | **option (a): kept the fixture, relabelled it a frozen contract** — `internal/store/citationid_test.go`'s header says so; `tests/test_citation_ids.py` pins the file's sha256; the generator is deleted. `internal/store` and `internal/pytext` untouched; `internal/pytext/testdata/decode_replace.json` is NOT frozen (it records the interpreter, still regenerated). |
+
+Beyond the ledger: the conformance corpus's 128 oracle-recorded goldens are frozen (count + digest,
+`tests/conformance/README.md`); the reader fixture and the marker-sweep fixture are frozen the same way; the
+seed tests and the CPython `re.I` sweep were split out of deleted files rather than dropped; the env-alias
+removal anchor moved from "`packages.cairn` is retired" (met) to a CHANGELOG-announced release, aliases still
+working (`internal/envalias`'s package doc names the next step).
 
 ## 7. Open questions for the operator
 
