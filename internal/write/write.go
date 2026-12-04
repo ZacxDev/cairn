@@ -336,6 +336,27 @@ func CreateEntry(path string, data []byte, scope, filename string, interleave fu
 	return EntryRevision(data), nil
 }
 
+// MaxEntryBytes is the largest entry body the pod accepts: its request-body cap
+// (`api.maxBodyBytes` is defined from this), so a pre-write check can refuse an
+// oversize draft for the reason the write itself would.
+const MaxEntryBytes = 1 << 20
+
+// CheckEntryBytes is `validateEntryBytes` for a caller outside this package: the client's
+// offline `validate --file`, which asks "would `create`/`put` accept these bytes" BEFORE
+// sending them. It is the same predicate on purpose — a pre-write check built from a
+// second spelling would bless drafts the pod then refuses. It writes nothing and is NOT a
+// write primitive, so the closed tag vocabulary refusing a draft here is the answer the
+// caller asked for, not an outage.
+//
+// ⚠ IT JUDGES THE BYTES AGAINST THE (scope, filename) IT IS HANDED, and the write path
+// derives those itself (create: the folded scope and `NormalizeRef(ref)+".md"`; put: the
+// resolved entry's own scope and filename). Agreement with a write therefore holds only
+// when the caller hands the same pair — which `validate --file --ref` does for create —
+// and says nothing about the request-size cap (`MaxEntryBytes`), which the caller checks.
+func CheckEntryBytes(data []byte, scope, filename string) error {
+	return validateEntryBytes(data, scope, filename)
+}
+
 // validateEntryBytes answers "may these bytes LAND as an entry", which is the index
 // loader's own question plus the one refusal this repository adds on top of it.
 //
@@ -363,9 +384,10 @@ func CreateEntry(path string, data []byte, scope, filename string, interleave fu
 // a body that fails both must keep answering with the loader's sentence, which the
 // existing goldens hold.
 //
-// ⚠ THE CALLER SET IS PINNED AT EXACTLY {CreateEntry, ReplaceEntry} by
+// ⚠ THE CALLER SET IS PINNED AT EXACTLY {CreateEntry, ReplaceEntry, CheckEntryBytes} by
 // `TestTheWriteTimeValidatorHasExactlyTheDeclaredCallers`, and it is pinned in BOTH
-// directions. Shrinking it lands an off-vocabulary tag; GROWING it — most plausibly
+// directions (`CheckEntryBytes` is the client's offline pre-write check and writes
+// nothing). Shrinking it lands an off-vocabulary tag; GROWING it — most plausibly
 // into `AppendBullet`, which looks symmetrical and is not — makes every append to an
 // entry already carrying one fail, which is the outage this design exists to avoid
 // wearing a different hat.

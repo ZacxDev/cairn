@@ -98,12 +98,35 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		"log": func(string) probe {
 			return probe{"transcript", []string{"log", "search", "zircon", "--all-repos"}, "", nil}
 		},
+		"refs": func(string) probe {
+			return probe{"offline", []string{"refs", "--no-sync", "--scope", "beta-notes"}, "beta-notes", nil}
+		},
+		"parse": func(home string) probe {
+			return probe{"offline", []string{"parse", "--json", "--file", entry(home, "alpha-notes", "parsed")}, "", nil}
+		},
+		"fold": func(home string) probe {
+			p := filepath.Join(home, "fold.json")
+			if err := os.WriteFile(p, []byte(`["Widget_API"]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return probe{"offline", []string{"fold", "--json", "--file", p}, "", nil}
+		},
+		"associate": func(home string) probe {
+			p := filepath.Join(home, "paths.txt")
+			if err := os.WriteFile(p, []byte("internal/widget/main.go\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return probe{"offline", []string{"associate", "--no-sync", "--scope", "beta-notes", "--paths-from", p}, "beta-notes", nil}
+		},
 	}
 	// `arcs --check` is a MODE of `arcs`, not a verb: probed beside it, under the same class.
 	extra := []struct {
 		verb string
 		p    probe
-	}{{"arcs", probe{"arc", []string{"arcs", "--check", "--scope", "alpha-notes"}, "", nil}}}
+	}{{"arcs", probe{"arc", []string{"arcs", "--check", "--scope", "alpha-notes"}, "", nil}},
+		// The machine-readable forms read exactly what their text forms read.
+		{"recall", probe{"offline", []string{"recall", "--no-sync", "--scope", "beta-notes", "--json"}, "beta-notes", nil}},
+		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}}}
 
 	const session = "ses-ledger-class"
 	run := func(t *testing.T, verb string, class LedgerClass, p probe, home string) {

@@ -79,8 +79,9 @@ const (
 
 	// How much of a request body this server will read. The oracle's cap, kept: it
 	// bounds what an authenticated caller can make the process hold in memory per
-	// in-flight request.
-	maxBodyBytes = 1 << 20
+	// in-flight request. Defined from `write.MaxEntryBytes` so the client's offline
+	// `validate --file` refuses an oversize draft at the same bound.
+	maxBodyBytes = write.MaxEntryBytes
 
 	// auditTimeLayout is the audit record's `ts=` spelling, and it is NOT `time.RFC3339`.
 	//

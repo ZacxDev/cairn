@@ -73,7 +73,7 @@ func Verbs() []Verb {
 				// `--tag` is the scalar CATEGORY narrowing, and it composes with everything
 				// here — it is a filter over the entry set, not a selector of one entry, so
 				// `RejectRecallFlags` deliberately does not name it.
-				"--mode", "--ref", "--ref-to", "--tag", "--list", "--limit", "--page"),
+				"--mode", "--ref", "--ref-to", "--tag", "--list", "--limit", "--page", "--json"),
 			Run: func(e Env, o Options) (int, error) { return Report(e, o, false) }},
 		{Name: "search", Ledger: LedgerResolved, Help: "search the scope for hunks",
 			// The same `--ref-to` `recall` carries, for the same reason. Searching within
@@ -124,8 +124,8 @@ func Verbs() []Verb {
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
 			Flags: []string{"--scope", "--repo", "--json", "--no-sync"}, Run: AuditRefs},
-		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability",
-			Flags: commonReadFlags, Run: Validate},
+		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH [--ref REF]: the same check on one draft, offline; with --ref, judged under the filename create would use",
+			Flags: append(append([]string{}, commonReadFlags...), "--file", "--ref"), Run: Validate},
 		{Name: "ls-entries", Ledger: LedgerListed, Help: "one `<scope>/<entry>.md` per line",
 			Flags: commonReadFlags, Run: LsEntries},
 		// 🔴 `doctor` TAKES NO `--scope`/`--repo`. It asks about THIS HOST and THIS
@@ -152,7 +152,22 @@ func Verbs() []Verb {
 		// instance in it, not about one scope, and a `--scope` here would invite the reading
 		// that it grades a single row.
 		{Name: "routes", Ledger: LedgerAll, Help: "print the scope->instance table, and grade it against reality",
-			Flags: []string{"--check", "--no-sync"}, Run: Routes},
+			Flags: []string{"--check", "--no-sync", "--json"}, Run: Routes},
+		// `associate` (Phase 5 of the v1 event-log plan): which entries of a scope a list of
+		// repo-relative paths names, through `store.AssociatePaths` — the matcher `recall`'s
+		// focus window already uses. Go-only, like every verb added after the default flip.
+		// `refs` and `parse` (Phase 5): the reader's own answers to "which refs collide" and
+		// "what does the reader see in this entry", so no consumer re-implements either.
+		{Name: "refs", Ledger: LedgerResolved, Help: "every ref the scope's cached entries make addressable, and every AMBIGUOUS one (--all-scopes: each scope once, in its routed instance)",
+			Flags: []string{"--scope", "--repo", "--all-scopes", "--no-sync", "--json"}, Run: Refs},
+		{Name: "parse", Ledger: LedgerNone, Help: "the reader's parse of one entry file (front matter, headings, sections, journal bullets) or, with --bullets, of a bare journal body; offline, --json only",
+			Flags: []string{"--file", "--bullets", "--json"}, Run: ParseEntry},
+		// `fold` (Phase 5): the reader's ref fold (`NormalizeRef`, `PathRefs`) for strings that are
+		// not an entry's, so no consumer keeps a copy of the fold.
+		{Name: "fold", Ledger: LedgerNone, Help: "the reader's ref fold of each string in a JSON array (--file FILE, or - for stdin): its ref and its path components' refs; offline, --json only",
+			Flags: []string{"--file", "--json"}, Run: Fold},
+		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
+			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —
 		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`
 		// make that legal. FLAT and hyphenated for the arc verbs' reason: ONE `Writes` bit each. They
@@ -542,7 +557,8 @@ func Parse(argv []string) (Verb, Options, error) {
 		// token as its value; missing from the switch, it parses and sets nothing. Both leave
 		// a well-formed command line doing the wrong thing at exit 0.
 		needsValue := name != "--no-sync" && name != "--list" && name != "--all-scopes" &&
-			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline" && name != "--all-repos"
+			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline" &&
+			name != "--all-repos" && name != "--bullets"
 		if !needsValue {
 			if hasValue {
 				return verb, opts, usagef("cairn: %s takes no value", name)
@@ -567,6 +583,8 @@ func Parse(argv []string) (Verb, Options, error) {
 				opts.Statuses = true
 			case "--outline":
 				opts.Outline = true
+			case "--bullets":
+				opts.Bullets = true
 			}
 			i++
 			continue
@@ -670,6 +688,14 @@ func Parse(argv []string) (Verb, Options, error) {
 			opts.BodyFile = value
 		case "--ttl":
 			opts.TTL = value
+		case "--paths-from":
+			opts.PathsFrom = value
+		case "--min-paths":
+			n, err := strconv.Atoi(value)
+			if err != nil {
+				return verb, opts, usagef("cairn: --min-paths expects an integer, got %q", value)
+			}
+			opts.MinPaths = &n
 		}
 		i++
 	}
