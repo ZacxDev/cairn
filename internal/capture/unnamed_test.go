@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -354,5 +355,46 @@ func TestAReevaluatedSessionShipsOnTheNextPassAndAWithdrawnOneDoesNotLoop(t *tes
 		if strings.Contains(p, other) {
 			t.Fatalf("the pass probed the needs-restore session again: %v", e.sink.probes[probes:])
 		}
+	}
+}
+
+// TestAClientBoundSessionThatReadsAnUnnamedScopeMovesOwnerOnlyToTheDefault pins the path the operator's
+// "treat it like `*`" decision implies for a session bound to a NON-default instance: it is WITHDRAWN
+// from that instance, rebound to the default, and re-shipped WHOLE from offset 0 there, owner-only.
+// Red at origin/main differently: withdrawn from client and HELD, nothing re-shipped.
+func TestAClientBoundSessionThatReadsAnUnnamedScopeMovesOwnerOnlyToTheDefault(t *testing.T) {
+	w := loadWorld(t)
+	e := materialize(t, w, "cc-plain")
+	s := w.Sessions["cc-plain"]
+	path := filepath.Join(e.claude, s.Project, s.ID+".jsonl")
+	appendTo(t, path, betaRead)
+	a := newAgent(t, e, twoInstances, &fakeRunner{}, &bytes.Buffer{})
+	mustRun(t, a)
+	if a.State.Sessions[s.ID].Instance != "client" || !e.sink.has("client", s.ID) || e.sink.has("personal", s.ID) {
+		t.Fatal("CONTROL: run 1 did not ship the beta-notes session to client only")
+	}
+	appendTo(t, path, unnamedRead)
+	sum := mustRun(t, a)
+	ss := a.State.Sessions[s.ID]
+	if sum.Withdrawn != 1 || !slices.Contains(e.sink.withdrawn["client"], s.ID) || !slices.Contains(ss.WithdrawnFrom, "client") {
+		t.Fatalf("not withdrawn from client: %+v sink=%v state=%v", sum, e.sink.withdrawn, ss.WithdrawnFrom)
+	}
+	// (memSink's withdrawal clears the stored POSITION, not the spooled records, so `has` cannot see it.)
+	if _, held := e.sink.pos["client/"+s.ID+"/main"]; held {
+		t.Fatal("client still holds the stream's position after the withdrawal")
+	}
+	if ss.Held || sum.Held != 0 || ss.Instance != "personal" || !slices.Contains(ss.BoundEver, "personal") {
+		t.Fatalf("held=%v (%s) bound=%q ever=%v — want rebound to personal, not held", ss.Held, ss.HeldReason, ss.Instance, ss.BoundEver)
+	}
+	full, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := spooled(t, e, "personal", s.ID, "main")
+	if len(got) != lineCount(full) || got[0].Src != "0" {
+		t.Fatalf("personal got %d records (want the whole %d-line session from offset 0)", len(got), lineCount(full))
+	}
+	if !slices.Contains(e.sink.declared["personal/"+s.ID], "*") || !slices.Contains(ss.Declared, "*") {
+		t.Fatalf("not owner-only on personal: sink %v state %v", e.sink.declared["personal/"+s.ID], ss.Declared)
 	}
 }

@@ -43,7 +43,9 @@ operator's act.
    and the reason a cross-instance session is no longer held. 🔴 **A scope the routing table does
    NOT NAME at all is placed exactly like `*`** (operator decision 2026-12-03, `OwnerOnlyUnnamedScope`):
    on a host with more than one instance the session goes to the DEFAULT instance, OWNER-ONLY, with
-   `*` declared — it is not held, and an already-shipped session is not withdrawn for it. It used to
+   `*` declared — it is not held. A session already bound to the DEFAULT instance is not withdrawn
+   for it; one bound to ANOTHER instance moves exactly as a `*` session does — withdrawn from that
+   instance, rebound to the default and re-shipped whole from offset 0, owner-only. It used to
    HOLD the session, and `scopeuse` takes header-shaped text anywhere in a transcript (test output,
    a source read, assistant prose) as a read, so a fixture name froze and withdrew whole sessions.
    (With one instance an unnamed scope routes to the sole instance, as before.) A scope the routing
