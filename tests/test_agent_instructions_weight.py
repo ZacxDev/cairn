@@ -159,15 +159,15 @@ MIN_HEADROOM_BYTES = 900
 #: Checked against the filesystem rather than trusted, because a playbook that names a
 #: destination which does not exist leaves deleting a rule as the only way out.
 EVICTION_TARGETS = {
-    "tests/parity/README.md": "P2: the two CLIENTS, the parity gate, its mutation "
-                              "rounds, its residuals, the P8 retirement ledger",
-    "tests/conformance/README.md": "P1: the two SERVERS, the HTTP corpus, the renderer's "
-                                   "differential fixture, their mutation rounds",
-    "server/README.md": "operating the pod: seeding, rotation, byte-identity, limits",
-    "lib/README.md": "the Python reader: multi-instance routing, the cache layout, "
-                     "and what binds anyone editing a routing path",
+    "tests/conformance/README.md": "the HTTP corpus, the frozen goldens, the renderer's "
+                                   "frozen fixture, their mutation rounds",
+    "server/README.md": "operating the pod: seeding, rotation, limits",
+    "internal/client/ROUTING.md": "multi-instance routing, the cache layout, and what "
+                                  "binds anyone editing a routing path",
     "README.md": "what the project IS, for a human arriving at the repo",
     "claudedocs/plan-cairn-control-plane.md": "the phase plan and the decision record",
+    "claudedocs/plan-cairn-v1-event-log.md": "the v1 plan; §6.2 is the retirement of the "
+                                             "Python oracle, item by item",
 }
 
 
@@ -356,7 +356,7 @@ def test_the_session_instructions_keep_WORKING_HEADROOM():
 def test_the_pointers_AGENTS_md_leaves_behind_RESOLVE():
     """🔴 A RELOCATION IS ONLY HONEST IF THE POINTER LANDS SOMEWHERE.
 
-    Trimming `AGENTS.md` replaces prose with lines like "… is in `tests/parity/README.md`".
+    Trimming `AGENTS.md` replaces prose with lines like "… is in `tests/conformance/README.md`".
     A pointer at a file that does not exist is strictly worse than the prose it replaced:
     it tells the reader the evidence exists and then wastes the lookup, and the ceiling
     above would count the trim as a win. Every backticked path `AGENTS.md` names is

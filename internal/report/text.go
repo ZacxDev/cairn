@@ -134,14 +134,11 @@ func listingLine(entry RecalledEntry, width int) string {
 		// INPUT spellings (`tasks:`, `task:`) are untouched; this is the rendered word.
 		//
 		// ⚠ THE BODY LABEL SPELLS `refs:` TOO, so nothing on this surface spells `task` any
-		// more. Two things DO still read `task`, and they are different from each other and
-		// from this. (a) The internal FIELD NAME — `RecalledEntry.Tasks`,
-		// `store.Entry.Tasks`, the oracle's `RecalledEntry.tasks` — which no reader sees;
-		// its own note is on [RecalledEntry.Tasks]. (b) The oracle's JSON payload key
-		// `"tasks"` in `report_json`, which has NO Go counterpart — `internal/report`
-		// renders text only — so it is outside the byte-identity contract these two
-		// renderers share. Its reason and its CLOSING CONDITION (P8) are written once, at
-		// the key itself in `lib/subsystem_recall.py`.
+		// more. One thing DOES still read `task`: the internal FIELD NAME —
+		// `RecalledEntry.Tasks`, `store.Entry.Tasks` — which no reader sees; its own note is
+		// on [RecalledEntry.Tasks]. (The retired Python oracle's JSON payload key `"tasks"`
+		// was the other, and it went with that oracle; the Go client's `--json` document
+		// spells the field `refs`.)
 		badges = append(badges, "🔗 "+strconv.Itoa(len(entry.Tasks))+" ref"+plural(len(entry.Tasks)))
 	}
 	// 🔴 THE SIXTH BADGE, AND THE ONLY ONE WHOSE SUBJECT IS THE ENTRY'S COST RATHER THAN ITS

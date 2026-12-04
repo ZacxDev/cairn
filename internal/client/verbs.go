@@ -1072,15 +1072,13 @@ func Put(env Env, opts Options) (int, error) {
 		// `cannot derive a revision — 0 cached file(s) match …`, exit 2 — while the oracle
 		// still answered `replaced` at exit 0. See `anchor.go` for the class.
 		//
-		// ⚠ `opts.Ref` IS NOW LITERAL TOO, AND THAT IS A SECOND DECLARED DIVERGENCE
-		// (`tests/parity/README.md` residual 9). The oracle interpolates the ref into its
-		// pattern, so `--ref 'wid*'` is a WILDCARD there: it can match exactly one file and
-		// derive a precondition from `widget-cfg.md` while the `PUT` that follows addresses
-		// an entry literally named `wid*` — a precondition taken from bytes the request is
-		// not addressing, which is the one thing this block exists to prevent. Here it finds
-		// nothing and refuses with the count. Unreachable from the parity corpus (no row
-		// passes a metacharacter `--ref`), reachable from a keyboard, and the refusal is the
-		// safe side.
+		// 🔴 `opts.Ref` IS LITERAL TOO. Interpolated into a pattern, `--ref 'wid*'` would be a
+		// WILDCARD: it could match exactly one file and derive a precondition from
+		// `widget-cfg.md` while the `PUT` that follows addresses an entry literally named
+		// `wid*` — a precondition taken from bytes the request is not addressing, which is the
+		// one thing this block exists to prevent. Here it finds nothing and refuses with the
+		// count. (The retired Python client did interpolate it; that was declared as a
+		// divergence until the client was deleted.)
 		//
 		// The `<ref>.*.md` family keeps its ONE wildcard, in `refVariantName` above.
 		scopeDir := filepath.Join(cache, scope)

@@ -55,7 +55,7 @@ def heavy(lz: Lanes) -> bool:
         # 🔴 `.md` IS NOT DOCS. Each of these is read by a test or a gate.
         (["AGENTS.md"], FULL),
         (["README.md"], FULL),
-        (["tests/parity/README.md"], FULL),
+        (["tests/conformance/README.md"], FULL),
         (["internal/ui/README.md"], FULL),
         # A prefix is a DIRECTORY prefix, not a string prefix.
         (["claudedocs.md"], FULL),
@@ -313,9 +313,11 @@ JOB_GATE = ("if: ${{ !cancelled() && (needs.changes.result != 'success' "
 STEP_GATE = "if: ${{ needs.changes.result != 'success' || needs.changes.outputs.heavy != 'false' }}"
 
 #: 🔴 THE LEDGER of jobs the docs lane skips. Fails on GROW or SHRINK.
-GATED_JOBS = {"parity", "dualrun", "nix", "uiaudit", "uiaudit-touch", "pgtest", "mutants", "mutants-aggregate"}
+GATED_JOBS = {"nix", "uiaudit", "uiaudit-touch", "pgtest", "mutants", "mutants-aggregate"}
 GATED_GO_STEPS = {
     "the conformance corpus against the Go server",
+    # its negative control, tiered with it: it boots the same server over a broken golden.
+    "the conformance corpus goes RED on one broken golden (negative control)",
     "the arcs/sessions end-to-end check, after proving it can go RED",
     "the arcs/presence end-to-end check, after proving every clause can go RED",
     # S5 of the scope-refs plan: the closing check, tiered like the arcs checks beside it.
