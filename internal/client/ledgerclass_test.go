@@ -98,6 +98,12 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		"log": func(string) probe {
 			return probe{"transcript", []string{"log", "search", "zircon", "--all-repos"}, "", nil}
 		},
+		"refs": func(string) probe {
+			return probe{"offline", []string{"refs", "--no-sync", "--scope", "beta-notes"}, "beta-notes", nil}
+		},
+		"parse": func(home string) probe {
+			return probe{"offline", []string{"parse", "--json", "--file", entry(home, "alpha-notes", "parsed")}, "", nil}
+		},
 		"associate": func(home string) probe {
 			p := filepath.Join(home, "paths.txt")
 			if err := os.WriteFile(p, []byte("internal/widget/main.go\n"), 0o644); err != nil {

@@ -373,6 +373,33 @@ LEDGER: tuple[Capability, ...] = (
         go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
                     "is Go-only by construction",
     ),
+    # Phase 5: the reader's own answers to "which refs collide" and "what does the reader see in
+    # this entry", so no consumer re-implements the resolver or the grammar.
+    Capability(
+        name="refs",
+        effect=READS,
+        cli="refs",
+        route=None,
+        no_route_because="walks the entries already cached on this host through the reader's own "
+                         "resolver; asks the pod nothing",
+        note="`--scope`/`--all-scopes`, `--json` (the versioned `refs` document); collisions are "
+             "exactly the refs `ResolveRefTiered` calls ambiguous",
+        go_only=True,
+        go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
+                    "is Go-only by construction",
+    ),
+    Capability(
+        name="parse",
+        effect=READS,
+        cli="parse",
+        route=None,
+        no_route_because="parses one local file or stdin, offline; touches no store",
+        note="`--file PATH|-`, `--bullets`, `--json` (required): front matter, headings, sections and "
+             "journal bullets as the reader sees them",
+        go_only=True,
+        go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
+                    "is Go-only by construction",
+    ),
     Capability(
         name="cache-validate",
         effect=READS,

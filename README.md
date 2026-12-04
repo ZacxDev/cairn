@@ -235,6 +235,8 @@ the Go client.
 | `audit-refs --scope X` | check entries' paths, symbols, commits and PRs against the declared sources | *Go* |
 | `memo-send`, `memo-check`, `memo-read`, `memo-retract` | scope memos — § [*Scope memos*](#scope-memos--messages-between-agent-sessions) | *Go* |
 | `transcript skeleton\|records\|tool` | read a stored session transcript; takes `--timeout` after the verb too, and a smaller positive value is raised to 90 s (a very large session's skeleton takes tens of seconds) | *Go* |
+| `refs --scope X` / `refs --all-scopes` | every ref the cached entries make addressable, and every one the resolver finds AMBIGUOUS (`--json`); `--all-scopes` counts each scope once, in its routed instance | *Go* |
+| `parse --file F --json` | the reader's parse of one entry (front matter, headings, sections, journal bullets) or, with `--bullets`, of any text using the bullet grammar; offline | *Go* |
 | `associate --scope X --paths-from F` | which entries of the scope a list of repo-relative paths names (`-` reads stdin; `--min-paths N`, `--json`) | *Go* |
 | `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--all-repos`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); `list`/`search` cover **the current repo's records by default** (per record) — § [*`cairn log` covers the current repo*](#cairn-log-covers-the-current-repo); single-user instances only | *Go* |
 | `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
@@ -350,7 +352,7 @@ local one.
 
 ### Machine-readable output
 
-`recall --json`, `associate --json` and `routes --json` print one JSON document on stdout. **The
+`recall --json`, `associate --json`, `routes --json`, `refs --json` and `parse --json` print one JSON document on stdout. **The
 shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
 
 - **adding** a field is compatible and does not change `schema`; **removing, renaming or
@@ -396,6 +398,23 @@ as "these paths touch nothing"); a scope holding a malformed entry answers for t
 that instance), `routes_source` (the table's path, or `""`) and `routes` (`{scope: alias}`, or
 **`null` when no table is configured**, which is a different fact from an empty table). It reads
 no cache and contacts no pod; `--json --check` is refused (2) — run `--check` on its own.
+
+`refs --json` — `schema`, `verb` (`"refs"`), `instances` (`[{instance, cache_root, state,
+state_detail, scopes, not_routed_here}]`). Each scope: `scope`, `refs_tried` (the denominator —
+every slug, kind-qualified ref and normalized alias fed to the resolver), `entries`
+(`[{ref, filename, slug, kind, aliases}]`), `collisions` (`[{ref, tier, candidates}]`, exactly the
+refs `recall --ref` would refuse as ambiguous; `tier` is `filename` or `alias`, `candidates` are
+filenames) and `malformed`. With `--all-scopes` a scope is listed only under the instance the
+routing table sends it to; a copy cached elsewhere appears in that instance's `not_routed_here`.
+An unknown `--scope` is a usage error (2); a malformed entry makes the exit 5.
+
+`parse --json` — `schema`, `verb` (`"parse"`), `mode` (`entry` or `bullets`), `source`,
+`front_matter` (strings and lists of strings, as the reader parses them), `headings` (every `#`
+heading line in order), `sections` (heading line → body, a repeated heading's bodies joined) and
+`bullets`: the `## Nuance / work-history` journal (or, with `--bullets`, the whole input) as
+`[{start_line, lines, date, openness, resolved_by, population, citation_id}]`, where `population`
+is exactly one of `open`, `resolved`, `unverifiable` (RESOLVED with no sha), `near-miss`,
+`unmarked`, `none`. It is NOT a well-formedness verdict — that is `validate --file`.
 
 `doctor --json` predates this contract and carries no `schema` field.
 

@@ -156,6 +156,12 @@ func Verbs() []Verb {
 		// `associate` (Phase 5 of the v1 event-log plan): which entries of a scope a list of
 		// repo-relative paths names, through `store.AssociatePaths` — the matcher `recall`'s
 		// focus window already uses. Go-only, like every verb added after the default flip.
+		// `refs` and `parse` (Phase 5): the reader's own answers to "which refs collide" and
+		// "what does the reader see in this entry", so no consumer re-implements either.
+		{Name: "refs", Ledger: LedgerResolved, Help: "every ref the scope's cached entries make addressable, and every AMBIGUOUS one (--all-scopes: each scope once, in its routed instance)",
+			Flags: []string{"--scope", "--repo", "--all-scopes", "--no-sync", "--json"}, Run: Refs},
+		{Name: "parse", Ledger: LedgerNone, Help: "the reader's parse of one entry file (front matter, headings, sections, journal bullets) or, with --bullets, of a bare journal body; offline, --json only",
+			Flags: []string{"--file", "--bullets", "--json"}, Run: ParseEntry},
 		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
 			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —
@@ -547,7 +553,8 @@ func Parse(argv []string) (Verb, Options, error) {
 		// token as its value; missing from the switch, it parses and sets nothing. Both leave
 		// a well-formed command line doing the wrong thing at exit 0.
 		needsValue := name != "--no-sync" && name != "--list" && name != "--all-scopes" &&
-			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline" && name != "--all-repos"
+			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline" &&
+			name != "--all-repos" && name != "--bullets"
 		if !needsValue {
 			if hasValue {
 				return verb, opts, usagef("cairn: %s takes no value", name)
@@ -572,6 +579,8 @@ func Parse(argv []string) (Verb, Options, error) {
 				opts.Statuses = true
 			case "--outline":
 				opts.Outline = true
+			case "--bullets":
+				opts.Bullets = true
 			}
 			i++
 			continue

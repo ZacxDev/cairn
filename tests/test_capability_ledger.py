@@ -543,12 +543,13 @@ class TestTheGoOnlyDeclaration:
         verbs, with NO route (they are clients of `cairn-ui`'s client listener, not the
         pod); S8 of the transcripts plan the `transcript` verb, also with no route, for the
         memo verbs' reason; Phase 1 of the v1 event-log plan the `log` verb, the same way; its Phase 5
-        the `associate` verb, which reads the cache only and so has no route either. The next
+        the `associate`, `refs` and `parse` verbs, which read the cache or a local file only and so
+        have no route either. The next
         one moves this test in the same commit."""
         assert GO_ONLY_VERBS == frozenset({"sessions", "arcs", "arc-show", "arc-register",
                                            "memo-check", "memo-read", "memo-send", "memo-retract",
                                            "sources", "audit-refs", "transcript", "log",
-                                           "associate"})
+                                           "associate", "refs", "parse"})
         assert go_only_route_names() == frozenset({
             "GET sessions", "HEAD sessions", "GET arcs", "HEAD arcs",
             "GET arc", "HEAD arc", "PUT arc", "GET sources", "HEAD sources",
@@ -573,7 +574,7 @@ class TestTheGoOnlyDeclaration:
         assert go_only_verbs(ledger) == {
             SYNTHETIC_VERB, "sessions", "arcs", "arc-show", "arc-register",
             "memo-check", "memo-read", "memo-send", "memo-retract", "sources", "audit-refs",
-            "transcript", "log", "associate",
+            "transcript", "log", "associate", "refs", "parse",
         }
         # A GET route is ALSO a HEAD route on the Go server.
         assert go_only_route_names(ledger) == {

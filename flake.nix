@@ -2013,6 +2013,8 @@
           memo-read reads
           memo-retract writes
           memo-send writes
+          parse reads
+          refs reads
           sessions reads
           sources reads
           transcript reads

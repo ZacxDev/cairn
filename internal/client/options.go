@@ -66,6 +66,8 @@ type Options struct {
 	// PathsFrom and MinPaths are `associate`'s: where the path list is read from (`-` is stdin)
 	// and how many paths must name an entry for it to count as matched (nil = the default).
 	PathsFrom string
+	// Bullets is `parse --bullets`: the input is one journal body, not an entry.
+	Bullets bool
 	MinPaths  *int
 	// Check is `routes --check`: grade the table rather than only printing it.
 	Check bool
