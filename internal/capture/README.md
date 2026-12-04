@@ -40,10 +40,17 @@ operator's act.
    session carries when its evidence says a tool input names the program (#312 — so the pod has it
    even when the stream holding that tool input failed to upload). A session whose scopes name TWO instances is placed
    on the default instance OWNER-ONLY for the same reason — the trade the operator accepted on
-   and the reason a cross-instance session is no longer held. A scope the routing table
-   explicitly sends to an unconfigured alias is still HELD at any instance count: the table says it
-   lives on an instance this host does not run, and shipping its records to the one it does is the
-   cross-instance leak decision 16 exists to stop. A session
+   and the reason a cross-instance session is no longer held. 🔴 **A scope the routing table does
+   NOT NAME at all is placed exactly like `*`** (operator decision 2026-12-03, `OwnerOnlyUnnamedScope`):
+   on a host with more than one instance the session goes to the DEFAULT instance, OWNER-ONLY, with
+   `*` declared — it is not held, and an already-shipped session is not withdrawn for it. It used to
+   HOLD the session, and `scopeuse` takes header-shaped text anywhere in a transcript (test output,
+   a source read, assistant prose) as a read, so a fixture name froze and withdrew whole sessions.
+   (With one instance an unnamed scope routes to the sole instance, as before.) A scope the routing
+   table EXPLICITLY sends to an unconfigured alias is still HELD at any instance count — the ONLY
+   routing hold left, reason `scope X is routed by the table to instance Y, which this host does not
+   configure`: the table says it lives on an instance this host does not run, and shipping its
+   records to the one it does is the cross-instance leak decision 16 exists to stop. A session
    whose `V` is **empty** is placed by the repository it ran in — § *A session that recorded no
    scope* below.
 
@@ -503,6 +510,38 @@ cairn-capture --list-held | awk -F'\t' '$6 ~ /withdrawn from|predates the shippi
 A routing-only hold this agent recorded (never bound, never withdrawn) is cleared as before, and the
 next pass reads the session and routes it under whatever the rules now say. 🔴 **A RULE CHANGE ALONE RECOVERS NOTHING**: `held` is final, so fixing a routing rule that
 held sessions leaves every one of them held until an operator clears it (`--clear-held`).
+
+## `--reevaluate-held`: recovering the holds the old unnamed-scope rule made
+
+Before 2026-12-03 a scope the routing table does not name HELD the session on a multi-instance host,
+with the reason `scope X routes to no configured instance` (the same text then also covered a scope
+the table routes to an unconfigured alias). The rule change recovers none of them — `held` is final —
+and `--clear-held` cannot either: such holds are LEGACY (`history_kept` false), and a legacy hold may
+have been WITHDRAWN without a record. `--reevaluate-held` is the one-off path:
+
+```sh
+cairn-capture --reevaluate-held                                   # read-only: no lock, no write, no probe
+cairn-capture --reevaluate-held -host H -worker URL -capture-token-file F [-worker client=URL …]   # + probes (store nothing)
+cairn-capture --reevaluate-held -host H -worker … -capture-token-file … -apply                     # clears the `ship` ones, under the run lock
+```
+
+One tab-separated line per held session: `<outcome> <root> <runtime> <history-kept|legacy>
+<target|-> <owner-only|-> <bytes|-> <held reason> <detail>`, then the counts on stderr. It selects
+holds with the OLD text, re-decides each over its `V` under the CURRENT rule, and — given workers —
+sends the destination the same position probe every first binding gets:
+
+| outcome | meaning | `-apply` |
+|---|---|---|
+| `ship` | the current rule places it, the destination answered with a position | clears `held`/`held_reason` (re-checked at the write); the next pass binds (probing again) and ships it owner-only |
+| `unprobed` | placeable, no `-worker` given | — (`-apply` refuses to run without workers) |
+| `needs-server-restore` | the destination answered **410**: it holds a final deletion of this root | **left held, untouched** — cleared, the next pass would probe, get 410 and re-hold it as `410: withdrawn or deleted there`. Restore by the section below, going by the SERVER journal's `reason` |
+| `probe-failed` | no usable answer | left; ask again |
+| `still-held` | a scope in `V` the table routes to an unconfigured alias | left |
+| `excluded` | any other hold — 🔴 including, explicitly, the operator-frozen `routed back to <x>, which deleted this session's transcript` holds | never touched |
+
+`bytes` is the size of a Claude Code session's files under `-claude-root` (`-` for opencode, whose
+transcript lives in opencode's database). `history-kept|legacy` is `history_kept`; for a legacy hold
+an empty `withdrawn_from` proves nothing — which is why the probe, not the state, decides.
 
 ## Restoring sessions a capture bug deleted
 

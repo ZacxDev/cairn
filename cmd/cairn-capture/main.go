@@ -31,6 +31,12 @@
 //	              [-host-key FILE] [-allow-plaintext-host [ALIAS=]HOST]... [the --dry-run reading flags]
 //	cairn-capture --list-held [-state FILE]
 //	cairn-capture --clear-held [-state FILE]
+//	cairn-capture --reevaluate-held [-state FILE] [-claude-root DIR] [-host LABEL -worker [ALIAS=]URL -capture-token-file [ALIAS=]FILE]... [-apply]
+//
+// `--reevaluate-held` is the one-off recovery of the holds the pre-2026-12-03 rule made for a scope
+// the routing table does not name (`capture.Agent.ReevaluateHeld`): read-only unless `-apply`, and
+// `-apply` clears only a hold whose destination answered the position probe — a 410 is reported
+// `needs-server-restore` and left held.
 //
 // 🔴 `held` IS FINAL, SO `--list-held` AND `--clear-held` EXIST: the run line's `held=` counts the
 // holds ONE PASS MADE, and a held session is skipped before routing on every later pass, so a
@@ -129,6 +135,11 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		"owner were OWNER (-route-origin-owner), else on the default instance. No file beneath it is read through a "+
 		"symlink, and a root whose own path runs through one is refused; an unreadable root refuses only itself, an "+
 		"absent one is logged (repeatable; no default)")
+	reeval := fs.Bool("reevaluate-held", false, "list the holds the pre-2026-12-03 rule made for a scope the routing table "+
+		"does not name, re-decided under the current rule (and, given -host/-worker/-capture-token-file, probed at their "+
+		"destination); writes nothing without -apply")
+	apply := fs.Bool("apply", false, "--reevaluate-held only: clear the holds whose destination answered the probe with a "+
+		"position (needs -host, -worker and -capture-token-file; under the run lock)")
 	fs.Var(&ocDirs, "opencode-project", "an opencode project directory to enumerate (repeatable; `session list` lists ONE project's roots)")
 	fs.Var(&workers, "worker", "--run: [ALIAS=]URL of an instance's worker listener (repeatable; no alias is the default instance)")
 	fs.Var(&tokenFiles, "capture-token-file", "--run: [ALIAS=]FILE holding that instance's capture token, mode 0600 (repeatable)")
@@ -149,14 +160,17 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		return exitUsage
 	}
 	modes := 0
-	for _, on := range []bool{*selfTest, *dryRun, *runOnce, *listHeld, *clearHeld} {
+	for _, on := range []bool{*selfTest, *dryRun, *runOnce, *listHeld, *clearHeld, *reeval} {
 		if on {
 			modes++
 		}
 	}
 	switch {
 	case modes != 1:
-		fmt.Fprintln(stderr, "cairn-capture: name exactly one of --run, --dry-run, --list-held, --clear-held or --self-test")
+		fmt.Fprintln(stderr, "cairn-capture: name exactly one of --run, --dry-run, --list-held, --clear-held, --reevaluate-held or --self-test")
+		return exitUsage
+	case *apply && !*reeval:
+		fmt.Fprintln(stderr, "cairn-capture: -apply is for --reevaluate-held only")
 		return exitUsage
 	case *selfTest:
 		return redact.SelfTest(stdout, *seed)
@@ -179,6 +193,10 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 	}
 	if *clearHeld {
 		return clearHeldSessions(*statePath, stateHome, stdout, stderr)
+	}
+	if *reeval {
+		return reevaluateHeld(runConfig{host: *host, state: *statePath, maxRequest: *maxRequest, workers: workers,
+			tokenFiles: tokenFiles, plaintext: plaintext, stateHome: stateHome, claudeRoot: *claudeRoot}, *apply, stdout, stderr, getenv)
 	}
 	// 🔴 --dry-run WRITES NOTHING, THE HOST KEY INCLUDED. It prints counts by rule, never a tag, so
 	// an ephemeral in-memory key is all it needs; creating the persistent key file as a side effect
@@ -553,6 +571,102 @@ func clearHeldSessions(path, stateHome string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stderr, "cairn-capture: cleared=%d kept=%d — the next pass reads the cleared sessions again\n",
 		len(cleared), len(kept))
+	return exitOK
+}
+
+// reevaluateHeld is `--reevaluate-held`: one line per held session, tab-separated
+// `<outcome> <root> <runtime> <history-kept|legacy> <target|-> <owner-only|-> <bytes|-> <held reason> <detail>`,
+// then the counts on stderr. Without `-apply` it writes NOTHING — the state is opened read-only, no
+// lock is taken — and probes only when given `-worker`s (a probe stores nothing on the instance).
+//
+// 🔴 `-apply` PROBES EVERY CANDIDATE FIRST, AND REFUSES TO RUN WITHOUT THE ENDPOINTS TO DO SO. Every
+// hold this mode exists for was legacy — no record of whether it was withdrawn — so the state cannot
+// prove a clear safe; only the destination's answer can. A 410 is NOT cleared: cleared, the next pass
+// would probe, be answered 410 and hold it again, silently, as `410: withdrawn or deleted there`.
+func reevaluateHeld(c runConfig, apply bool, stdout, stderr io.Writer, getenv func(string) string) int {
+	routing, err := client.Discover(getenv)
+	if err != nil {
+		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
+		return exitError
+	}
+	p := captureStatePath(c.state, c.stateHome)
+	var sink capture.Sink
+	var up map[string]bool
+	if len(c.workers) > 0 || len(c.tokenFiles) > 0 {
+		if c.host == "" || strings.ContainsAny(c.host, " \t\r\n/") {
+			fmt.Fprintln(stderr, "cairn-capture: probing needs -host, the label this host's capture token was minted for")
+			return exitUsage
+		}
+		eps, _, _, err := endpoints(c, routing)
+		if err != nil {
+			fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
+			return exitUsage
+		}
+		sink, up = &capture.HTTPSink{Host: c.host, Endpoints: eps, MaxRequest: c.maxRequest, Log: stderr}, uploadable(eps)
+	}
+	if apply && sink == nil {
+		fmt.Fprintln(stderr, "cairn-capture: --reevaluate-held -apply needs -host, -worker and -capture-token-file: "+
+			"no hold is cleared without its destination's answer (a legacy hold may have been withdrawn there)")
+		return exitUsage
+	}
+	if apply {
+		release, err := capture.LockState(p)
+		if errors.Is(err, capture.ErrRunning) {
+			fmt.Fprintln(stderr, "cairn-capture: another run holds the lock; nothing cleared")
+			return exitError
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
+			return exitError
+		}
+		defer release()
+	}
+	state, err := capture.LoadState(p)
+	if err != nil {
+		fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
+		return exitError
+	}
+	agent := &capture.Agent{State: state, ClaudeRoot: c.claudeRoot, Routing: routing, Uploadable: up, Sink: sink, Log: stderr}
+	rs := agent.ReevaluateHeld()
+	counts := map[string]int{}
+	for _, r := range rs {
+		counts[r.Outcome]++
+		hist, target, owner, size := "legacy", "-", "-", "-"
+		if r.HistoryKept {
+			hist = "history-kept"
+		}
+		if r.Target != "" {
+			target = r.Target
+		}
+		if r.OwnerOnly {
+			owner = "owner-only"
+		}
+		if r.Bytes >= 0 {
+			size = fmt.Sprint(r.Bytes)
+		}
+		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Outcome, r.Root, r.Runtime, hist, target, owner, size, r.Reason, r.Detail)
+	}
+	line := fmt.Sprintf("held=%d", len(rs))
+	for _, o := range []string{capture.ReevalShip, capture.ReevalUnprobed, capture.ReevalNeedsRestore, capture.ReevalProbeFailed,
+		capture.ReevalStillHeld, capture.ReevalExcluded} {
+		line += fmt.Sprintf(" %s=%d", o, counts[o])
+	}
+	if !apply {
+		fmt.Fprintf(stderr, "cairn-capture: %s — dry run: nothing was changed (-apply clears the `ship` ones)\n", line)
+		return exitOK
+	}
+	cleared := state.ApplyReevaluation(rs)
+	if len(cleared) > 0 {
+		if err := state.Save(p); err != nil {
+			fmt.Fprintf(stderr, "cairn-capture: %v\n", err)
+			return exitError
+		}
+	}
+	for _, r := range cleared {
+		fmt.Fprintf(stdout, "cleared\t%s\t%s\t%s\n", r.Root, r.Runtime, r.Target)
+	}
+	fmt.Fprintf(stderr, "cairn-capture: %s cleared=%d — the next pass reads the cleared sessions again; "+
+		"a needs-server-restore one is left held\n", line, len(cleared))
 	return exitOK
 }
 

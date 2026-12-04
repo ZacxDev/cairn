@@ -1429,8 +1429,23 @@ script that prints only counts.
       wrote `alpha-notes` (personal) and read `beta-notes` (client) in its first turn → held, 0
       requests to either;
     - `V` holds `*` or an unroutable name with more than one instance configured → held;
+      *🔴 Changed by operator decisions — the code (`internal/capture/route.go`, `Decide`) is the
+      authority, and this bullet and the two-instance one above are SUPERSEDED: `*` and a session
+      whose scopes route to two instances are placed on the DEFAULT instance, OWNER-ONLY (`*`
+      declared), not held; and (**2026-12-03**) so is a scope the routing table does NOT NAME at all.
+      Reason for the 2026-12-03 change: `scopeuse` reads header-shaped text anywhere in a transcript
+      (grep and test output, a source read, assistant prose) as a scope read, so a fixture name in a
+      test's output held a session for good — and holding an already-shipped session WITHDREW it
+      first. Measured on a two-instance host: 15 sessions held this way, 14 on fixture names
+      (`alpha-notes`, `a`, `b`, `checkout-service`), one on a real scope registered later, and one
+      live session withdrawn from the default instance. An unnamed scope is a claim about no
+      instance, so there is no cross-instance leak to stop — only a reader to narrow, which
+      owner-only does. Existing holds are recovered by `cairn-capture --reevaluate-held`
+      (`internal/capture/README.md`).*
     - a scope the routing table EXPLICITLY sends to an alias this host has no config for → held, at
-      any instance count: the table says the scope lives elsewhere (S2 review round 1);
+      any instance count: the table says the scope lives elsewhere (S2 review round 1). *Since
+      2026-12-03 this is the ONLY routing hold left; its reason reads `scope X is routed by the table
+      to instance Y, which this host does not configure`.*
     - `V` empty (O10) → the DEFAULT instance, where decision 4 makes it owner-only.
     - 🔴 **Capture is incremental (60 s), so a prefix may ALREADY be on an instance when the rule
       changes its answer.** When a run computes an answer other than the instance holding the

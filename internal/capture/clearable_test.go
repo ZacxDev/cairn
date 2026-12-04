@@ -19,7 +19,7 @@ import (
 // `gamma-notes` the table first routes to an instance this host does not configure.
 
 // gammaRoutes is twoInstances plus `gamma-notes` → `gamma`, an alias no instance carries: a session
-// that reads it is HELD ("routes to no configured instance").
+// that reads it is HELD ("is routed by the table to instance gamma, which this host does not configure").
 var gammaRoutes = client.Routing{
 	Instances:    twoInstances.Instances,
 	Routes:       map[string]string{"alpha-notes": "personal", "beta-notes": "client", "gamma-notes": "gamma"},
