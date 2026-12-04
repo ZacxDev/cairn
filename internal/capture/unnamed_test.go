@@ -1,6 +1,6 @@
 package capture
 
-// The 2026-12-03 operator decision: a scope the routing table does NOT NAME is placed like `*` — the
+// The operator decision of #330: a scope the routing table does NOT NAME is placed like `*` — the
 // session ships to the default instance OWNER-ONLY — instead of HOLDING the session. The hold is
 // kept only for a scope the table explicitly routes to an instance this host does not configure.
 //

@@ -1,7 +1,7 @@
 package main
 
 // `--reevaluate-held`, end to end through run() against real in-process worker pods: the one-off
-// recovery of the holds the pre-2026-12-03 rule made for a scope the routing table does not name.
+// recovery of the holds the pre-#330 rule made for a scope the routing table does not name.
 
 import (
 	"bytes"

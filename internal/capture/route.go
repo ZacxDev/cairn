@@ -54,7 +54,7 @@ const (
 	// there.
 	OwnerOnlyCrossInstance
 	// OwnerOnlyUnnamedScope: a recorded scope the routing table does not name at all, on a host with
-	// more than one instance (operator decision 2026-12-03). Declared, exactly as `*` is: the scope
+	// more than one instance (operator decision, #330). Declared, exactly as `*` is: the scope
 	// says nothing about where the session belongs, so it is placed on the default instance and
 	// nobody but the owner may read it there.
 	OwnerOnlyUnnamedScope
@@ -76,7 +76,7 @@ func (d Decision) DeclaresStar() bool {
 //     `*` forces the default however V is ordered, and however few other scopes it carries: it is
 //     the conservative direction, and an order-dependent answer is not a policy.
 //   - a scope the routing table does NOT NAME, with more than one instance configured → the DEFAULT
-//     instance, OWNER-ONLY, exactly as `*` (operator decision 2026-12-03; it used to HOLD). With one
+//     instance, OWNER-ONLY, exactly as `*` (operator decision, #330; it used to HOLD). With one
 //     instance such a scope routes to the sole instance and is not owner-only, as before.
 //   - a scope the routing table NAMES for an alias this host does not configure → HELD, at any
 //     instance count: the table says that scope lives on ANOTHER instance, and shipping its records
@@ -216,7 +216,7 @@ func decideRun(v []string, f1 bool, repo Repo, routing client.Routing, rules Rep
 				return Decision{Held: true, Reason: UnconfiguredHoldReason(scope, to)}
 			}
 			// 🔴 A SCOPE THE TABLE DOES NOT NAME AT ALL IS TREATED LIKE `*` (operator decision,
-			// 2026-12-03): it forces the DEFAULT instance, owner-only. It used to HOLD the session on a
+			// #330): it forces the DEFAULT instance, owner-only. It used to HOLD the session on a
 			// multi-instance host, and a hold is final and withdraws an already-shipped prefix — while
 			// the scope reader (`scopeuse`) takes header-shaped text in ANY transcript (test output, a
 			// source read, assistant prose) as a read, so one fixture name in a grep result froze and

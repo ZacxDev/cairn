@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The one-off re-evaluation of EXISTING holds after the 2026-12-03 operator decision ([Decide]): a
+// The one-off re-evaluation of EXISTING holds after the operator decision of #330 ([Decide]): a
 // scope the routing table does not name is placed like `*` now, but `held` is FINAL in the state, so
 // the sessions the old rule held stay held until an operator clears them. `--clear-held` cannot: every
 // such hold on the measured host was LEGACY ([SessionState.HistoryKept] false), and a legacy hold is
@@ -65,7 +65,7 @@ type Reevaluation struct {
 	Bytes int64
 }
 
-// legacyUnnamedHold reports whether `reason` is the hold text the PRE-2026-12-03 rule wrote for a
+// legacyUnnamedHold reports whether `reason` is the hold text the PRE-#330 rule wrote for a
 // scope it could not route: "scope X routes to no configured instance". That text was written for an
 // UNNAMED scope on a multi-instance host AND for a scope named for an unconfigured alias, so matching
 // it only SELECTS a candidate — [Decide] over the session's V says which it was.

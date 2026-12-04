@@ -33,7 +33,7 @@
 //	cairn-capture --clear-held [-state FILE]
 //	cairn-capture --reevaluate-held [-state FILE] [-claude-root DIR] [-host LABEL -worker [ALIAS=]URL -capture-token-file [ALIAS=]FILE]... [-apply]
 //
-// `--reevaluate-held` is the one-off recovery of the holds the pre-2026-12-03 rule made for a scope
+// `--reevaluate-held` is the one-off recovery of the holds the pre-#330 rule made for a scope
 // the routing table does not name (`capture.Agent.ReevaluateHeld`): read-only unless `-apply`, and
 // `-apply` clears only a hold whose destination answered the position probe — a 410 is reported
 // `needs-server-restore` and left held.
@@ -135,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		"owner were OWNER (-route-origin-owner), else on the default instance. No file beneath it is read through a "+
 		"symlink, and a root whose own path runs through one is refused; an unreadable root refuses only itself, an "+
 		"absent one is logged (repeatable; no default)")
-	reeval := fs.Bool("reevaluate-held", false, "list the holds the pre-2026-12-03 rule made for a scope the routing table "+
+	reeval := fs.Bool("reevaluate-held", false, "list the holds the pre-#330 rule made for a scope the routing table "+
 		"does not name, re-decided under the current rule (and, given -host/-worker/-capture-token-file, probed at their "+
 		"destination); writes nothing without -apply")
 	apply := fs.Bool("apply", false, "--reevaluate-held only: clear the holds whose destination answered the probe with a "+
