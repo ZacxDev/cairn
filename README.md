@@ -237,6 +237,7 @@ the Go client.
 | `transcript skeleton\|records\|tool` | read a stored session transcript; takes `--timeout` after the verb too, and a smaller positive value is raised to 90 s (a very large session's skeleton takes tens of seconds) | *Go* |
 | `refs --scope X` / `refs --all-scopes` | every ref the cached entries make addressable, and every one the resolver finds AMBIGUOUS (`--json`); `--all-scopes` counts each scope once, in its routed instance | *Go* |
 | `parse --file F --json` | the reader's parse of one entry (front matter, headings, sections, journal bullets) or, with `--bullets`, of any text using the bullet grammar; offline | *Go* |
+| `fold --file F --json` | the reader's ref fold (`NormalizeRef`, `PathRefs`) of each string in a JSON array (`-` reads stdin) — for a string that is not an entry's; offline | *Go* |
 | `associate --scope X --paths-from F` | which entries of the scope a list of repo-relative paths names (`-` reads stdin; `--min-paths N`, `--json`) | *Go* |
 | `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--all-repos`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); `list`/`search` cover **the current repo's records by default** (per record) — § [*`cairn log` covers the current repo*](#cairn-log-covers-the-current-repo); single-user instances only | *Go* |
 | `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
@@ -352,7 +353,7 @@ local one.
 
 ### Machine-readable output
 
-`recall --json`, `associate --json`, `routes --json`, `refs --json` and `parse --json` print one JSON document on stdout. **The
+`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json` and `fold --json` print one JSON document on stdout. **The
 shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
 
 - **adding** a field is compatible and does not change `schema`; **removing, renaming or
@@ -360,7 +361,9 @@ shapes are a stable contract**, versioned by the integer field `schema` (today `
 - every list is a JSON array, never `null` (`routes` is the one deliberate `null`, below);
 - **the exit code is the verb's usual one** — `--json` changes stdout, nothing else. A run that
   refuses before answering (usage, an unrouted scope, an unreadable cache) prints **no document**,
-  so an empty stdout means "no answer", never "an empty answer". Warnings still go to stderr.
+  so an empty stdout means "no answer", never "an empty answer". Warnings still go to stderr. The
+  one exception is `refs --all-scopes`, which walks several instances: it prints what it could
+  walk and names what it could not, at a non-zero exit (below).
 
 `recall --json` — the reader's answer for one scope:
 
@@ -399,14 +402,29 @@ that instance), `routes_source` (the table's path, or `""`) and `routes` (`{scop
 **`null` when no table is configured**, which is a different fact from an empty table). It reads
 no cache and contacts no pod; `--json --check` is refused (2) — run `--check` on its own.
 
-`refs --json` — `schema`, `verb` (`"refs"`), `instances` (`[{instance, cache_root, state,
-state_detail, scopes, not_routed_here}]`). Each scope: `scope`, `refs_tried` (the denominator —
-every slug, kind-qualified ref and normalized alias fed to the resolver), `entries`
+`refs --json` — `schema`, `verb` (`"refs"`), `status` (`answered`, or `scope-absent` for a
+`--scope` the cache does not hold — `recall`'s spelling, exit 0, with an instance whose `scopes`
+is empty), `instances` (`[{instance, cache_root, state, state_detail, scopes, not_routed_here,
+unrouted}]`) and `unread_instances`. Each scope: `scope`, `refs_tried` (the denominator — every
+slug, kind-qualified ref and normalized alias fed to the resolver), `entries`
 (`[{ref, filename, slug, kind, aliases}]`), `collisions` (`[{ref, tier, candidates}]`, exactly the
 refs `recall --ref` would refuse as ambiguous; `tier` is `filename` or `alias`, `candidates` are
-filenames) and `malformed`. With `--all-scopes` a scope is listed only under the instance the
-routing table sends it to; a copy cached elsewhere appears in that instance's `not_routed_here`.
-An unknown `--scope` is a usage error (2); a malformed entry makes the exit 5.
+filenames) and `malformed`. With `--all-scopes` a scope is counted only under the instance the
+routing table sends it to:
+
+| a cached scope that… | is listed in | exit |
+|---|---|---|
+| the table routes to THIS instance | `scopes` | 0 (5 if it holds a malformed entry) |
+| the table routes to ANOTHER configured instance | `not_routed_here` (not counted: its copy is not the one any read uses) | 0 |
+| has no route (`recall --scope` refuses it) | `unrouted`, and named on stderr — **not counted** | **11** |
+
+and an instance whose cache cannot be read is `search --all-scopes`'s PARTIAL: it is listed in
+`unread_instances`, a `🔴 cairn: PARTIAL` line names it on stderr, the instances that answered are
+still in the document, and the exit is the unread state's (**3**, or 4). The exit is the HIGHEST
+that applies (11 > 5 > 4 > 3); `unrouted`, `malformed` and `unread_instances` say which. **A
+consumer that reads only `scopes` must treat any non-zero exit as an incomplete census.**
+With `--scope`: an unrouted scope is refused at 11 and an unreadable cache at 3, printing no
+document, as `recall` does.
 
 `parse --json` — `schema`, `verb` (`"parse"`), `mode` (`entry` or `bullets`), `source`,
 `front_matter` (strings and lists of strings, as the reader parses them), `headings` (every `#`
@@ -414,7 +432,28 @@ heading line in order), `sections` (heading line → body, a repeated heading's 
 `bullets`: the `## Nuance / work-history` journal (or, with `--bullets`, the whole input) as
 `[{start_line, lines, date, openness, resolved_by, population, citation_id}]`, where `population`
 is exactly one of `open`, `resolved`, `unverifiable` (RESOLVED with no sha), `near-miss`,
-`unmarked`, `none`. It is NOT a well-formedness verdict — that is `validate --file`.
+`unmarked`, `none`. It is NOT a well-formedness verdict — that is `validate --file`. Input over the
+store's body cap (`write.MaxEntryBytes`, 1 MiB) is refused (2).
+
+`fold --json` — the reader's ref fold, for a string that is not an entry's (a service name typed on
+a command line, a repo basename, a path no entry matched). Input: `--file PATH` or `--file -`
+(stdin), ONE JSON array of strings, so any string — empty, `--`, surrounding whitespace — is
+carried exactly. Output: `schema`, `verb` (`"fold"`), `results`, one per input in input order:
+`{input, ref, path_refs}`, where `ref` is `NormalizeRef(input)` — the fold `recall --ref` and
+`create --ref` apply; `""` means "not a ref", never a wildcard — and `path_refs` is
+`[{component, ref}]`, `PathRefs(input)`: every `/`-separated component's fold plus the final
+component's stem with ONE extension stripped (`foo.tar.gz` offers `foo.tar`), duplicates collapsed,
+order kept, empty folds dropped. Exit 0 on any array (`[]` included); 2 when the input is
+unreadable or not an array of strings (a `null` element included).
+
+```console
+$ printf '%s' '["Widget_API", "apps/values.yaml"]' | cairn fold --json --file -
+{"schema": 1, "verb": "fold", "results": [
+  {"input": "Widget_API", "ref": "widget-api", "path_refs": [{"component": "Widget_API", "ref": "widget-api"}]},
+  {"input": "apps/values.yaml", "ref": "apps-values.yaml", "path_refs": [{"component": "apps", "ref": "apps"},
+    {"component": "values.yaml", "ref": "values.yaml"}, {"component": "values", "ref": "values"}]}]}
+```
+(reflowed; the real output is indented JSON)
 
 `doctor --json` predates this contract and carries no `schema` field.
 

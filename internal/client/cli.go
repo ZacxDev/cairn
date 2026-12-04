@@ -162,6 +162,10 @@ func Verbs() []Verb {
 			Flags: []string{"--scope", "--repo", "--all-scopes", "--no-sync", "--json"}, Run: Refs},
 		{Name: "parse", Ledger: LedgerNone, Help: "the reader's parse of one entry file (front matter, headings, sections, journal bullets) or, with --bullets, of a bare journal body; offline, --json only",
 			Flags: []string{"--file", "--bullets", "--json"}, Run: ParseEntry},
+		// `fold` (Phase 5): the reader's ref fold (`NormalizeRef`, `PathRefs`) for strings that are
+		// not an entry's, so no consumer keeps a copy of the fold.
+		{Name: "fold", Ledger: LedgerNone, Help: "the reader's ref fold of each string in a JSON array (--file FILE, or - for stdin): its ref and its path components' refs; offline, --json only",
+			Flags: []string{"--file", "--json"}, Run: Fold},
 		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
 			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —

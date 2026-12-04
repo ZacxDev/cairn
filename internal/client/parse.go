@@ -7,11 +7,8 @@ import (
 	"sort"
 
 	"github.com/ZacxDev/cairn/internal/store"
+	"github.com/ZacxDev/cairn/internal/write"
 )
-
-// maxParseBytes bounds what `parse` reads: the store's own body cap, so nothing larger than an
-// entry the store could hold is ever parsed here.
-const maxParseBytes = 1 << 20
 
 // ParseEntry is `parse --file PATH|- [--bullets] --json`: the reader's OWN parse of one entry file (or
 // of a bare journal body), as a document, so a consumer that needs an entry's structure never
@@ -60,13 +57,16 @@ func ParseEntry(env Env, opts Options) (int, error) {
 		defer f.Close()
 		r = f
 	}
-	data, err := io.ReadAll(io.LimitReader(r, maxParseBytes+1))
+	// Bounded by the store's own body cap (`write.MaxEntryBytes`, the constant `validate --file`
+	// and the pod's request cap are defined from), so nothing larger than an entry the store
+	// could hold is ever parsed here.
+	data, err := io.ReadAll(io.LimitReader(r, write.MaxEntryBytes+1))
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cairn: parse: cannot read %s: %v\n", opts.File, err)
 		return ExitUsage, nil
 	}
-	if len(data) > maxParseBytes {
-		fmt.Fprintf(env.Stderr, "cairn: parse: %s is over the %d-byte cap\n", opts.File, maxParseBytes)
+	if len(data) > write.MaxEntryBytes {
+		fmt.Fprintf(env.Stderr, "cairn: parse: %s is over the %d-byte cap\n", opts.File, write.MaxEntryBytes)
 		return ExitUsage, nil
 	}
 	text := store.DecodeReplace(data)

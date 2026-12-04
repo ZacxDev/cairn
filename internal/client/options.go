@@ -50,7 +50,7 @@ type Options struct {
 	// this client and the pod cannot disagree about what a query named.
 	Tag    string
 	HasTag bool
-	List bool
+	List   bool
 	// Limit / Page are pointers because `nil` is a DIFFERENT REQUEST from any integer: it is
 	// `--limit` that selects full-body mode, and defaulting it at the call site would make
 	// "the caller asked for a cap" indistinguishable from "the caller asked for nothing",
@@ -67,8 +67,8 @@ type Options struct {
 	// and how many paths must name an entry for it to count as matched (nil = the default).
 	PathsFrom string
 	// Bullets is `parse --bullets`: the input is one journal body, not an entry.
-	Bullets bool
-	MinPaths  *int
+	Bullets  bool
+	MinPaths *int
 	// Check is `routes --check`: grade the table rather than only printing it.
 	Check bool
 
@@ -176,7 +176,7 @@ var selectors = [][2]string{
 //
 // 🔴 THE ORDER IS THE CONTRACT. A call carrying two incoherent pairs gets ONE message, and which
 // one it gets is what a test over a single pair cannot see.
-// ⚠ `hasRef` IS A FLAG, NOT `ref != ""`. The oracle tests `ref is not None`, so `--ref ''`
+// ⚠ `hasRef` IS A FLAG, NOT `ref != ""`. The oracle tests `ref is not None`, so `--ref ”`
 // COUNTS as a selector and refuses alongside `--list` — an empty ref still narrows and finds
 // nothing, which is a different request from not passing one.
 func RejectRecallFlags(hasRef bool, list bool, limit, page *int) string {

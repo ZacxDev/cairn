@@ -104,6 +104,13 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		"parse": func(home string) probe {
 			return probe{"offline", []string{"parse", "--json", "--file", entry(home, "alpha-notes", "parsed")}, "", nil}
 		},
+		"fold": func(home string) probe {
+			p := filepath.Join(home, "fold.json")
+			if err := os.WriteFile(p, []byte(`["Widget_API"]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return probe{"offline", []string{"fold", "--json", "--file", p}, "", nil}
+		},
 		"associate": func(home string) probe {
 			p := filepath.Join(home, "paths.txt")
 			if err := os.WriteFile(p, []byte("internal/widget/main.go\n"), 0o644); err != nil {

@@ -400,6 +400,20 @@ LEDGER: tuple[Capability, ...] = (
         go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
                     "is Go-only by construction",
     ),
+    # Phase 5: the reader's ref fold for strings that are not an entry's (a typed service name, a
+    # repo basename, a path no entry matched), so no consumer keeps a copy of `NormalizeRef`.
+    Capability(
+        name="fold",
+        effect=READS,
+        cli="fold",
+        route=None,
+        no_route_because="folds the strings it is given, offline; touches no store",
+        note="`--file PATH|-` (a JSON array of strings), `--json` (required): each string's "
+             "`NormalizeRef` and `PathRefs`",
+        go_only=True,
+        go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
+                    "is Go-only by construction",
+    ),
     Capability(
         name="cache-validate",
         effect=READS,
