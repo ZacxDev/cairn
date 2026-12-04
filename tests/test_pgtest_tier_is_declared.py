@@ -170,6 +170,9 @@ DECLARED_TESTS = {
         # The per-record repo scope (cairn#329): the filters in SQL, and migration 5's in-place re-read.
         "TestTheRepoScopeIsPerRecordInSQL",
         "TestMigrationFiveReindexesAVersionFourDatabaseInPlace",
+        "TestASmallRepoScopedSearchIsAnsweredByTheWindowStep",
+        "TestAScopedAllTimeStepReadsOnlyTheScopesSessions",
+        "TestTheDocumentedIndexDropSucceedsAndReUpgrades",
         "TestEveryToolAnswersTheOneMissForADeletedSessionAndItsRowsAreGone",
         "TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking",
         # The search's measured bounds: the candidate bound K, the all-time step, the budget's

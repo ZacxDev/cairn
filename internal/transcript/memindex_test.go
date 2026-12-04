@@ -28,7 +28,7 @@ type memIndex struct {
 	rows     map[string]IndexUnit // rowKey → unit
 	rowRoot  map[string]string
 	rowStrm  map[string]string
-	cursors  map[string]map[string]int64
+	cursors  map[string]map[string]Cursor
 	// cwds is each root's per-directory rows ([IndexCwd]), merged as the SQL merges them.
 	cwds    map[string]map[string]IndexCwd
 	applies int
@@ -48,20 +48,20 @@ func inDirs(cwd, prefix string, under []string) bool {
 
 func newMemIndex() *memIndex {
 	return &memIndex{sessions: map[string]IndexSession{}, rows: map[string]IndexUnit{}, rowRoot: map[string]string{},
-		rowStrm: map[string]string{}, cursors: map[string]map[string]int64{}, cwds: map[string]map[string]IndexCwd{}}
+		rowStrm: map[string]string{}, cursors: map[string]map[string]Cursor{}, cwds: map[string]map[string]IndexCwd{}}
 }
 
 func rowKey(root, stream, key string, unit int) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", root, stream, key, unit)
 }
 
-func (m *memIndex) Cursors(_ context.Context, root string) (map[string]int64, error) {
+func (m *memIndex) Cursors(_ context.Context, root string) (map[string]Cursor, error) {
 	if m.onCursors != nil {
 		m.onCursors(root)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := map[string]int64{}
+	out := map[string]Cursor{}
 	for s, n := range m.cursors[root] {
 		out[s] = n
 	}
@@ -145,9 +145,11 @@ func (m *memIndex) Apply(_ context.Context, b IndexBatch) error {
 	}
 	m.sessions[root] = s
 	if m.cursors[root] == nil {
-		m.cursors[root] = map[string]int64{}
+		m.cursors[root] = map[string]Cursor{}
 	}
-	m.cursors[root][b.Stream] = max(m.cursors[root][b.Stream], b.Through)
+	if old := m.cursors[root][b.Stream]; b.Through >= old.Through {
+		m.cursors[root][b.Stream] = Cursor{Through: b.Through, Cwd: b.ThroughCwd}
+	}
 	return nil
 }
 

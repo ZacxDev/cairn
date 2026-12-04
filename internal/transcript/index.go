@@ -113,6 +113,15 @@ type IndexBatch struct {
 	Cwds []IndexCwd
 	// Through is the stream's cursor once the batch is written: every record up to it is indexed.
 	Through int64
+	// ThroughCwd is the working directory in force at Through (a Claude Code stream's carried cwd),
+	// stored WITH the cursor so the next pass resumes it without re-reading the records before it.
+	ThroughCwd string
+}
+
+// Cursor is how far one stream is indexed, and the working directory in force at that record.
+type Cursor struct {
+	Through int64
+	Cwd     string
 }
 
 // IndexSearch is one search the index answers, for ONE owner's sessions (see [Store.Search]).
@@ -185,7 +194,7 @@ type IndexList struct {
 // every row is re-checked through [Store.View] before it leaves this package.
 type Index interface {
 	// Cursors is how far each stream of `root` is indexed.
-	Cursors(ctx context.Context, root string) (map[string]int64, error)
+	Cursors(ctx context.Context, root string) (map[string]Cursor, error)
 	// Apply writes one batch in ONE transaction: the session row, the units, the cursor.
 	Apply(ctx context.Context, b IndexBatch) error
 	// Forget removes every row derived from `root`.
@@ -351,6 +360,9 @@ type Indexer struct {
 	// beforeWrite, when set (tests only), runs after a stream was read and before its batch is
 	// written — so a deletion can be placed in that window deterministically.
 	beforeWrite func(root string)
+	// onDecode, when set (tests only), runs for every Claude Code record a pass decodes — so a test can
+	// see that a pass never re-reads the records before its cursor.
+	onDecode func(seq int64)
 
 	// running is set by [Indexer.Run]. Until then [Indexer.Committed] queues nothing: an indexer
 	// wired only for the cascade (a multi-user instance with a database) must not grow a queue
@@ -586,11 +598,11 @@ func (x *Indexer) IndexRoot(ctx context.Context, s *Store, root string) error {
 		return strings.Compare(a, b)
 	})
 	for _, stream := range streams {
-		if cursors[stream] >= meta.Streams[stream].SeqTo {
+		if cursors[stream].Through >= meta.Streams[stream].SeqTo {
 			continue
 		}
 		if meta.Runtime == "opencode" {
-			err = x.opencodeStream(ctx, s, meta, &sess, stream, cursors[stream])
+			err = x.opencodeStream(ctx, s, meta, &sess, stream, cursors[stream].Through)
 		} else {
 			err = x.claudeStream(ctx, s, meta, &sess, stream, cursors[stream])
 		}
@@ -716,22 +728,26 @@ func withCwd(units []IndexUnit, cwd string) []IndexUnit {
 
 // claudeStream indexes one Claude Code stream's records after `cursor`. Records never change, so the
 // cursor is exact: each batch carries it to its own last record.
-func (x *Indexer) claudeStream(ctx context.Context, s *Store, meta *archive.Meta, sess *IndexSession, stream string, cursor int64) error {
+func (x *Indexer) claudeStream(ctx context.Context, s *Store, meta *archive.Meta, sess *IndexSession, stream string, cur Cursor) error {
 	bt := &batcher{x: x, s: s, b: IndexBatch{Session: *sess, Stream: stream}}
+	cursor := cur.Through
 	last := cursor
 	// cwd is the working directory in force at each record: its own `cwd`, else the last one named
-	// before it in this stream. Tracked over EVERY record, those at or before the cursor included, so a
-	// batch that starts mid-stream carries the directory an earlier batch saw.
-	var cwd string
+	// before it in this stream. It RESUMES from the cursor ([Cursor.Cwd], written with every batch), so
+	// a pass decodes only the records after the cursor — never the ones an earlier pass indexed.
+	cwd := cur.Cwd
 	err := scanTo(s.archive, meta, stream, func(r Record) error {
-		rec := decodeObject(r.Rec)
-		if c, _ := rec["cwd"].(string); c != "" {
-			cwd = c
-		}
 		if r.Seq <= cursor {
 			return nil
 		}
 		last = r.Seq
+		if x.onDecode != nil {
+			x.onDecode(r.Seq)
+		}
+		rec := decodeObject(r.Rec)
+		if c, _ := rec["cwd"].(string); c != "" {
+			cwd = c
+		}
 		if rec == nil {
 			return nil
 		}
@@ -741,6 +757,7 @@ func (x *Indexer) claudeStream(ctx context.Context, s *Store, meta *archive.Meta
 			bt.add(strconv.FormatInt(r.Seq, 10), units)
 		}
 		if bt.full() {
+			bt.b.ThroughCwd = cwd
 			return bt.flush(ctx, r.Seq)
 		}
 		return nil
@@ -750,6 +767,7 @@ func (x *Indexer) claudeStream(ctx context.Context, s *Store, meta *archive.Meta
 	}
 	*sess = bt.b.Session
 	if last > cursor {
+		bt.b.ThroughCwd = cwd
 		if err := bt.flush(ctx, last); err != nil {
 			return err
 		}

@@ -99,9 +99,23 @@ func StallTheAllTimeStepForTest() func() {
 	return func() { searchAllTime = prev }
 }
 
-func stall(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time) (stepResult, error) {
+func stall(ctx context.Context, tx *sql.Tx, _ transcript.IndexSearch, _ bool, _ time.Time, _ []string) (stepResult, error) {
 	_, err := tx.ExecContext(ctx, `SELECT pg_sleep(30)`)
 	return stepResult{}, err
+}
+
+// RecordSearchStepsForTest records, for every search step that runs, whether it was the window step
+// and the session set it was narrowed to (nil: none), and returns the restore.
+func RecordSearchStepsForTest(record func(windowed bool, roots []string)) func() {
+	prevW, prevA := searchWindow, searchAllTime
+	wrap := func(step func(context.Context, *sql.Tx, transcript.IndexSearch, bool, time.Time, []string) (stepResult, error)) func(context.Context, *sql.Tx, transcript.IndexSearch, bool, time.Time, []string) (stepResult, error) {
+		return func(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, w bool, since time.Time, roots []string) (stepResult, error) {
+			record(w, roots)
+			return step(ctx, tx, q, w, since, roots)
+		}
+	}
+	searchWindow, searchAllTime = wrap(prevW), wrap(prevA)
+	return func() { searchWindow, searchAllTime = prevW, prevA }
 }
 
 // StallTheWindowStepForTest makes the WINDOW step outlive a statement timeout shortened to 200ms, so

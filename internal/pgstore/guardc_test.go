@@ -115,7 +115,7 @@ var pgstoreLedger = map[string]string{
 	"TranscriptIndex":         "struct",
 	"NewTranscriptIndex":      "func(*DB) *TranscriptIndex",
 	"TranscriptIndex.Apply":   "(*TranscriptIndex) func(context.Context, transcript.IndexBatch) error",
-	"TranscriptIndex.Cursors": "(*TranscriptIndex) func(context.Context, string) (map[string]int64, error)",
+	"TranscriptIndex.Cursors": "(*TranscriptIndex) func(context.Context, string) (map[string]transcript.Cursor, error)",
 	"TranscriptIndex.Forget":  "(*TranscriptIndex) func(context.Context, string) error",
 	"TranscriptIndex.Roots":   "(*TranscriptIndex) func(context.Context) ([]string, error)",
 	"TranscriptIndex.Search":  "(*TranscriptIndex) func(context.Context, transcript.IndexSearch) (transcript.IndexPage, error)",

@@ -25,10 +25,12 @@ var logT0 = time.Date(2000, 1, 2, 3, 4, 5, 0, time.UTC)
 // of each for `s-cli-99`, which is NOT stored — the re-check must drop it.
 type logStubIndex struct{}
 
-func (logStubIndex) Cursors(context.Context, string) (map[string]int64, error) { return nil, nil }
-func (logStubIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
-func (logStubIndex) Forget(context.Context, string) error                      { return nil }
-func (logStubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
+func (logStubIndex) Cursors(context.Context, string) (map[string]transcript.Cursor, error) {
+	return nil, nil
+}
+func (logStubIndex) Apply(context.Context, transcript.IndexBatch) error { return nil }
+func (logStubIndex) Forget(context.Context, string) error               { return nil }
+func (logStubIndex) Roots(context.Context) ([]string, error)            { return nil, nil }
 
 func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
 	if q.Query == "too broad" {

@@ -42,21 +42,21 @@ func NewTranscriptIndex(db *DB) *TranscriptIndex { return &TranscriptIndex{db: d
 // query costs at most this, whatever the index holds.
 var searchStatementTimeout = "5s"
 
-// Cursors is how far each stream of `root` is indexed.
-func (x *TranscriptIndex) Cursors(ctx context.Context, root string) (map[string]int64, error) {
-	rows, err := x.db.sql.QueryContext(ctx, `SELECT stream, through FROM transcript_index_cursors WHERE root = $1`, root)
+// Cursors is how far each stream of `root` is indexed, and the directory in force there.
+func (x *TranscriptIndex) Cursors(ctx context.Context, root string) (map[string]transcript.Cursor, error) {
+	rows, err := x.db.sql.QueryContext(ctx, `SELECT stream, through, cwd FROM transcript_index_cursors WHERE root = $1`, root)
 	if err != nil {
 		return nil, fmt.Errorf("pgstore: reading the index cursors: %w", err)
 	}
 	defer rows.Close()
-	out := map[string]int64{}
+	out := map[string]transcript.Cursor{}
 	for rows.Next() {
 		var stream string
-		var through int64
-		if err := rows.Scan(&stream, &through); err != nil {
+		var c transcript.Cursor
+		if err := rows.Scan(&stream, &c.Through, &c.Cwd); err != nil {
 			return nil, fmt.Errorf("pgstore: reading the index cursors: %w", err)
 		}
-		out[stream] = through
+		out[stream] = c
 	}
 	return out, rows.Err()
 }
@@ -195,9 +195,11 @@ func (x *TranscriptIndex) Apply(ctx context.Context, b transcript.IndexBatch) er
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO transcript_index_cursors (root, stream, through) VALUES ($1, $2, $3)
-		ON CONFLICT (root, stream) DO UPDATE SET through = GREATEST(transcript_index_cursors.through, EXCLUDED.through)`,
-		s.Root, b.Stream, b.Through); err != nil {
+		INSERT INTO transcript_index_cursors (root, stream, through, cwd) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (root, stream) DO UPDATE SET
+			cwd     = CASE WHEN EXCLUDED.through >= transcript_index_cursors.through THEN EXCLUDED.cwd ELSE transcript_index_cursors.cwd END,
+			through = GREATEST(transcript_index_cursors.through, EXCLUDED.through)`,
+		s.Root, b.Stream, b.Through, b.ThroughCwd); err != nil {
 		return fmt.Errorf("pgstore: index batch: the cursor: %w", err)
 	}
 	return tx.Commit()
@@ -307,12 +309,13 @@ func searchSQL(windowed bool) string {
 	window := ""
 	if windowed {
 		// The `(root, at)` index can serve "units since $4" only per root, so the window names the
-		// sessions active since then. A session's `last_at` is the newest record time it holds. (No
-		// directory filter here: the directory is per UNIT, filtered below.)
+		// sessions active since then. A session's `last_at` is the newest record time it holds. A
+		// scoped search names only the scope's sessions ($11, [scopeRoots]).
 		window = `
 				  AND u.root = ANY (ARRAY(SELECT root FROM transcript_sessions
 				                          WHERE owner = $2 AND last_at >= $4
-				                            AND ($3 = '' OR root = $3)))`
+				                            AND ($3 = '' OR root = $3)
+				                            AND ($11::text[] IS NULL OR root = ANY ($11::text[]))))`
 	}
 	return `
 		SELECT h.root, h.stream, h.seq, h.at, h.class, h.tool_name, h.cwd, h.text_bytes, h.rank, h.n, h.ranked, h.oldest, h.newest,
@@ -331,7 +334,8 @@ func searchSQL(windowed bool) string {
 				  AND ($4::timestamptz IS NULL OR u.at >= $4)
 				  AND ($5::timestamptz IS NULL OR u.at < $5)
 				  AND ($6 = '' OR starts_with(u.cwd, $6))
-				  AND ` + cwdUnderSQL("u.cwd", "$10") + window + `
+				  AND ` + cwdUnderSQL("u.cwd", "$10") + `
+				  AND ($11::text[] IS NULL OR u.root = ANY ($11::text[]))` + window + `
 				ORDER BY u.at DESC NULLS LAST, u.root, u.stream, u.seq, u.unit
 				LIMIT $9
 			) c
@@ -350,12 +354,17 @@ type stepResult struct {
 	oldest, newest time.Time
 }
 
-// searchStep runs one step of the search.
-func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windowed bool, since time.Time) (stepResult, error) {
+// searchStep runs one step of the search. `roots`, when not nil, is the scope's sessions
+// ([scopeRoots]): the step reads only their units.
+func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windowed bool, since time.Time, roots []string) (stepResult, error) {
 	var r stepResult
+	var rootSet any
+	if roots != nil {
+		rootSet = pq.Array(roots)
+	}
 	rows, err := tx.QueryContext(ctx, searchSQL(windowed),
 		q.Query, q.Owner, q.Session, nullTime(since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, searchCandidates,
-		pq.Array(q.CwdUnder))
+		pq.Array(q.CwdUnder), rootSet)
 	if err != nil {
 		return r, err
 	}
@@ -376,6 +385,58 @@ func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windo
 		r.hits = append(r.hits, h)
 	}
 	return r, rows.Err()
+}
+
+// scopeRoots is a SCOPED search's sessions — those with a directory row ([transcript.IndexCwd]) the
+// filter keeps — read from `transcript_session_cwds` (a handful of rows per session, never a unit), and
+// whether the window step alone can answer it: every kept directory's first record is inside the window
+// (at or after `lower`) and none of those sessions holds a unit with no time, which only the all-time
+// step reads.
+//
+// 🔴 WHY THIS EXISTS (round 1 of cairn#329): the directory is per UNIT, on a column no index serves,
+// so without it a scoped search read every match of the owner and kept its repo's. A small repo's
+// window holds fewer than K matches, so it always fell to the all-time step — measured on a live index,
+// 182,902 all-time matches of a common word against 0 under the repo, 2.35 s to count — and past the
+// budget it answered Partial. Naming the sessions lets both steps read only their units through the
+// `(root, at)` index, and a repo whose records are all recent never runs the all-time step at all.
+func scopeRoots(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, lower time.Time) ([]string, bool, error) {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT c.root, bool_and(c.first_at IS NOT NULL AND c.first_at >= $5)
+		FROM transcript_session_cwds c
+		JOIN transcript_sessions s ON s.root = c.root
+		WHERE s.owner = $1
+		  AND ($2 = '' OR c.root = $2)
+		  AND ($3 = '' OR starts_with(c.cwd, $3))
+		  AND `+cwdUnderSQL("c.cwd", "$4")+`
+		GROUP BY c.root`,
+		q.Owner, q.Session, q.Cwd, pq.Array(q.CwdUnder), lower)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	roots := []string{}
+	recent := true
+	for rows.Next() {
+		var root string
+		var inWindow bool
+		if err := rows.Scan(&root, &inWindow); err != nil {
+			return nil, false, err
+		}
+		roots = append(roots, root)
+		recent = recent && inWindow
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(roots) == 0 || !recent {
+		return roots, false, nil
+	}
+	var untimed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM transcript_units WHERE root = ANY ($1::text[]) AND at IS NULL)`,
+		pq.Array(roots)).Scan(&untimed); err != nil {
+		return nil, false, err
+	}
+	return roots, !untimed, nil
 }
 
 // truncation marks `page` truncated when step `r` matched more than it ranked; `exact` says whether
@@ -431,7 +492,21 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 		if tree == "T" {
 			return transcript.ErrQueryUnsearchable
 		}
-		win, err := searchWindow(ctx, tx, q, true, lower)
+		// A scoped search reads only its sessions, and one whose records all lie inside the window is
+		// answered by the window step alone ([scopeRoots]). A scope naming no session answers nothing.
+		var roots []string
+		if q.Cwd != "" || len(q.CwdUnder) > 0 {
+			var recent bool
+			var err error
+			if roots, recent, err = scopeRoots(ctx, tx, q, lower); err != nil {
+				return err
+			}
+			if len(roots) == 0 {
+				return nil
+			}
+			covered = covered || recent
+		}
+		win, err := searchWindow(ctx, tx, q, true, lower, roots)
 		if canceled(ctx, err) {
 			// The window step is under the statement timeout, not the budget: a query broad enough to
 			// outlive it (a long OR, measured at 9.7 s) is answered "narrow it", never a 500.
@@ -453,7 +528,7 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, budget.Milliseconds())); err != nil {
 			return err
 		}
-		all, err := searchAllTime(ctx, tx, q, false, q.Since)
+		all, err := searchAllTime(ctx, tx, q, false, q.Since, roots)
 		if canceled(ctx, err) {
 			if _, err := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT search_all_time`); err != nil {
 				return err

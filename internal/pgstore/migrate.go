@@ -293,7 +293,10 @@ var migrations = []Migration{
 				last_at      TIMESTAMPTZ,
 				PRIMARY KEY (root, cwd)
 			)`,
-			`UPDATE transcript_index_cursors SET through = 0`,
+			// The directory in force at each cursor, so a pass resumes the carried cwd without re-reading
+			// the records before it. (Version 5 had never been applied outside a test when this was added.)
+			`ALTER TABLE transcript_index_cursors ADD COLUMN IF NOT EXISTS cwd TEXT NOT NULL DEFAULT ''`,
+			`UPDATE transcript_index_cursors SET through = 0, cwd = ''`,
 		},
 	},
 }
@@ -433,7 +436,8 @@ func (d *DB) migrateThrough(ctx context.Context, through int) error {
 // The three `transcript_*` tables stay and the older build ignores them. They are DERIVED, so they
 // may also be dropped — 🔴 the L2 SQL route's two VIEWS first, which depend on them and make the
 // `DROP TABLE` fail while they exist (`DROP VIEW IF EXISTS log_units, log_sessions; DROP TABLE
-// transcript_index_cursors, transcript_units, transcript_sessions`; `cairn-ui
+// transcript_session_cwds, transcript_index_cursors, transcript_units, transcript_sessions` — version
+// 5's `transcript_session_cwds` too, whose foreign key otherwise fails the drop; `cairn-ui
 // -provision-log-query-role` recreates the views after a re-upgrade):
 // re-upgrading re-creates them and the indexer's backfill refills them from the archive. ⚠ While the
 // older build runs, a session deleted from the archive keeps its rows (that build has no cascade

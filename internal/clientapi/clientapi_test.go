@@ -578,10 +578,12 @@ type stubIndex struct {
 	under *[]string
 }
 
-func (s stubIndex) Cursors(context.Context, string) (map[string]int64, error) { return nil, nil }
-func (s stubIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
-func (s stubIndex) Forget(context.Context, string) error                      { return nil }
-func (s stubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
+func (s stubIndex) Cursors(context.Context, string) (map[string]transcript.Cursor, error) {
+	return nil, nil
+}
+func (s stubIndex) Apply(context.Context, transcript.IndexBatch) error { return nil }
+func (s stubIndex) Forget(context.Context, string) error               { return nil }
+func (s stubIndex) Roots(context.Context) ([]string, error)            { return nil, nil }
 func (s stubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
 	if s.under != nil {
 		*s.under = q.CwdUnder

@@ -122,7 +122,7 @@ func TestABatchReplacesByKeyAndResolvesAResultsToolAcrossBatches(t *testing.T) {
 		t.Fatalf("the result's tool is %q (%v), want its call's Bash", tool, err)
 	}
 	mustApply(t, ix, pgBatch("s-pgidx-tool", pgOwnerA, "main", 1)) // an older cursor
-	if c, err := ix.Cursors(context.Background(), "s-pgidx-tool"); err != nil || c["main"] != 3 {
+	if c, err := ix.Cursors(context.Background(), "s-pgidx-tool"); err != nil || c["main"].Through != 3 {
 		t.Fatalf("the cursor is %v (%v), want main=3 — it never moves back", c, err)
 	}
 }
@@ -487,6 +487,34 @@ func TestMigrationFiveReindexesAVersionFourDatabaseInPlace(t *testing.T) {
 	}
 }
 
+// TestTheDocumentedIndexDropSucceedsAndReUpgrades — `refuseFromTheFuture`'s recipe for DROPPING the
+// derived index (versions 4 and 5), exactly as written there: it runs over an index holding rows of
+// every table — round 1 🟢4 of cairn#329, the version-4 recipe failed on version 5's foreign key — and
+// a re-upgrade re-creates every table.
+func TestTheDocumentedIndexDropSucceedsAndReUpgrades(t *testing.T) {
+	db := openTestDB(t)
+	ctx := context.Background()
+	mustApply(t, pgstore.NewTranscriptIndex(db), pgBatch("s-pgidx-drop", pgOwnerA, "main", 1, unit("1", 0, transcript.HumanText, "zircon")))
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_session_cwds`); n != 1 {
+		t.Fatalf("INSTRUMENT CONTROL: %d directory rows, want 1 (the foreign key the drop must survive)", n)
+	}
+	for _, stmt := range []string{
+		`DELETE FROM schema_migrations WHERE version IN (5, 4)`,
+		`DROP VIEW IF EXISTS log_units, log_sessions`,
+		`DROP TABLE transcript_session_cwds, transcript_index_cursors, transcript_units, transcript_sessions`,
+	} {
+		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("the documented recipe fails at %q: %v", stmt, err)
+		}
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatalf("re-upgrading after the drop: %v", err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name LIKE 'transcript\_%'`); n != 4 {
+		t.Errorf("after the re-upgrade %d transcript tables, want 4", n)
+	}
+}
+
 // TestMigrationFourUpgradesAVersionThreeDatabase — the up-path from the deployed schema.
 func TestMigrationFourUpgradesAVersionThreeDatabase(t *testing.T) {
 	db := openTestDBWith(t, pgstore.OpenThroughForTest(3))
@@ -700,8 +728,9 @@ func TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking(t *testing.T) {
 	// An upload of bookkeeping alone: a batch with no keys, which only moves the cursor.
 	transcripttest.Append(t, r.a, cc, "main", []string{`{"type":"attachment","attachment":{"type":"hook_success"}}`})
 	r.index(t, "s-pgidx-cc")
-	if c, err := pgstore.NewTranscriptIndex(r.db).Cursors(context.Background(), "s-pgidx-cc"); err != nil || c["main"] != 5 {
-		t.Fatalf("after a bookkeeping-only upload the cursor is %v (%v), want main=5", c, err)
+	if c, err := pgstore.NewTranscriptIndex(r.db).Cursors(context.Background(), "s-pgidx-cc"); err != nil || c["main"] != (transcript.Cursor{Through: 5, Cwd: "/work/alpha"}) {
+		t.Fatalf("after a bookkeeping-only upload the cursor is %v (%v), want main=5 in /work/alpha (the cwd carried "+
+			"past the cwd-less record, stored with the cursor)", c, err)
 	}
 	want := map[string]int{
 		"s-pgidx-cc/main":        4, // the prompt, the text, the call, the result (the thinking block is not one)
@@ -734,6 +763,19 @@ func TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking(t *testing.T) {
 		}
 		if h.Cwd == "" {
 			t.Errorf("hit %s #%d carries no cwd", h.Session, h.Seq)
+		}
+	}
+	// Round 1 🟡2 of cairn#329: an opencode unit carries its session's `directory`, so the repo scope
+	// keeps the opencode session's units under /work/beta and the Claude session's under /work/alpha.
+	for dir, want := range map[string]string{"/work/beta": "ses_pgidxoc01", "/work/alpha": "s-pgidx-cc"} {
+		body, err := r.s.Search(context.Background(), pgViewer, transcript.LogQuery{Query: "zircon", Limit: 50, CwdUnder: []string{dir}})
+		if err != nil || len(body.Hits) == 0 {
+			t.Fatalf("the search under %s found %v (%v)", dir, body.Hits, err)
+		}
+		for _, h := range body.Hits {
+			if h.Session != want || h.Cwd != dir {
+				t.Errorf("the search under %s answered %s #%d in %q, want only %s's units there", dir, h.Session, h.Seq, h.Cwd, want)
+			}
 		}
 	}
 }
@@ -772,6 +814,119 @@ func roots(hits []transcript.IndexHit) []string {
 		out = append(out, h.Root)
 	}
 	return out
+}
+
+// scopedBoundWorld is `boundWorld`'s clock with a SMALL repo beside a busy one: `s-pgidx-small` ran in
+// `/w/small` an hour ago; ten `s-pgidx-busy*` sessions ran in `/w/busy`, each with a match inside the
+// window and one far outside it. And `s-pgidx-liar`, whose unit NAMES `/w/small` while its directory
+// rows say `/w/busy` — rows the indexer never writes, so only the session narrowing can keep it out.
+func scopedBoundWorld(t *testing.T) *pgstore.TranscriptIndex {
+	t.Helper()
+	db := openTestDB(t)
+	db.Now = func() time.Time { return pgNow }
+	ix := pgstore.NewTranscriptIndex(db)
+	small := unit("1", 0, transcript.HumanText, "zircon small")
+	small.At = pgNow.Add(-time.Hour)
+	b := pgBatch("s-pgidx-small", pgOwnerA, "main", 1, small)
+	b.Session.FirstAt, b.Session.LastAt = small.At, small.At
+	mustApply(t, ix, inDir(b, "/w/small"))
+	for i := 0; i < 10; i++ {
+		recent, old := unit("1", 0, transcript.HumanText, "zircon busy"), unit("2", 0, transcript.HumanText, "zircon busy old")
+		recent.At, old.At = pgNow.Add(-2*time.Hour), pgNow.Add(-90*24*time.Hour)
+		b := pgBatch(fmt.Sprintf("s-pgidx-busy%d", i), pgOwnerA, "main", 2, recent, old)
+		b.Session.FirstAt, b.Session.LastAt = old.At, recent.At
+		mustApply(t, ix, inDir(b, "/w/busy"))
+	}
+	liar := unit("1", 0, transcript.HumanText, "zircon liar")
+	liar.At = pgNow.Add(-90 * 24 * time.Hour)
+	lb := pgBatch("s-pgidx-liar", pgOwnerA, "main", 1, liar)
+	lb.Session.FirstAt, lb.Session.LastAt = liar.At, liar.At
+	lb = inDir(lb, "/w/busy")
+	lb.Units[0].Cwd = "/w/small"
+	mustApply(t, ix, lb)
+	return ix
+}
+
+// TestASmallRepoScopedSearchIsAnsweredByTheWindowStep — round 1 🟡3 of cairn#329: a scoped search
+// reads only its repo's sessions, and when every one of its records lies inside the window the WINDOW
+// step answers it — no all-time step, so no Partial. Here the all-time step is STALLED: a search that
+// reached it would answer Partial. CONTROL: the same query unscoped falls to the stalled all-time step
+// and is Partial. RED before: the window step read every session, counted fewer than K matches, and
+// always fell to the all-time step.
+func TestASmallRepoScopedSearchIsAnsweredByTheWindowStep(t *testing.T) {
+	ix := scopedBoundWorld(t)
+	defer pgstore.StallTheAllTimeStepForTest()()
+	type step struct {
+		windowed bool
+		roots    []string
+	}
+	var steps []step
+	defer pgstore.RecordSearchStepsForTest(func(w bool, roots []string) { steps = append(steps, step{w, roots}) })()
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50,
+		CwdUnder: []string{"/w/small"}})
+	if err != nil || got.Partial || !slices.Equal(roots(got.Hits), []string{"s-pgidx-small"}) {
+		t.Fatalf("a small repo's scoped search: %v partial=%v (%v), want its one hit, not Partial", roots(got.Hits), got.Partial, err)
+	}
+	if len(steps) != 1 || !steps[0].windowed || !slices.Equal(steps[0].roots, []string{"s-pgidx-small"}) {
+		t.Errorf("the steps that ran: %+v, want the window step alone, narrowed to s-pgidx-small", steps)
+	}
+	if got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50}); err != nil || !got.Partial {
+		t.Errorf("CONTROL: the unscoped search answered partial=%v (%v), want Partial (it reaches the stalled all-time step)", got.Partial, err)
+	}
+	if got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50,
+		CwdUnder: []string{"/w/nowhere"}}); err != nil || len(got.Hits) != 0 || got.Partial {
+		t.Errorf("a scope naming no session answered %v partial=%v (%v), want nothing", roots(got.Hits), got.Partial, err)
+	}
+}
+
+// TestAScopedAllTimeStepReadsOnlyTheScopesSessions — when the scope holds records older than the window
+// the all-time step runs, and it too reads ONLY the scope's sessions: `s-pgidx-liar`'s unit names
+// `/w/small` but its session is not in the scope, so the session narrowing (not the per-unit
+// directory) keeps it out. The busy repo's search reaches both steps, each narrowed to its ten sessions.
+func TestAScopedAllTimeStepReadsOnlyTheScopesSessions(t *testing.T) {
+	ix := scopedBoundWorld(t)
+	var steps [][]string
+	defer pgstore.RecordSearchStepsForTest(func(_ bool, roots []string) { steps = append(steps, roots) })()
+	got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50,
+		CwdUnder: []string{"/w/busy"}})
+	if err != nil || got.Partial || len(got.Hits) != 20 {
+		t.Fatalf("the busy repo's scoped search: %d hits partial=%v (%v), want its 20", len(got.Hits), got.Partial, err)
+	}
+	if len(steps) != 2 || len(steps[0]) != 11 || len(steps[1]) != 11 {
+		t.Errorf("the steps were narrowed to %d sessions, want both steps, each to the 11 with a /w/busy row", len(steps))
+	}
+	// The liar is in the busy scope by its rows, but its unit names /w/small: kept out per unit.
+	for _, h := range got.Hits {
+		if h.Root == "s-pgidx-liar" {
+			t.Errorf("the busy scope answered the liar's /w/small unit")
+		}
+	}
+	// The small repo gains a record far outside the window, so its search takes the all-time step too —
+	// which must not read the liar's old unit naming /w/small: only the session narrowing keeps it out.
+	oldUnit := unit("2", 0, transcript.HumanText, "zircon small old")
+	oldUnit.At = pgNow.Add(-90 * 24 * time.Hour)
+	b := pgBatch("s-pgidx-small", pgOwnerA, "main", 2, oldUnit)
+	b.Session.FirstAt, b.Session.LastAt = oldUnit.At, oldUnit.At
+	mustApply(t, ix, inDir(b, "/w/small"))
+	// A scope holding a unit with NO time is not window-only: only the all-time step reads it.
+	timed, untimed := unit("1", 0, transcript.HumanText, "zircon timed"), unit("2", 0, transcript.HumanText, "zircon untimed")
+	timed.At, untimed.At = pgNow.Add(-time.Hour), time.Time{}
+	ub := pgBatch("s-pgidx-untimed", pgOwnerA, "main", 2, timed, untimed)
+	ub.Session.FirstAt, ub.Session.LastAt = timed.At, timed.At
+	mustApply(t, ix, inDir(ub, "/w/untimed"))
+	if got, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50,
+		CwdUnder: []string{"/w/untimed"}}); err != nil || len(got.Hits) != 2 {
+		t.Errorf("a scope with an untimed unit answered %d hit(s) (%v), want both (the untimed one needs the all-time step)", len(got.Hits), err)
+	}
+	steps = nil
+	old, err := ix.Search(context.Background(), transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50,
+		CwdUnder: []string{"/w/small"}})
+	if err != nil || !slices.Equal(roots(old.Hits), []string{"s-pgidx-small", "s-pgidx-small"}) {
+		t.Errorf("the small scope with an old record: %v (%v), want s-pgidx-small's two hits only (never the liar)", roots(old.Hits), err)
+	}
+	if len(steps) != 2 || !slices.Equal(steps[1], []string{"s-pgidx-small"}) {
+		t.Errorf("the small scope's steps were narrowed to %v, want the all-time step too, to s-pgidx-small", steps)
+	}
 }
 
 // TestOnlyTheKMostRecentMatchesAreRanked — the candidate bound: with K shrunk to 3, a search ranks the

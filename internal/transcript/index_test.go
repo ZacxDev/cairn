@@ -272,7 +272,7 @@ func TestAnUploadInPiecesIndexesEveryUnitOnce(t *testing.T) {
 		t.Fatalf("after three uploads the index holds %d rows, want %d", got, want)
 	}
 	indexAll(t, x, s, []string{sess.Root})
-	ix.cursors[sess.Root]["main"] = 0 // a crash before the cursor moved
+	ix.cursors[sess.Root]["main"] = Cursor{} // a crash before the cursor moved
 	indexAll(t, x, s, []string{sess.Root})
 	if got := ix.count(sess.Root, "main"); got != want {
 		t.Fatalf("re-indexing from cursor 0 left %d rows, want %d", got, want)
@@ -720,7 +720,7 @@ func TestMigrationFiveReindexesInPlace(t *testing.T) {
 	ix.cwds = map[string]map[string]IndexCwd{}
 	for _, streams := range ix.cursors {
 		for st := range streams {
-			streams[st] = 0
+			streams[st] = Cursor{}
 		}
 	}
 	ix.mu.Unlock()
@@ -767,6 +767,72 @@ func TestTheRecordCwdCarriesAcrossPassesAndTheFirstPromptStays(t *testing.T) {
 	if _, body := listAnswer(t, s, url.Values{"cwd_under": {"/w/b-client"}}); !slices.Equal(rowsOf(t, body),
 		[]string{"s-idx-late@/w/b-client|zircon first prompt|2000-01-02T03:00:00Z..2000-01-02T03:02:00Z"}) {
 		t.Errorf("the directory's row is %v, want its FIRST prompt and the span over both passes", rowsOf(t, body))
+	}
+}
+
+// TestAPassResumesTheCarriedCwdFromItsCursor — round 1 🟡1: the cwd in force at the cursor is stored
+// WITH it, so the next pass decodes ONLY the records after the cursor and takes their carried
+// directory from the cursor, not from re-reading the stream. The stored directory is overwritten here
+// to one no record names: a pass that re-read the stream would answer the record's own directory.
+func TestAPassResumesTheCarriedCwdFromItsCursor(t *testing.T) {
+	a := transcripttest.Open(t)
+	ix, x, s := newIdx(t, a)
+	sess := transcripttest.Session{Root: "s-idx-resume", Owner: idxOwner}
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/w/b-client","message":{"role":"user","content":"zircon first"}}`,
+	})
+	indexAll(t, x, s, []string{sess.Root})
+	ix.mu.Lock()
+	if c := ix.cursors[sess.Root]["main"]; c != (Cursor{Through: 1, Cwd: "/w/b-client"}) {
+		ix.mu.Unlock()
+		t.Fatalf("after the first pass the cursor is %+v, want through 1 in /w/b-client", c)
+	}
+	ix.cursors[sess.Root]["main"] = Cursor{Through: 1, Cwd: "/w/from-the-cursor"}
+	ix.mu.Unlock()
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:01:00Z","message":{"role":"user","content":"zircon later"}}`,
+	})
+	var decoded []int64
+	x.onDecode = func(seq int64) { decoded = append(decoded, seq) }
+	indexAll(t, x, s, []string{sess.Root})
+	x.onDecode = nil
+	if !slices.Equal(decoded, []int64{2}) {
+		t.Errorf("the second pass decoded records %v, want only the one after its cursor (2)", decoded)
+	}
+	if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}, "session": {sess.Root}}); !slices.Equal(hitsOf(t, body),
+		[]string{"s-idx-resume#1@/w/b-client", "s-idx-resume#2@/w/from-the-cursor"}) {
+		t.Errorf("the later record's directory is not the cursor's: %v", hitsOf(t, body))
+	}
+}
+
+// TestAnOpencodeUnitIsScopedByItsSessionsDirectory — round 1 🟡2: an opencode unit carries its
+// session's `directory` (opencode records name no cwd of their own), so the repo scope keeps it in that
+// directory and nowhere else, and a filtered list names the session there.
+func TestAnOpencodeUnitIsScopedByItsSessionsDirectory(t *testing.T) {
+	a := transcripttest.Open(t)
+	_, x, s := newIdx(t, a)
+	oc := transcripttest.Session{Root: "ses_idxoc01", Owner: idxOwner, Runtime: "opencode"}
+	transcripttest.Append(t, a, oc, "main", []string{
+		`{"id":"ses_idxoc01","directory":"/w/oc-repo"}`,
+		`{"id":"msg_u1","role":"user","time":{"created":946782000000}}`,
+		`{"id":"prt_1","messageID":"msg_u1","type":"text","text":"zircon in opencode"}`,
+	}, "info@01", "msg:msg_u1@01", "prt:prt_1@01")
+	cc := transcripttest.Session{Root: "s-idx-cc", Owner: idxOwner}
+	transcripttest.Append(t, a, cc, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/w/a","message":{"role":"user","content":"zircon in claude"}}`,
+	})
+	indexAll(t, x, s, []string{oc.Root, cc.Root})
+	for dir, want := range map[string][]string{
+		"/w/oc-repo": {"ses_idxoc01#3@/w/oc-repo"},
+		"/w/a":       {"s-idx-cc#1@/w/a"},
+	} {
+		if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}, "cwd_under": {dir}}); !slices.Equal(hitsOf(t, body), want) {
+			t.Errorf("search under %s: %v, want %v", dir, hitsOf(t, body), want)
+		}
+	}
+	if _, body := listAnswer(t, s, url.Values{"cwd_under": {"/w/oc-repo"}}); len(rowsOf(t, body)) != 1 ||
+		!strings.HasPrefix(rowsOf(t, body)[0], "ses_idxoc01@/w/oc-repo|zircon in opencode|") {
+		t.Errorf("list under /w/oc-repo: %v, want the opencode session there with its prompt", rowsOf(t, body))
 	}
 }
 
