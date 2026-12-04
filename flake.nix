@@ -1663,6 +1663,7 @@
           create writes
           doctor reads
           fold reads
+          hostid reads
           log reads
           ls-entries reads
           memo-check reads

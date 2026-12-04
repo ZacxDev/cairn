@@ -120,17 +120,36 @@ func MachineID() string {
 // precisely why ThisHost exists and why nothing should print this value on its own as a
 // per-host claim.
 func Label() string {
+	label, _ := LabelAndSource()
+	return label
+}
+
+// LabelFromHostname and LabelFromNothing are the two non-environment answers to "what decided
+// the label": the hostname, or — when the hostname cannot be read either — nothing, and the label
+// is the literal `unknown`. Every other source is the NAME of the HostLabelEnv variable that won.
+const (
+	LabelFromHostname = "hostname"
+	LabelFromNothing  = "unknown"
+)
+
+// LabelAndSource is Label plus WHAT DECIDED IT: the HostLabelEnv name that won (first one whose
+// value is not empty after whitespace is stripped), LabelFromHostname, or LabelFromNothing.
+//
+// 🔴 THE SOURCE IS PART OF THE ANSWER, NOT A DEBUGGING AID. A label taken from the hostname may be
+// shared across machines (see ThisHost); a consumer keying anything by the label alone has to be
+// able to tell that case from an operator-set one, and the label's bytes cannot say which it was.
+func LabelAndSource() (label, source string) {
 	for _, name := range HostLabelEnv {
 		value := os.Getenv(name)
 		if value != "" && pytext.StripWhitespace(value) != "" {
-			return sanitizeLabel(pytext.StripWhitespace(value))
+			return sanitizeLabel(pytext.StripWhitespace(value)), name
 		}
 	}
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
-		hostname = "unknown"
+		return sanitizeLabel("unknown"), LabelFromNothing
 	}
-	return sanitizeLabel(hostname)
+	return sanitizeLabel(hostname), LabelFromHostname
 }
 
 func sanitizeLabel(value string) string {
@@ -145,8 +164,14 @@ func sanitizeLabel(value string) string {
 // when the id cannot be read at all — never to a bare, possibly-shared hostname that
 // would read as a fact about the fleet.
 func ThisHost() string {
-	label := Label()
-	id := MachineID()
+	return Join(Label(), MachineID())
+}
+
+// Join is ThisHost's rule over a label and a machine id ALREADY READ, so a caller that reports all
+// three (the `hostid` verb) reads the environment and the files ONCE and prints a `host` that is
+// provably the join of the `label` and `machine_id` beside it — never a second read that could
+// disagree with the first.
+func Join(label, id string) string {
 	if id == "" {
 		return label + "-" + MachineIDUnreadable
 	}

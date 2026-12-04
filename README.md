@@ -237,6 +237,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 | `refs --scope X` / `refs --all-scopes` | every ref the cached entries make addressable, and every one the resolver finds AMBIGUOUS (`--json`); `--all-scopes` counts each scope once, in its routed instance | *Go* |
 | `parse --file F --json` | the reader's parse of one entry (front matter, headings, sections, journal bullets) or, with `--bullets`, of any text using the bullet grammar; offline | *Go* |
 | `fold --file F --json` | the reader's ref fold (`NormalizeRef`, `PathRefs`) of each string in a JSON array (`-` reads stdin) — for a string that is not an entry's; offline | *Go* |
+| `hostid` | which machine this is: the identity every `host:` line prints, its label and what decided it (`CAIRN_HOST`, `ASIB_HOST`, `ACTIVITY_HOST`, else the hostname); `--json` adds the full machine id; offline | *Go* |
 | `associate --scope X --paths-from F` | which entries of the scope a list of repo-relative paths names (`-` reads stdin; `--min-paths N`, `--json`) | *Go* |
 | `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--all-repos`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); `list`/`search` cover **the current repo's records by default** (per record) — § [*`cairn log` covers the current repo*](#cairn-log-covers-the-current-repo); single-user instances only | *Go* |
 | `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
@@ -352,7 +353,7 @@ local one.
 
 ### Machine-readable output
 
-`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json` and `fold --json` print one JSON document on stdout. **The
+`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json`, `fold --json` and `hostid --json` print one JSON document on stdout. **The
 shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
 
 - **adding** a field is compatible and does not change `schema`; **removing, renaming or
@@ -451,6 +452,31 @@ $ printf '%s' '["Widget_API", "apps/values.yaml"]' | cairn fold --json --file -
   {"input": "Widget_API", "ref": "widget-api", "path_refs": [{"component": "Widget_API", "ref": "widget-api"}]},
   {"input": "apps/values.yaml", "ref": "apps-values.yaml", "path_refs": [{"component": "apps", "ref": "apps"},
     {"component": "values.yaml", "ref": "values.yaml"}, {"component": "values", "ref": "values"}]}]}
+```
+(reflowed; the real output is indented JSON)
+
+`hostid --json` — which machine this is, by the ONE rule every rendered `host:` line uses, so a
+consumer never keeps its own copy of it. Output: `schema`, `verb` (`"hostid"`), `host`, `label`,
+`label_source`, `label_env`, `machine_id`:
+
+- `label` is the first of `label_env` (`["CAIRN_HOST", "ASIB_HOST", "ACTIVITY_HOST"]`, first wins)
+  whose value is non-empty after stripping whitespace, else the hostname, else `unknown`; every
+  character outside `[A-Za-z0-9._-]` becomes `-`.
+- `label_source` is what decided it: the winning variable's NAME, `hostname`, or `unknown`. A label
+  from the hostname may be shared by machines built from one image — that is why `host` exists.
+- `machine_id` is the FULL 32-hex id from `/etc/machine-id` (then `/var/lib/dbus/machine-id`), or
+  `null` when neither holds one of that shape.
+- `host` is `<label>-<first 12 of machine_id>`, the label alone when it already contains the id, or
+  `<label>-machine-id-unreadable`. It is computed from the `label` and `machine_id` in the same
+  document, read once.
+
+Exit 0 always; it reads no configuration, cache or pod. Without `--json` it prints `host: …` and
+`label: …  (from …)` and **never the full machine id** (a display value gets pasted into issues).
+
+```console
+$ ASIB_HOST=box-7 cairn hostid --json
+{"schema": 1, "verb": "hostid", "host": "box-7-0123456789ab", "label": "box-7", "label_source": "ASIB_HOST",
+ "label_env": ["CAIRN_HOST", "ASIB_HOST", "ACTIVITY_HOST"], "machine_id": "0123456789abcdef0123456789abcdef"}
 ```
 (reflowed; the real output is indented JSON)
 
