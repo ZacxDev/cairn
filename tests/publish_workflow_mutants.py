@@ -35,30 +35,25 @@ WF = WT / ".github" / "workflows" / "publish-image.yml"
 TEST = "tests/test_publish_workflow.py"
 
 
-def _move_python_build_first(text: str) -> str:
-    """Relocate the Python image build to in front of the Go one.
+def _move_ui_build_first(text: str) -> str:
+    """Relocate the UI image build to in front of the Go pod's build.
 
     A step's BLOCK is `- name: …` through the next blank line; the comment above
     it is left where it was, which does not matter — the order guard reads step
     names out of the command text with comments already dropped.
 
-    🔴 THIS IS THE MIRROR OF `_move_go_build_first`, WHICH IT REPLACES, AND THE
-    DIRECTION IS THE WHOLE POINT. The ordering under test reversed — the GO half
-    publishes first now, because `cairn-store-go` is the deployed pod — so the
-    mutation that makes `last_go < first_python` false is the one that puts a
-    PYTHON step in front of a GO one. The retired helper moved the Go build in
-    front of the Python one, which is the ordering this file now SHIPS: kept as a
-    mutant it would have been a no-op against a green suite, scored KILLED by
-    nothing and reported as a pass.
+    ⚠ IT MUST MOVE A STEP THAT CHANGES THE EXTREMUM THE ASSERTION READS.
+    `last_pod < first_ui` compares max(pod) with min(ui), so moving the UI BUILD
+    — min(ui) — is a mutation the assertion can see. Moving a UI step that is not
+    the minimum, or a pod step that is not the maximum, leaves both extrema where
+    they were and survives.
 
-    ⚠ AND IT MUST MOVE A STEP THAT CHANGES THE EXTREMUM THE ASSERTION READS.
-    `last_go < first_python` compares max(go) with min(python), so moving the
-    Python BUILD — min(python) — is a mutation the assertion can see. Moving a
-    Python step that is not the minimum, or a Go step that is not the maximum,
-    leaves both extrema where they were and survives.
+    ⚠ THIS REPLACES `_move_python_build_first`, which moved the retired Python
+    pod's build in front of the Go one when the pinned ordering was between the
+    two pods. That relation went with the Python leg.
     """
     found = re.search(
-        r"      - name: build the Python server image from the flake\n(?:.*\n)*?\n", text
+        r"      - name: build the UI image from the flake\n(?:.*\n)*?\n", text
     )
     if not found:
         return text
@@ -67,11 +62,10 @@ def _move_python_build_first(text: str) -> str:
     return text.replace(block, "", 1).replace(go_build, block + go_build, 1)
 
 
-# The `/data`-is-empty control, as it appears in BOTH image-control steps: the
-# probe, the branch that reads it, and the line that reports the zero. The two
-# copies are textually near-identical, so the occurrence is selected by INDEX
-# rather than by a Python-vs-Go word — which is also the honest statement of the
-# hazard, since deleting EITHER copy was measured to leave the suite green.
+# The `/data`-is-empty control in the pod's control step: the probe, the branch
+# that reads it, and the line that reports the zero. ⚠ The retired Python pod's
+# control carried a second, near-identical copy; there is one site now, and the
+# index is kept so a second site, if one returns, is selected by position.
 _DATA_BLOCK = re.compile(
     r"          leaked=\$\(docker run(?:.*\n)*?"
     r'          echo "control: /data holds \$leaked files \(must be 0\) — OK"\n'
@@ -79,15 +73,12 @@ _DATA_BLOCK = re.compile(
 
 
 def _drop_data_block(text: str, index: int) -> str:
-    """Delete the `index`-th `/data` emptiness control (0 = Go, 1 = Python).
+    """Delete the `index`-th `/data` emptiness control, in file order (0 = Go).
 
-    🔴 THE INDEX IS FILE ORDER, SO IT FLIPPED WITH THE HALVES. `finditer` walks
-    the file, and the GO half now comes first, so index 0 is the GO control and
-    index 1 is the PYTHON one — the reverse of what this said before the
-    reordering. Both mutants still kill the same test, so nothing would have gone
-    red: the two rows below would simply have named the wrong pod each. A row
-    whose NAME states which site it deletes is the only thing that makes "a guard
-    that covered one of them would read as covering both" checkable.
+    🔴 THE INDEX IS FILE ORDER. When there were two sites, a reordering flipped
+    which pod each index named while both rows kept killing the same test — so a
+    row's NAME stating which site it deletes is the only thing that makes the
+    attribution checkable.
     """
     matches = list(_DATA_BLOCK.finditer(text))
     if len(matches) <= index:
@@ -99,10 +90,10 @@ def _drop_data_block(text: str, index: int) -> str:
 def _replace_nth(text: str, old: str, new: str, index: int) -> str:
     """Replace the `index`-th occurrence of `old` (file order), or nothing.
 
-    The three anonymous-pull proofs end in the same two lines, so a mutant aimed
-    at ONE of them has to be selected by position — `str.replace(…, 1)` only
-    ever reaches the first, which would leave two of three sites unmutated under
-    three row names.
+    The anonymous-pull proofs end in the same two lines, so a mutant aimed at ONE
+    of them has to be selected by position — `str.replace(…, 1)` only ever
+    reaches the first, which would leave every later site unmutated under its
+    own row name.
     """
     start = -1
     for _ in range(index + 1):
@@ -126,12 +117,12 @@ MUTANTS = [
     (
         "push-a-mutable-latest-tag",
         lambda t: t.replace(
-            "      - name: push the Python pod's version tag, on a tag push only\n",
+            "      - name: push the Go pod's version tag, on a tag push only\n",
             '      - name: push latest\n'
             '        run: |\n'
             '          ${{ steps.skopeo.outputs.bin }} copy '
-            '"docker-archive:x" "docker://${{ steps.ref.outputs.image }}:latest"\n'
-            "      - name: push the Python pod's version tag, on a tag push only\n",
+            '"docker-archive:x" "docker://${{ steps.ref.outputs.image_go }}:latest"\n'
+            "      - name: push the Go pod's version tag, on a tag push only\n",
             1,
         ),
         "test_every_published_tag_is_one_of_the_two_immutable_ones",
@@ -172,11 +163,11 @@ MUTANTS = [
         "add-a-second-docker-build-path",
         lambda t: t.replace(
             "      - name: pin skopeo to the flake's nixpkgs\n",
-            "      - run: docker build -f server/Dockerfile -t x .\n"
+            "      - run: docker build -t x .\n"
             "      - name: pin skopeo to the flake's nixpkgs\n",
             1,
         ),
-        "test_the_publish_builds_the_FLAKE_image_and_not_a_third_one",
+        "test_the_publish_builds_FLAKE_images_and_nothing_else",
     ),
     (
         "shorten-the-immutable-tag",
@@ -194,20 +185,14 @@ MUTANTS = [
         ),
         "test_the_anonymous_check_carries_its_own_negative_control",
     ),
-    # 🔴 THE SIX BELOW COVER THE MEASURED DEFECTS, NOT HYPOTHETICAL ONES. Every
-    # run of this workflow failed at the skopeo step because `nixpkgs#skopeo` is
-    # multi-output; nothing published the Go pod at all; the Python pod's positive
-    # control cannot work on the Go image, which is the copy-paste this change was
-    # most likely to ship; a hardcoded route name here is a FIFTH route ledger
-    # that the four in `AGENTS.md` cannot see; and a PYTHON step in front of the
-    # GO half is the ordering that publishes the DEPLOYED pod last and most
-    # exposed to an earlier red step.
-    # ⚠ THAT LAST CLAUSE READ "the Go half in front of the Python publish is the
-    # ordering that made the original failure total", WHICH WAS TRUE OF THE
-    # ORDERING THIS FILE USED TO TEST AND IS NOW BACKWARDS. The workflow reversed:
-    # `cairn-store-go` is the deployed pod, so it publishes FIRST. The retracted
-    # reasoning and the measurement that retired it are in
-    # `tests/test_publish_workflow.py`'s ordering test.
+    # 🔴 THE ROWS BELOW COVER THE MEASURED DEFECTS, NOT HYPOTHETICAL ONES. Every
+    # run of this workflow once failed at the skopeo step because `nixpkgs#skopeo`
+    # is multi-output; nothing published the Go pod at all; an interpreter
+    # positive control (the retired Python pod's) cannot work on the Go image,
+    # which is the copy-paste most likely to ship; a hardcoded route name here is
+    # a FIFTH route ledger that the four in `AGENTS.md` cannot see; and a UI step
+    # in front of the pod leg interleaves the two legs, so a red UI step can
+    # leave the pod half-published.
     (
         "build-the-BARE-multi-output-skopeo-attribute",
         lambda t: t.replace(
@@ -219,19 +204,13 @@ MUTANTS = [
         "test_the_skopeo_build_names_an_OUTPUT_and_not_the_bare_derivation",
     ),
     (
-        # The Python BUILD moved in front of the Go build — which strands the
-        # DEPLOYED pod behind a leg nothing pulls: any red step in the Python half
-        # then stops `cairn-store-go` publishing at all.
-        # ⚠ THIS ROW WAS `run-the-GO-half-before-the-PYTHON-publish` OVER
-        # `_move_go_build_first`, AND THE REVERSAL MADE IT A NO-OP-SHAPED MUTANT —
-        # it would have produced the ordering the workflow now ships, so the suite
-        # would stay green and the row would score SURVIVED for a reason that is
-        # not a gap in the guard. Its stated cost had also already inverted at the
-        # cutover: it said the mutant strands "the DEPLOYED pod" when what it
-        # stranded was the Python one.
-        "run-the-PYTHON-half-before-the-GO-publish",
-        _move_python_build_first,
-        "test_the_whole_GO_half_runs_before_the_first_PYTHON_step",
+        # The UI BUILD moved in front of the pod's build — the legs then
+        # interleave, and the pod publishes behind a leg whose red step stops it.
+        # ⚠ This row replaced one that moved the retired Python pod's build in
+        # front of the Go one; that ordering went with the Python leg.
+        "run-the-UI-leg-before-the-POD-publish",
+        _move_ui_build_first,
+        "test_the_whole_POD_leg_runs_before_the_first_UI_step",
     ),
     (
         "hardcode-route-names-as-a-FIFTH-ledger",
@@ -247,7 +226,7 @@ MUTANTS = [
             '          echo "positive control: the server ran, exited 0 and declared $declared ledger line(s) — OK"\n',
             1,
         ),
-        "test_the_GO_pods_positive_control_is_its_ROUTE_LEDGER_not_the_Pythons",
+        "test_the_pods_positive_control_is_its_ROUTE_LEDGER",
     ),
     (
         "drop-the-go-pods-push",
@@ -257,18 +236,20 @@ MUTANTS = [
             t,
             count=1,
         ),
-        "test_both_pods_are_published_and_every_push_step_is_pinned_WHOLE",
+        "test_every_image_is_published_and_every_push_step_is_pinned_WHOLE",
     ),
     (
+        # The UI archive pushed into the POD's package — a one-token edit no
+        # narrower guard reads: the destination and tag are still the pinned ones.
         "reword-a-push-step",
         lambda t: t.replace(
             '            "docker-archive:${{ steps.build-go.outputs.archive }}" \\\n'
             '            "docker://${{ steps.ref.outputs.image_go }}:${{ steps.ref.outputs.sha_tag }}"\n',
-            '            "docker-archive:${{ steps.build.outputs.archive }}" \\\n'
+            '            "docker-archive:${{ steps.build-ui.outputs.archive }}" \\\n'
             '            "docker://${{ steps.ref.outputs.image_go }}:${{ steps.ref.outputs.sha_tag }}"\n',
             1,
         ),
-        "test_both_pods_are_published_and_every_push_step_is_pinned_WHOLE",
+        "test_every_image_is_published_and_every_push_step_is_pinned_WHOLE",
     ),
     (
         "copy-the-python-positive-control-into-the-go-control",
@@ -278,42 +259,35 @@ MUTANTS = [
             "'import subsystem_recall')\n",
             1,
         ),
-        "test_the_GO_pods_positive_control_is_its_ROUTE_LEDGER_not_the_Pythons",
+        "test_the_pods_positive_control_is_its_ROUTE_LEDGER",
     ),
-    # 🔴 THE FIVE BELOW CLOSE FOUR HOLES A BLIND AUDIT FOUND AND MEASURED: the
-    # mutant was applied, the suite stayed 16/16 green, and the workflow would
-    # have published anyway. None of them is hypothetical.
+    # 🔴 THE ROWS BELOW CLOSE HOLES A BLIND AUDIT FOUND AND MEASURED: the mutant
+    # was applied, the suite stayed green, and the workflow would have published
+    # anyway. None of them is hypothetical.
     (
-        # The Go proof re-aimed at the PYTHON package — the shape a copy-paste
+        # The Go proof re-aimed at ANOTHER package — the shape a copy-paste
         # produces. The job pushes the Go image, prints `ANONYMOUS PULL OK` for
-        # `cairn-store` and exits 0; a ghcr package is PRIVATE on first publish,
-        # so the one condition the step exists to surface goes invisible and the
-        # operator never learns to do the one-time visibility flip.
-        "aim-the-GO-proof-at-the-PYTHON-package",
+        # the wrong package and exits 0, so a private `cairn-store-go` goes
+        # invisible and the operator never learns to do the one-time flip.
+        # ⚠ This aimed at the retired Python pod's package; it is re-aimed at
+        # the UI's, the one other package this workflow still derives.
+        "aim-the-GO-proof-at-the-UI-package",
         lambda t: t.replace(
             "          ref='${{ steps.ref.outputs.image_go }}:"
             "${{ steps.ref.outputs.sha_tag }}'\n",
-            "          ref='${{ steps.ref.outputs.image }}:"
+            "          ref='${{ steps.ref.outputs.image_ui }}:"
             "${{ steps.ref.outputs.sha_tag }}'\n",
             1,
         ),
         "test_each_anonymous_proof_inspects_ITS_OWN_package",
     ),
     (
-        # The step this workflow's own prose calls "the control that matters
-        # most here", deleted from the PYTHON pod — in a PUBLIC repository
-        # publishing to a PUBLIC registry.
-        "delete-the-PYTHON-pods-/data-emptiness-control",
-        lambda t: _drop_data_block(t, 1),
-        "test_both_image_controls_REFUSE_on_a_non_empty_data_directory",
-    ),
-    (
-        # …and from the GO pod. Two sites, two mutants: a guard that covered one
-        # of them would read as covering both, which is the defect the split
-        # exists to make visible.
+        # The step the workflow's own prose calls "the control that matters most
+        # here", deleted from the pod — in a PUBLIC repository publishing to a
+        # PUBLIC registry. (Its Python-pod twin went with that pod.)
         "delete-the-GO-pods-/data-emptiness-control",
         lambda t: _drop_data_block(t, 0),
-        "test_both_image_controls_REFUSE_on_a_non_empty_data_directory",
+        "test_the_pod_control_REFUSES_on_a_non_empty_data_directory",
     ),
     (
         # A refusal that prints and returns success. `REFUSING TO PUBLISH` and
@@ -323,6 +297,19 @@ MUTANTS = [
         lambda t: t.replace(
             '            echo "  would also satisfy."\n            exit 1\n',
             '            echo "  would also satisfy."\n            exit 0\n',
+            1,
+        ),
+        "test_no_control_step_can_REFUSE_and_exit_ZERO",
+    ),
+    (
+        # The same softening in the UI leg's control, which that test's loop did
+        # not reach until it was widened to every pinned control and proof step.
+        "let-the-UI-control-root-refusal-exit-ZERO",
+        lambda t: t.replace(
+            '            echo "  A browser surface holding a live session table must not run as root."\n'
+            "            exit 1\n",
+            '            echo "  A browser surface holding a live session table must not run as root."\n'
+            "            exit 0\n",
             1,
         ),
         "test_no_control_step_can_REFUSE_and_exit_ZERO",
@@ -376,8 +363,8 @@ MUTANTS = [
     ),
     (
         # 🔴 THE `if:` THE WHOLE-BODY PINS ARE STRUCTURALLY BLIND TO. Delete it and
-        # both version-tag steps run on every push to the default branch, where
-        # `version_tag` is empty — a push to `…/cairn-store:` on every commit, from
+        # the version-tag step runs on every push to the default branch, where
+        # `version_tag` is empty — a push to `…/cairn-store-go:` on every commit, from
         # a workflow whose contract is two IMMUTABLE tags. The bodies are untouched,
         # so every body-reading assertion stays green.
         "drop-the-tag-push-condition",
@@ -389,11 +376,23 @@ MUTANTS = [
         ),
         "test_the_conditional_pushes_keep_their_CONDITION",
     ),
-    # 🔴 THE SIX BELOW ARE ONE DEFECT AT ITS SIX SITES: a reader that stops before
-    # its input ends, under `pipefail`, over an output that grows. The three
-    # previews are attributed to the BEHAVIOURAL test — it runs the step's own
+    (
+        # …and the UI's, which `PINNED_STEP_CONDITIONS` did not carry until the
+        # retired Python pod's entry was removed from beside it.
+        "drop-the-UI-tag-push-condition",
+        lambda t: t.replace(
+            "      - name: push the UI image's version tag, on a tag push only\n"
+            "        if: steps.ref.outputs.version_tag != ''\n",
+            "      - name: push the UI image's version tag, on a tag push only\n",
+            1,
+        ),
+        "test_the_conditional_pushes_keep_their_CONDITION",
+    ),
+    # 🔴 THE ROWS BELOW ARE ONE DEFECT AT EACH OF ITS SITES: a reader that stops
+    # before its input ends, under `pipefail`, over an output that grows. The
+    # proof previews are attributed to the BEHAVIOURAL test — it runs the step's own
     # shell over an inspect several pipe buffers long and is the only guard that
-    # reproduces the failure rather than recognising its spelling. The other
+    # reproduces the failure rather than recognising its spelling. The remaining
     # three have no deterministic behavioural kill (a matched-lines pipe is far
     # under a buffer, and the UI control has no stub here), so they are attributed
     # to the reader LEDGER. Every one is also killed by the whole-body pin, which
@@ -410,8 +409,8 @@ MUTANTS = [
             ),
             "test_the_anonymous_proofs_survive_an_inspect_larger_than_a_pipe_buffer",
         )
-        # File order: the Go half publishes first, then Python, then the UI.
-        for index, leg in enumerate(("GO", "PYTHON", "UI"))
+        # File order: the pod leg publishes first, then the UI.
+        for index, leg in enumerate(("GO", "UI"))
     ],
     (
         # The digest's reader. `sed` prints one line per layer after the

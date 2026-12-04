@@ -13,23 +13,19 @@ properties are load-bearing and none of them is visible in a green run:
     nothing — a green that is indistinguishable from the failure it exists to
     catch. One control PER PACKAGE, because visibility is per-package — and,
     MEASURED, the POSITIVE half is per-package too: aiming the Go proof's `ref`
-    at the Python package left the whole suite green while the job pushed the Go
-    image, printed `ANONYMOUS PULL OK` for `cairn-store` and exited 0, so the
+    at another package left the whole suite green while the job pushed the Go
+    image, printed `ANONYMOUS PULL OK` for the wrong package and exited 0, so the
     one condition the step exists to surface went invisible. The negative
     controls are COUNTED one per package and the positive half is pinned by the
     step's own `ref` and by its whole command text;
   * every published image must go to its OWN package, and each must carry ITS OWN
-    controls — the Python pod's positive control is an interpreter `-c` probe and
-    the Go image's `Cmd[0]` is a server binary that has no `-c`;
-  * the whole GO half must complete before the first PYTHON step, because
-    `cairn-store-go` is the pod the cluster pulls and the leg that publishes
-    first is the leg least exposed to an earlier red step. ⚠ THE ORDERING WAS
-    THE OTHER WAY ROUND AND SO WAS THIS BULLET — it read "the whole PYTHON half
-    must complete before the first GO step", on the argument that "Nothing in
-    this repository has ever RUN the Go image … keeps the pod that IS deployed
-    unpublished". Both legs are spent: the cutover made the Go image the deployed
-    pod, and the Go half has since published green, so it is not a first
-    execution either. Reversed on an operator decision, measured first;
+    controls — the pod's positive control is its route ledger, because its
+    `Cmd[0]` is a server binary that has no `-c`, and the UI image's is the
+    ownership of its session directory;
+  * the whole POD leg must complete before the first UI step, so a red step in
+    the UI leg can never leave the pod half-published. ⚠ The retired Python pod
+    used to be a third leg, and the ordering this file pinned was between the
+    two pods; that relation went with it;
   * the `nix build` that resolves skopeo must name an OUTPUT. `nixpkgs#skopeo` is
     multi-output, so `--print-out-paths` prints two paths with the `-man` one
     FIRST; the step that appended `/bin/skopeo` to that value ran a two-line
@@ -52,7 +48,7 @@ a dependency added for one file would either be a new install line for everyone
 or an `importorskip` — and a skip nobody counts is indistinguishable from a pass,
 which is this repository's whole objection to unread skips.)
 
-The precedent is `tests/test_flake_image_matches_dockerfile.py`: a fact stated in
+The precedent is `tests/test_flake_go_image_runtime_contract.py`: a fact stated in
 a file no test would otherwise read, pinned so it goes red when it moves.
 """
 
@@ -71,27 +67,29 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "publish-image.yml"
 # The images' PACKAGE names are pinned; the OWNER is not, because it is derived
 # from `github.repository_owner` so a fork publishes into its own namespace
 # rather than failing against one it cannot write.
-PACKAGE = "cairn-store"
+#
+# ⚠ `cairn-store`, the retired Python pod's package, is deliberately absent: this
+# workflow no longer pushes to it, and `IMAGE_EXPRESSIONS` below is an equality,
+# so a push aimed anywhere but the two packages here is red.
 PACKAGE_GO = "cairn-store-go"
-# 🔴 THE THIRD PACKAGE IS NOT A POD. `cairn-ui` serves no `/api/v1` route, so it is
-# not interchangeable with either pod and gets its own package rather than a tag of
-# one — a consumer who pulled the wrong one would get a container that starts,
+# 🔴 THE SECOND PACKAGE IS NOT A POD. `cairn-ui` serves no `/api/v1` route, so it is
+# not interchangeable with the pod and gets its own package rather than a tag of
+# it — a consumer who pulled the wrong one would get a container that starts,
 # health-checks and answers nothing they asked for.
 PACKAGE_UI = "cairn-ui"
 
 # Every push destination must name one of these two expressions, so the
 # assertion about what they RESOLVE to covers all of them rather than one.
-IMAGE_EXPRESSION = "${{ steps.ref.outputs.image }}"
 IMAGE_EXPRESSION_GO = "${{ steps.ref.outputs.image_go }}"
 IMAGE_EXPRESSION_UI = "${{ steps.ref.outputs.image_ui }}"
-IMAGE_EXPRESSIONS = {IMAGE_EXPRESSION, IMAGE_EXPRESSION_GO, IMAGE_EXPRESSION_UI}
+IMAGE_EXPRESSIONS = {IMAGE_EXPRESSION_GO, IMAGE_EXPRESSION_UI}
 
 # The flake outputs this workflow is allowed to publish, as a SET of package
-# attribute names rather than a substring search. `server-image` is a PREFIX of
-# `server-image-go`, so `"…x86_64-linux.server-image" in text` is satisfied by a
-# file that builds only the Go one — a guard that reads as covering both while
-# covering neither.
-PUBLISHED_FLAKE_PACKAGES = {"server-image", "server-image-go", "ui-image"}
+# attribute names rather than a substring search. `server-image` — the retired
+# Python pod's attribute — is a PREFIX of `server-image-go`, so a substring search
+# cannot tell the two apart in either direction; reading the names can, and a
+# build of the retired one reappearing is a third member and red.
+PUBLISHED_FLAKE_PACKAGES = {"server-image-go", "ui-image"}
 
 # The tag whose only job is to not exist. Written as a concatenation so the 40
 # zeros are produced by the code rather than counted by eye, and asserted to be
@@ -254,9 +252,9 @@ def flake_packages_built(text: str) -> set[str]:
     🔴 A SET RATHER THAN A SUBSTRING SEARCH, AND THE DIFFERENCE IS LOAD-BEARING.
     `server-image` is a prefix of `server-image-go`, so
     `"…x86_64-linux.server-image" in text` is satisfied by a file that builds
-    ONLY the Go image — the guard reads as "the Python pod still comes from the
-    flake" while asserting nothing about it. Reading the names and comparing the
-    set cannot be walked that way.
+    ONLY the Go image — a substring guard reads as covering one attribute while
+    asserting nothing about it. Reading the names and comparing the set cannot
+    be walked that way.
     """
     return set(
         re.findall(r"\.#packages\.[\w-]+\.([\w-]+)", "\n".join(commands(text)))
@@ -286,8 +284,8 @@ def step_names(text: str) -> list[str]:
     """Every step's `- name:`, IN FILE ORDER, prose about one excluded.
 
     🔴 ORDER IS THE POINT, SO THIS RETURNS A LIST. The property it serves is a
-    RELATION between two groups of steps — every Python-half step before every
-    Go-half step — and a set or a membership check cannot express it.
+    RELATION between two groups of steps — every pod-leg step before every
+    UI-leg step — and a set or a membership check cannot express it.
     """
     return re.findall(r"^\s*- name:\s*(\S.*?)\s*$", "\n".join(commands(text)), re.M)
 
@@ -385,7 +383,7 @@ def guard_branches(block: str, variable: str) -> list[list[str]]:
     DOES when the measurement says the hazard is present.
 
     The walk ends at the first line that is exactly `fi`, so a nested `if` inside
-    such a branch would be mis-scoped. None of the four control steps nests one;
+    such a branch would be mis-scoped. None of the control steps nests one;
     if one ever does, this must grow a depth counter rather than be relaxed.
     """
     out: list[list[str]] = []
@@ -425,7 +423,7 @@ def proof_refs(block: str) -> list[str]:
     CONSTRAIN IT. `absent_tag_inspects` counts the NEGATIVE controls one per
     package, which is a claim about the tags that must not exist. The tag that
     must exist is reached through `$ref`, one indirection away, so the Go step's
-    `ref` could name the PYTHON package with every count still correct — the
+    `ref` could name ANOTHER package with every count still correct — the
     shape a copy-paste produces, measured SURVIVED against a green suite.
     """
     return re.findall(r"ref='([^']*)'", block)
@@ -470,9 +468,9 @@ def test_the_extractors_find_something(text: str) -> None:
         "the `exit` extractor found no exit statement anywhere — every refusal "
         "assertion below would pass over a workflow that can only succeed"
     )
-    assert any(
-        guard_branches(step_blocks(text)[s], "$leaked") for s in IMAGE_CONTROL_STEPS
-    ), "the branch extractor found no `if … $leaked …` branch at all"
+    assert guard_branches(step_blocks(text)[GO_CONTROL_STEP], "$leaked"), (
+        "the branch extractor found no `if … $leaked …` branch at all"
+    )
     assert all(proof_refs(step_bodies(text)[s]) for s in PROOF_STEP_PACKAGES), (
         "the `ref='…'` extractor found nothing in one of the proof steps"
     )
@@ -557,10 +555,9 @@ def test_every_published_tag_is_one_of_the_two_immutable_ones(text: str) -> None
         "once, is what makes the next assertion — about the registries those "
         "expressions resolve to — cover every push rather than one."
     )
-    # …and those two expressions resolve to the pinned packages on ghcr, which is
+    # …and those expressions resolve to the pinned packages on ghcr, which is
     # the only registry an unauthenticated cluster is being promised.
-    for package in (PACKAGE, PACKAGE_GO):
-        assign = "image_go=" if package == PACKAGE_GO else "image="
+    for assign, package in (("image_go=", PACKAGE_GO), ("image_ui=", PACKAGE_UI)):
         assert f'{assign}"ghcr.io/$owner/{package}"' in text, (
             f"the derive step no longer builds `ghcr.io/$owner/{package}`. The "
             "owner is a variable on purpose — a fork must publish into its own "
@@ -662,14 +659,14 @@ def test_the_checkout_is_not_shallow(text: str) -> None:
     )
 
 
-def test_the_publish_builds_the_FLAKE_image_and_not_a_third_one(text: str) -> None:
-    """Two build paths are pinned against each other; a third is pinned to nothing.
+def test_the_publish_builds_FLAKE_images_and_nothing_else(text: str) -> None:
+    """Every published artefact is a flake output; a `docker build` is pinned to nothing.
 
-    `tests/test_flake_image_matches_dockerfile.py` exists because `server/Dockerfile`
-    and `packages.server-image` both state the runtime contract and nothing else
-    stops one moving alone. A `docker build` added here would be a third statement
-    of it, outside that pin, and the artefact that actually ships would be the
-    unpinned one.
+    The images' runtime contracts are asserted against the flake's own
+    declarations (`tests/test_flake_go_image_runtime_contract.py`,
+    `tests/test_flake_ui_image_runtime_contract.py`). A `docker build` added here
+    would be a second statement of a contract, outside those pins, and the
+    artefact that actually ships would be the unpinned one.
     """
     built = flake_packages_built(text)
     assert built == PUBLISHED_FLAKE_PACKAGES, (
@@ -682,8 +679,8 @@ def test_the_publish_builds_the_FLAKE_image_and_not_a_third_one(text: str) -> No
     assert not builds, (
         "a `docker build` appeared in the publish path:\n  "
         + "\n  ".join(builds)
-        + "\nIt would be a THIRD way to produce this pod, outside the "
-        "flake/Dockerfile pin, and it would be the one that actually ships."
+        + "\nIt would be a second way to produce a published image, outside the "
+        "flake's contract tests, and it would be the one that actually ships."
     )
 
 
@@ -747,7 +744,7 @@ def test_the_skopeo_build_names_an_OUTPUT_and_not_the_bare_derivation(text: str)
 
 
 # ---------------------------------------------------------------------------
-# Both pods are published, and each carries ITS OWN controls.
+# Every image is published, and each carries ITS OWN controls.
 # ---------------------------------------------------------------------------
 
 # 🔴 THE WHOLE NORMALISED COMMAND TEXT OF EVERY PUSH STEP, PINNED BY EQUALITY.
@@ -756,18 +753,6 @@ def test_the_skopeo_build_names_an_OUTPUT_and_not_the_bare_derivation(text: str)
 # cost of a cosmetic reword failing the test. A keyword search for
 # `cairn-store-go` would be satisfied by a comment mentioning it.
 PINNED_PUSH_STEPS = {
-    "push the Python pod's immutable sha tag": (
-        "set -euo pipefail "
-        '"${{ steps.skopeo.outputs.bin }}" copy --all '
-        '"docker-archive:${{ steps.build.outputs.archive }}" '
-        '"docker://${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.sha_tag }}"'
-    ),
-    "push the Python pod's version tag, on a tag push only": (
-        "set -euo pipefail "
-        '"${{ steps.skopeo.outputs.bin }}" copy --all '
-        '"docker-archive:${{ steps.build.outputs.archive }}" '
-        '"docker://${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.version_tag }}"'
-    ),
     "push the Go pod's immutable sha tag": (
         "set -euo pipefail "
         '"${{ steps.skopeo.outputs.bin }}" copy --all '
@@ -801,15 +786,12 @@ PINNED_PUSH_STEPS = {
     ),
 }
 
-# The step whose body is the Go pod's own control set, and the Python one it must
-# not be a copy of.
+# The step whose body is the pod's own control set, and the UI image's.
 GO_CONTROL_STEP = "control — the GO image is EMPTY of store data, declares its routes, and refuses"
-PYTHON_CONTROL_STEP = "control — /data is EMPTY in the image, and the code is really there"
-IMAGE_CONTROL_STEPS = (PYTHON_CONTROL_STEP, GO_CONTROL_STEP)
+UI_CONTROL_STEP = "control — the UI image owns its session dir, runs, and refuses by name"
 
-# …and the two steps that prove a published image can be pulled by somebody who
+# …and the steps that prove a published image can be pulled by somebody who
 # holds no credential, which is the question this whole workflow exists for.
-PYTHON_PROOF_STEP = "PROVE the published image is pullable with NO credentials"
 GO_PROOF_STEP = "PROVE the published GO image is pullable with NO credentials"
 UI_PROOF_STEP = "PROVE the published UI image is pullable with NO credentials"
 
@@ -817,7 +799,6 @@ UI_PROOF_STEP = "PROVE the published UI image is pullable with NO credentials"
 # what `test_each_anonymous_proof_inspects_ITS_OWN_package` reads; a proof aimed
 # at the other package is a green that certifies the wrong thing.
 PROOF_STEP_PACKAGES = {
-    PYTHON_PROOF_STEP: (IMAGE_EXPRESSION, PACKAGE),
     GO_PROOF_STEP: (IMAGE_EXPRESSION_GO, PACKAGE_GO),
     UI_PROOF_STEP: (IMAGE_EXPRESSION_UI, PACKAGE_UI),
 }
@@ -828,132 +809,85 @@ PROOF_STEP_PACKAGES = {
 # own prose (`REFUSING TO PUBLISH`, `head -20`).
 ROUTE_LITERAL = re.compile(r"\b(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\s+[a-z][\w-]*\b")
 
-# 🔴 THE TWO HALVES, IN THE ORDER THE JOB MUST RUN THEM — GO FIRST. Every member
-# of the first must appear before every member of the second.
-#
-# ⚠ THESE TWO TUPLES WERE DECLARED THE OTHER WAY ROUND, WITH THE SAME SENTENCE
-# ABOVE THEM. The declaration order is not what the assertion reads — it reads
-# `names.index(...)` out of the workflow — so a stale order here would have been a
-# comment contradicting the code rather than a failure. Swapped with the ordering
-# so the file cannot be read as arguing for the reverse.
-#
-# ⚠ AND NEITHER TUPLE CONTAINS THE UI LEG, WHICH IS NOT AN OMISSION. `cairn-ui`
-# is a third image with its own build, control, pushes and proof; it runs after
-# BOTH halves and no assertion in this file constrains where it sits. That was
-# true before the reversal and is true after it — the reversal moved the two
-# halves relative to each other and left the UI leg last, so it neither created
-# nor destroyed an ordering relation nobody had pinned.
-GO_HALF_STEPS = (
+# 🔴 THE TWO LEGS, IN THE ORDER THE JOB MUST RUN THEM — THE POD FIRST. Every
+# member of the first must appear before every member of the second.
+GO_LEG_STEPS = (
     "build the Go server image from the flake",
     GO_CONTROL_STEP,
     "push the Go pod's immutable sha tag",
     "push the Go pod's version tag, on a tag push only",
     GO_PROOF_STEP,
 )
-PYTHON_HALF_STEPS = (
-    "build the Python server image from the flake",
-    PYTHON_CONTROL_STEP,
-    "push the Python pod's immutable sha tag",
-    "push the Python pod's version tag, on a tag push only",
-    PYTHON_PROOF_STEP,
+UI_LEG_STEPS = (
+    "build the UI image from the flake",
+    UI_CONTROL_STEP,
+    "push the UI image's immutable sha tag",
+    "push the UI image's version tag, on a tag push only",
+    UI_PROOF_STEP,
 )
 
 
-def test_the_whole_GO_half_runs_before_the_first_PYTHON_step(text: str) -> None:
+def test_the_whole_POD_leg_runs_before_the_first_UI_step(text: str) -> None:
     """🔴 A RELATION BETWEEN TWO GROUPS, NOT A PROPERTY OF ONE STEP.
 
-    🔴 THE LIVE REASON: `cairn-store-go` IS THE POD THE CLUSTER PULLS, AND THE LEG
-    THAT PUBLISHES FIRST IS THE LEG LEAST EXPOSED TO AN EARLIER RED STEP. Every
-    step in this job is exposed to every step in front of it, so the only thing
-    the ordering decides is which artefact sits at the front. The deployed pod
-    does.
+    The workflow's header makes the claim: each leg runs WHOLE and the two never
+    interleave, pod first. The property that matters is the non-interleaving —
+    a red UI step sitting between the pod's sha push and its version push or its
+    anonymous-pull proof would leave the pod HALF-published. Which leg goes first
+    is a choice; this pins the one the file states, so changing it is a decision
+    that moves the header and this test together.
 
-    ⚠ THE ORDERING WAS THE OTHER WAY ROUND AND THIS TEST ASSERTED IT, UNDER THE
-    NAME `test_the_whole_PYTHON_half_runs_before_the_first_GO_step`. The retracted
-    rationale, kept so nobody re-derives it: "Nothing in this repository has ever
-    RUN the Go image … A first execution placed in front of the Python publish
-    gates the pod that is actually deployed on a path nobody has exercised", with
-    seven consecutive runs where nothing published as the evidence. BOTH legs are
-    spent, and both were measured before the reversal rather than assumed:
+    ⚠ THIS WAS AN ORDERING BETWEEN TWO PODS. The retired Python pod was a leg of
+    its own, and the pinned relation was "the whole Go half before the first
+    Python step" (and, before the cutover, the reverse). That relation went with
+    the Python leg; the UI leg was then unconstrained by any assertion, which is
+    the gap this one closes.
 
-      * the cutover made `cairn-store-go` the DEPLOYED pod, so the pod the old
-        ordering protected is the one nothing pulls;
-      * neither half is a first execution any more. Measured on this workflow's
-        own run history: the last fifteen runs are 14 success / 1 cancelled, and a
-        recent successful run executed `push the Go pod's immutable sha tag` and
-        `push the Python pod's immutable sha tag` to success. Both packages
-        answer an anonymous `skopeo inspect` at that run's sha tag, against an
-        absent-tag negative control that is refused.
+    🔴 THE RELATION IS `last_pod < first_ui`, NOT `first_pod < last_ui`, AND THE
+    DIFFERENCE IS THE WHOLE GUARD. The second is satisfied by an INTERLEAVED job
+    — one pod step anywhere before one UI step — while reading as "the pod leg
+    runs first". This asserts the MAXIMUM pod index is below the MINIMUM UI one,
+    which is the sentence the test's name makes, and subsumes the weaker form.
 
-    ⚠ AND THE CORRECTION IS APPLIED AT EVERY SITE IN ONE COMMIT, WHICH IS THE
-    LESSON THE PREVIOUS ROUND LEFT HERE: the correction then went into the
-    assertion message ONLY, leaving this docstring asserting the spent version.
-    The message renders on failure and the docstring renders in `pytest -v`, so a
-    correction applied at one of two sites reads as complete at whichever site you
-    land on. The sites are this docstring, the module docstring, the assertion
-    message below, `.github/workflows/publish-image.yml` (three comment blocks),
-    `tests/publish_workflow_mutants.py` and `.github/workflows/ci.yml`.
-
-    🔴 THE RELATION IS `last_go < first_python`, NOT `first_go < last_python`, AND
-    THE DIFFERENCE IS THE WHOLE GUARD. The second is the naive mirror of the
-    retired assertion and it is satisfied by an INTERLEAVED job — one Go step
-    anywhere before one Python step — while reading as "the whole Go half runs
-    first". This asserts the MAXIMUM Go index is below the MINIMUM Python one,
-    which is the sentence the test's name makes. It also subsumes the weaker
-    form, so nothing is lost by stating only the strong one.
-
-    The earlier draft of the workflow had the Go BUILD and the Go CONTROLS before
-    the Python push, and carried a comment claiming "it runs last" — true of the
-    Go anonymous-pull proof alone, and false of the half it was read as covering.
-    That narrow claim still holds and is still worth not re-deriving: "it runs
-    last" is a property of ONE step, never of the half it is read as covering.
+    ⚠ "It runs last" was once claimed of a whole leg on the strength of ONE
+    step. That is a property of one step, never of the leg it is read as
+    covering — which is why both tuples list every step of their leg.
     """
     names = step_names(text)
-    missing = [n for n in GO_HALF_STEPS + PYTHON_HALF_STEPS if n not in names]
+    missing = [n for n in GO_LEG_STEPS + UI_LEG_STEPS if n not in names]
     assert not missing, (
         f"these steps are absent, so the ordering below would compare nothing: "
         f"{missing}\nthe file's steps are: {names}"
     )
-    last_go = max(names.index(n) for n in GO_HALF_STEPS)
-    first_python = min(names.index(n) for n in PYTHON_HALF_STEPS)
-    assert last_go < first_python, (
-        f"{names[first_python]!r} (step {first_python + 1}) runs before "
-        f"{names[last_go]!r} (step {last_go + 1}).\n"
-        "Every Go step — build, control, both pushes and the anonymous-pull "
-        "proof — must finish before the FIRST Python-image step, because "
-        "`cairn-store-go` is the pod the cluster pulls and the leg that publishes "
-        "first is the leg least exposed to an earlier step going red.\n"
-        "⚠ THE ORDERING WAS THE OPPOSITE AND THE RETRACTED RATIONALE IS KEPT SO "
-        "NOBODY RE-DERIVES IT. It read: 'The Go image has never been run by "
-        "anything in this repository; a first execution in front of the Python "
-        "publish leaves the deployed pod unpublished when it goes red, which is "
-        "what the last seven runs of this workflow did.' Both legs are spent. The "
-        "cutover made the Go image the DEPLOYED pod, so Python-first published "
-        "the deployed pod LAST and most exposed. And neither half is a first "
-        "execution: measured on the run history before the reversal, the last "
-        "fifteen runs were 14 success / 1 cancelled and a recent successful run "
-        "pushed BOTH pods' sha tags green. Do not swap this back to make a "
-        "reordering quiet — if the deployed pod changes, this assertion and its "
-        "prose move together, in one commit."
+    last_pod = max(names.index(n) for n in GO_LEG_STEPS)
+    first_ui = min(names.index(n) for n in UI_LEG_STEPS)
+    assert last_pod < first_ui, (
+        f"{names[first_ui]!r} (step {first_ui + 1}) runs before "
+        f"{names[last_pod]!r} (step {last_pod + 1}).\n"
+        "Every pod step — build, control, both pushes and the anonymous-pull "
+        "proof — must finish before the FIRST UI step. Interleaved legs let a red "
+        "step in one leave the other half-published: a sha tag with no proof "
+        "behind it, or a tag push with no version tag. If the order is to change, "
+        "the workflow header and this assertion move together, in one commit."
     )
 
 
-def test_both_pods_are_published_and_every_push_step_is_pinned_WHOLE(text: str) -> None:
+def test_every_image_is_published_and_every_push_step_is_pinned_WHOLE(text: str) -> None:
     """Every push step, pinned by its entire normalised command text.
 
     ⚠ NO COUNT IN THIS DOCSTRING, DELIBERATELY. It said "Four", the UI leg made it six,
     and nothing went red — the dict IS the count, and a number restated beside it is one
     more thing to forget.
 
-    A reword cannot walk past this, a deleted step cannot hide behind the other
-    three, and a destination edited to a different package fails on the string
+    A reword cannot walk past this, a deleted step cannot hide behind the
+    others, and a destination edited to a different package fails on the string
     rather than on a keyword that happens to survive elsewhere in the file.
     """
     bodies = step_bodies(text)
     missing = sorted(set(PINNED_PUSH_STEPS) - set(bodies))
     assert not missing, (
         f"these push steps are absent: {missing}\nthe file's steps are: "
-        f"{sorted(bodies)}\nBoth pods must be pushed from this one workflow; a "
+        f"{sorted(bodies)}\nEvery image must be pushed from this one workflow; a "
         "second place that publishes an image is a second contract."
     )
     actual = {name: bodies[name] for name in PINNED_PUSH_STEPS}
@@ -981,7 +915,7 @@ def test_both_pods_are_published_and_every_push_step_is_pinned_WHOLE(text: str) 
 #: secret is still referenced, the step still logs in, the push still succeeds,
 #: and every existing assertion stays green.
 #:
-#: Pinned whole for the reason `test_both_pods_are_published_and_every_push_step_
+#: Pinned whole for the reason `test_every_image_is_published_and_every_push_step_
 #: is_pinned_WHOLE` gives: a guard on the WORD `--password-stdin` is satisfied by
 #: a step that also passes `-p`, and a guard on its absence is satisfied by a
 #: reword. The cost is the same one that test accepts — reformatting this step
@@ -1067,17 +1001,21 @@ def step_conditions(text: str) -> dict[str, str]:
 #: so the line that makes "a version tag is published on a TAG PUSH ONLY" true is
 #: unasserted, while every push step's body is pinned whole.
 #:
-#: 🔴 The failure it closes: delete the `if:` and both steps run on every push to
+#: 🔴 The failure it closes: delete the `if:` and the step runs on every push to
 #: `main`. `steps.ref.outputs.version_tag` is empty there, so the destination
-#: becomes `…/cairn-store:` — a push to an EMPTY tag, on every commit, from a
+#: becomes `…/cairn-store-go:` — a push to an EMPTY tag, on every commit, from a
 #: workflow whose stated contract is two immutable tags. Every existing assertion
 #: stays green: the bodies are untouched, the tags they name are still the two
 #: immutable ones, and `test_every_published_tag_is_one_of_the_two_immutable_ones`
 #: reads the body it always read.
+#:
+#: ⚠ THE UI'S VERSION-TAG PUSH WAS NOT IN THIS DICT while the retired Python pod's
+#: was; it carried the same `if:` and nothing asserted it. It is pinned now, so
+#: every conditional push the workflow has is pinned, not two of three.
 PINNED_STEP_CONDITIONS = {
-    "push the Python pod's version tag, on a tag push only":
-        "steps.ref.outputs.version_tag != ''",
     "push the Go pod's version tag, on a tag push only":
+        "steps.ref.outputs.version_tag != ''",
+    "push the UI image's version tag, on a tag push only":
         "steps.ref.outputs.version_tag != ''",
 }
 
@@ -1146,25 +1084,22 @@ def test_NO_OTHER_run_STEP_HANDLES_A_SECRET(text: str) -> None:
     )
 
 
-def test_the_GO_pods_positive_control_is_its_ROUTE_LEDGER_not_the_Pythons(text: str) -> None:
-    """MEASURED: the Python positive control does not transfer to the Go image.
+def test_the_pods_positive_control_is_its_ROUTE_LEDGER(text: str) -> None:
+    """MEASURED: an interpreter probe cannot be the pod's positive control.
 
-    The Python control runs the image's own `Cmd[0]` — an interpreter — with
-    `-c 'import subsystem_recall …'`. The Go image's `Cmd[0]` is the SERVER
-    BINARY, which has no `-c`: it answers `flag provided but not defined: -c` and
-    exits non-zero, so the copied control would fail for a reason that has
-    nothing to do with what it claims to measure. `cairn-server -routes` is the
-    Go pod's own equivalent — a ledger read out of the RUNNING image, which is
-    the one claim a build cannot make.
+    The retired Python pod's control ran its image's own `Cmd[0]` — an
+    interpreter — with `-c 'import subsystem_recall …'`. The Go image's `Cmd[0]`
+    is the SERVER BINARY, which has no `-c`: it answers
+    `flag provided but not defined: -c` and exits non-zero, so a control copied
+    from that one would fail for a reason that has nothing to do with what it
+    claims to measure. `cairn-server -routes` is the pod's own positive control —
+    a ledger read out of the RUNNING image, which is the one claim a build cannot
+    make.
     """
     bodies = step_bodies(text)
     assert GO_CONTROL_STEP in bodies, (
         f"the Go pod has no control step named {GO_CONTROL_STEP!r}; the file's "
         f"steps are {sorted(bodies)}"
-    )
-    assert PYTHON_CONTROL_STEP in bodies, (
-        "the PYTHON control step is gone, so the comparison this test makes is "
-        "vacuous — it would be asserting a difference against nothing"
     )
 
     go = bodies[GO_CONTROL_STEP]
@@ -1206,37 +1141,27 @@ def test_the_GO_pods_positive_control_is_its_ROUTE_LEDGER_not_the_Pythons(text: 
     assert not named_routes, (
         f"the Go control names route(s) {named_routes}. That is a FIFTH route "
         "ledger, and the four `AGENTS.md` lists cannot see it — renaming a route "
-        "would leave all four green and this job refusing mid-push, after the "
-        "Python pod has already been published. A publish control's question is "
+        "would leave all four green and this job refusing before the pod is "
+        "pushed. A publish control's question is "
         "'can this binary ever observe the thing': assert the ledger is non-empty "
         "and the binary exited 0, and leave WHICH routes to the four ledgers."
     )
 
-    # …and the Python control is the only place its own import appears, so the
-    # assertion above is about the whole file rather than one step's spelling.
-    assert text.count("import subsystem_recall") == 1, (
-        f"`import subsystem_recall` appears {text.count('import subsystem_recall')} "
-        "times. It belongs to the Python pod's control and nowhere else."
-    )
-    assert "import subsystem_recall" in bodies[PYTHON_CONTROL_STEP]
-
 
 def test_the_go_package_documents_that_its_FIRST_publish_will_fail(text: str) -> None:
-    """A ghcr package is PRIVATE on first publish, and the new one has never published.
+    """If the pod's package ever comes out PRIVATE, the remedy URL is printed.
 
-    The Go pod's anonymous-pull proof is therefore EXPECTED to fail on its first
-    run, and the failure looks identical to a broken workflow unless the file
-    says so and prints the one-time settings URL. An invariant guard, labelled:
-    it pins a property no measured bug has violated, because the property is new.
+    The prediction that its first publish would be private was MEASURED wrong —
+    Actions created it public — but the refusal stays, and a refusal looks
+    identical to a broken workflow unless the step prints the one-time settings
+    URL. An invariant guard, labelled: it pins a property no measured bug has
+    violated. (`test_each_anonymous_proof_inspects_ITS_OWN_package` pins the
+    same URL per proof step; this one is the file-wide statement.)
     """
     assert f"packages/container/{PACKAGE_GO}/settings" in text, (
         f"the exact settings URL for the `{PACKAGE_GO}` package is not printed. "
         "GitHub exposes no REST route for the visibility flip, so an operator "
         "who cannot find the page cannot finish the publish."
-    )
-    assert f"packages/container/{PACKAGE}/settings" in text, (
-        f"the `{PACKAGE}` package's settings URL went missing while the Go one "
-        "was added — the two failures are separate and so are the two pages"
     )
 
 
@@ -1247,16 +1172,16 @@ def test_the_go_package_documents_that_its_FIRST_publish_will_fail(text: str) ->
 # 🔴 MEASURED: BEFORE THIS, THREE OF THE FILE'S MOST LOAD-BEARING STEPS WERE
 # PINNED BY NOTHING, AND ALL THREE MUTANTS SURVIVED A FULLY GREEN SUITE.
 #
-#   * the Go proof's `ref` re-aimed at the PYTHON package — the shape a
+#   * the Go proof's `ref` re-aimed at another package — the shape a
 #     copy-paste produces — left the job pushing the Go image, printing
-#     `ANONYMOUS PULL OK` for `cairn-store`, and exiting 0. A ghcr package is
-#     PRIVATE on first publish, so the one condition that step exists to
-#     surface went invisible and the operator never learns to do the flip.
-#   * the whole `/data`-is-empty block deleted, from EITHER pod's control. That
-#     is the step this file's own prose calls "the control that matters most
+#     `ANONYMOUS PULL OK` for the wrong package, and exiting 0. So the one
+#     condition that step exists to surface — a private package — went
+#     invisible and the operator never learns to do the flip.
+#   * the whole `/data`-is-empty block deleted from the pod's control. That
+#     is the step the workflow's own prose calls "the control that matters most
 #     here… a store entry baked into a layer is a private note published to the
 #     internet", in a PUBLIC repository publishing to a PUBLIC registry, and it
-#     was the only step in the workflow with no guard at all.
+#     had no guard at all.
 #   * the empty-ledger refusal's `exit 1` flipped to `exit 0`. The words
 #     `REFUSING TO PUBLISH` and `EMPTY` both survive that edit, so the guard
 #     that asserted them stayed green while the control printed a refusal and
@@ -1280,30 +1205,6 @@ def test_the_go_package_documents_that_its_FIRST_publish_will_fail(text: str) ->
 # asserting a body nobody ships. Diff the regenerated value against this one and
 # read the difference before accepting it.
 PINNED_CONTROL_STEPS = {
-    PYTHON_CONTROL_STEP: (
-        'set -euo pipefail loaded=$(docker load -i "${{ steps.build.outputs'
-        '.archive }}" | sed -n \'s/^Loaded image: //p\') echo "loaded = $load'
-        'ed" test -n "$loaded" leaked=$(docker run --rm --entrypoint /bin/b'
-        'usybox "$loaded" sh -c \'ls -A /data | wc -l\') if [ "$leaked" != "0'
-        '" ]; then echo "REFUSING TO PUBLISH: /data in the image holds $lea'
-        'ked entr(y|ies)." echo " This image is about to become PUBLIC. Sto'
-        're content must arrive" echo " at runtime on a volume and must nev'
-        'er be in a layer." docker run --rm --entrypoint /bin/busybox "$loa'
-        'ded" sh -c \'ls -A /data\' exit 1 fi echo "control: /data holds $lea'
-        'ked files (must be 0) — OK" py=$(docker inspect -f \'{{index .Confi'
-        'g.Cmd 0}}\' "$loaded") echo "interpreter (from the image\'s own Cmd)'
-        ' = $py" docker run --rm --entrypoint "$py" "$loaded" -c \'import sy'
-        's; sys.path.insert(0, "/app/lib"); import subsystem_recall as r; p'
-        'rint("positive control: subsystem_recall imported,", len(r.RECALL_'
-        'MODES), "modes")\' set +e startup=$(docker run --rm "$loaded" 2>&1)'
-        ' rc=$? set -e echo "no-config start: rc=$rc" echo "$startup" if [ '
-        '"$rc" -eq 0 ]; then echo "REFUSING TO PUBLISH: the server exited 0'
-        ' with no token source." echo " It is supposed to refuse. A 0 here '
-        'means the entrypoint is not" echo " running the server at all." ex'
-        'it 1 fi case "$startup" in *"subsystem-store-api:"*) ;; *) echo "R'
-        'EFUSING TO PUBLISH: the refusal did not come from the server" exit'
-        ' 1 ;; esac echo "control: the image runs and refuses by name — OK"'
-    ),
     GO_CONTROL_STEP: (
         'set -euo pipefail loaded=$(docker load -i "${{ steps.build-go.outp'
         'uts.archive }}" | sed -n \'s/^Loaded image: //p\') echo "loaded = $l'
@@ -1335,32 +1236,6 @@ PINNED_CONTROL_STEPS = {
         'rtup" in *"subsystem-store-api:"*) ;; *) echo "REFUSING TO PUBLISH'
         ': the refusal did not come from the server" exit 1 ;; esac echo "c'
         'ontrol: the Go image runs and refuses by name — OK"'
-    ),
-    PYTHON_PROOF_STEP: (
-        "set -euo pipefail ref='${{ steps.ref.outputs.image }}:${{ steps.re"
-        "f.outputs.sha_tag }}' skopeo='${{ steps.skopeo.outputs.bin }}' set"
-        ' +e $skopeo inspect --no-creds "docker://${{ steps.ref.outputs.ima'
-        'ge }}:sha-0000000000000000000000000000000000000000" >/dev/null 2>&'
-        '1 control_rc=$? set -e if [ "$control_rc" -eq 0 ]; then echo "REFU'
-        'SING: an anonymous inspect of a tag that does not exist SUCCEEDED.'
-        '" echo " This check cannot distinguish a public image from anythin'
-        'g." exit 1 fi echo "negative control: absent tag refused anonymous'
-        'ly (rc=$control_rc) — OK" set +e out=$($skopeo inspect --no-creds '
-        '"docker://$ref" 2>&1) rc=$? set -e if [ "$rc" -ne 0 ]; then echo "'
-        '$out" echo echo "REFUSING: $ref was PUSHED but cannot be pulled wi'
-        'thout credentials." echo " A package created by Actions in a PUBLI'
-        'C repo has been measured to" echo " come out PUBLIC, so this is NO'
-        'T the expected first-publish state --" echo " something made this '
-        'one private. GitHub exposes no REST route for" echo " the flip; it'
-        ' is a ONE-TIME manual step, per package:" echo echo " https://gith'
-        'ub.com/users/${{ github.repository_owner }}/packages/container/cai'
-        'rn-store/settings" echo " -> Danger Zone -> Change visibility -> P'
-        'ublic" echo echo " Until then no cluster outside this repository c'
-        'an pull this image," echo " which is the entire reason this workfl'
-        'ow exists." exit 1 fi sed -n \'1,20p\' <<<"$out" digest=$(sed -n \'s/'
-        '.*"Digest": "\\([^"]*\\)".*/\\1/p\' <<<"$out" | sed -n \'1p\') echo echo'
-        ' "ANONYMOUS PULL OK: $ref" echo "digest: $digest" echo "pin this i'
-        'n a deployment: $ref"'
     ),
     GO_PROOF_STEP: (
         "set -euo pipefail ref='${{ steps.ref.outputs.image_go }}:${{ steps"
@@ -1396,7 +1271,7 @@ PINNED_CONTROL_STEPS = {
     # deciding whether a root-owned session dir or a private package reaches a PUBLIC
     # registry were exactly the two this file could not see. Measured while adding
     # them; the same blind spot exists in `PINNED_PUSH_STEPS` and is closed there too.
-    'control — the UI image owns its session dir, runs, and refuses by name': (
+    UI_CONTROL_STEP: (
         'set -euo pipefail archive="${{ steps.build-ui.outputs.archive }}" '
         'ref=$(docker load -i "$archive" | sed -n \'s/^Loaded image: //p\' | '
         'sed -n \'1p\') if [ -z "$ref" ]; then echo "REFUSING TO PUBLISH: doc'
@@ -1420,7 +1295,7 @@ PINNED_CONTROL_STEPS = {
         'd $code without naming itself." echo " Expected a \'cairn-ui:\' pref'
         'ixed refusal; got the above." exit 1 ;; esac'
     ),
-    'PROVE the published UI image is pullable with NO credentials': (
+    UI_PROOF_STEP: (
         "set -euo pipefail ref='${{ steps.ref.outputs.image_ui }}:${{ steps"
         ".ref.outputs.sha_tag }}' skopeo='${{ steps.skopeo.outputs.bin }}' "
         'set +e $skopeo inspect --no-creds "docker://${{ steps.ref.outputs.'
@@ -1446,12 +1321,12 @@ PINNED_CONTROL_STEPS = {
 
 
 def test_every_control_step_is_pinned_WHOLE(text: str) -> None:
-    """The two image controls and the two anonymous-pull proofs, by equality.
+    """Every image control and every anonymous-pull proof, by equality.
 
     These steps are the whole of what this workflow ASSERTS before it makes
-    two images public, and until now none of them was pinned by anything. A
-    deleted block, a re-aimed reference and a softened refusal all left the suite
-    green; each is a different string here.
+    an image public, and once none of them was pinned by anything. A deleted
+    block, a re-aimed reference and a softened refusal all left the suite green;
+    each is a different string here.
     """
     bodies = step_bodies(text)
     missing = sorted(set(PINNED_CONTROL_STEPS) - set(bodies))
@@ -1476,10 +1351,11 @@ def test_each_anonymous_proof_inspects_ITS_OWN_package(text: str) -> None:
     absent-tag inspects one per package — a claim about the reference that must
     NOT resolve. The reference that MUST resolve is reached through `$ref`, one
     indirection away, and was constrained by nothing: pointing the Go step's
-    `ref` at `steps.ref.outputs.image` left this suite green while the job
-    published the Go image and then proved the PYTHON one anonymously pullable.
-    Both packages have separate visibility settings and the Go one has never
-    published, so that is precisely the case the step exists to catch.
+    `ref` at another package's expression left this suite green while the job
+    published the Go image and then proved a DIFFERENT package anonymously
+    pullable. Packages have separate visibility settings, so a private one
+    hiding behind another's green proof is precisely the case the step exists
+    to catch.
     """
     bodies = step_bodies(text)
     missing = sorted(set(PROOF_STEP_PACKAGES) - set(bodies))
@@ -1507,8 +1383,8 @@ def test_each_anonymous_proof_inspects_ITS_OWN_package(text: str) -> None:
         other = [e for e in sorted(IMAGE_EXPRESSIONS) if e != expression]
         foreign = [e for e in other if e in body]
         assert not foreign, (
-            f"{step!r} names {foreign}, which belong to the other package. The "
-            "two are separate ghcr packages with separate visibility settings; "
+            f"{step!r} names {foreign}, which belong to another package. They "
+            "are separate ghcr packages with separate visibility settings; "
             "an instrument proved honest about one has not been proved honest "
             "about the other."
         )
@@ -1523,7 +1399,7 @@ def test_each_anonymous_proof_inspects_ITS_OWN_package(text: str) -> None:
         )
 
 
-def test_both_image_controls_REFUSE_on_a_non_empty_data_directory(text: str) -> None:
+def test_the_pod_control_REFUSES_on_a_non_empty_data_directory(text: str) -> None:
     """🔴 THE CONTROL THAT MATTERS MOST HERE, AND IT WAS PINNED BY NOTHING.
 
     This repository is PUBLIC and this workflow pushes to a PUBLIC registry. A
@@ -1531,7 +1407,7 @@ def test_both_image_controls_REFUSE_on_a_non_empty_data_directory(text: str) -> 
     the exact class `tests/leakscan.py` exists to stop, one step past its reach,
     because the leak gate reads the TREE and this reads the ARTEFACT.
 
-    MEASURED: deleting the whole block from either pod's control left the suite
+    MEASURED: deleting the whole block from a pod's control left the suite
     16/16 green. The nearby `assert "EMPTY" in go` was not coverage — it is
     satisfied by the refusal text `the route ledger is EMPTY`, a word a
     different feature of the same step spells.
@@ -1540,7 +1416,9 @@ def test_both_image_controls_REFUSE_on_a_non_empty_data_directory(text: str) -> 
     nothing reading it is a step that runs the measurement and publishes anyway.
     """
     blocks = step_blocks(text)
-    for step in IMAGE_CONTROL_STEPS:
+    # ⚠ ONE STEP NOW: the retired Python pod's control carried the same block and
+    # was the second member. The UI image has no `/data` and no such block.
+    for step in (GO_CONTROL_STEP,):
         assert step in blocks, (
             f"the control step {step!r} is gone; the file's steps are "
             f"{sorted(blocks)}"
@@ -1585,9 +1463,13 @@ def test_no_control_step_can_REFUSE_and_exit_ZERO(text: str) -> None:
     failure it caught. A sweep for those two characters would go red on it, and
     a guard that reds on a sentence nobody should change trains its reader to
     edit the sentence.
+
+    ⚠ EVERY PINNED CONTROL AND PROOF STEP, THE UI LEG'S INCLUDED. This loop used
+    to name the two pods' controls and proofs and nothing else, so the UI leg's
+    two refusing steps could have exited 0 with this test green.
     """
     blocks = step_blocks(text)
-    for step in IMAGE_CONTROL_STEPS + (PYTHON_PROOF_STEP, GO_PROOF_STEP):
+    for step in sorted(PINNED_CONTROL_STEPS):
         assert step in blocks, f"the step {step!r} is gone"
         codes = exit_statements(blocks[step])
         # The positive control: a step with no `exit` at all cannot violate the
@@ -1642,10 +1524,10 @@ def test_no_control_step_can_REFUSE_and_exit_ZERO(text: str) -> None:
 # 🔴 SO TWO GUARDS, AND THEY ARE DIFFERENT CLAIMS. The LEDGER below is
 # structural: every reader stage of every pipeline in the file, by equality, so
 # a new reader is a decision somebody makes rather than a line nobody reads. The
-# BEHAVIOURAL test runs the three proof steps' real shell against a stub
-# `skopeo` at two output sizes and two SIGPIPE dispositions. Neither implies the
-# other: the ledger cannot tell whether a listed reader really drains its input,
-# and the behavioural test only reaches the three steps it has a stub for.
+# BEHAVIOURAL test runs every proof step's real shell against a stub `skopeo` at
+# two output sizes and two SIGPIPE dispositions. Neither implies the other: the
+# ledger cannot tell whether a listed reader really drains its input, and the
+# behavioural test only reaches the proof steps it has a stub for.
 
 
 def pipeline_readers(block: str) -> list[str]:
@@ -1841,7 +1723,6 @@ def runnable_step(block: str, skopeo: Path) -> str:
     """
     values = {
         "steps.skopeo.outputs.bin": str(skopeo),
-        "steps.ref.outputs.image": f"{STUB_REGISTRY}/{STUB_OWNER}/{PACKAGE}",
         "steps.ref.outputs.image_go": f"{STUB_REGISTRY}/{STUB_OWNER}/{PACKAGE_GO}",
         "steps.ref.outputs.image_ui": f"{STUB_REGISTRY}/{STUB_OWNER}/{PACKAGE_UI}",
         "steps.ref.outputs.sha_tag": STUB_SHA_TAG,
@@ -1887,7 +1768,7 @@ def test_the_anonymous_proofs_survive_an_inspect_larger_than_a_pipe_buffer(
 
     ⚠ WHAT IT DOES NOT REACH: the registry, `--no-creds` (the stub ignores its
     flags — `test_every_inspect_is_anonymous` owns that), and any step other
-    than the three proofs.
+    than the proofs.
     """
     _, package = PROOF_STEP_PACKAGES[step]
     image = f"{STUB_REGISTRY}/{STUB_OWNER}/{package}"
@@ -2019,8 +1900,8 @@ def test_the_controls_can_fail() -> None:
     # 🔴 THE NEW EXTRACTORS, DRIVEN OVER THE HAZARD EACH EXISTS FOR.
     #
     # The package-set extractor must SEE a build that names only the Go output —
-    # the exact text a substring search for `…server-image` reads as "both are
-    # still built", because `server-image` is a prefix of `server-image-go`.
+    # text a substring search for `…server-image` (the retired Python pod's
+    # attribute) reads as present, because it is a prefix of `server-image-go`.
     go_only = "      - run: nix build .#packages.x86_64-linux.server-image-go --no-link\n"
     assert flake_packages_built(go_only) == {"server-image-go"}
     assert flake_packages_built(go_only) != PUBLISHED_FLAKE_PACKAGES
@@ -2028,6 +1909,11 @@ def test_the_controls_can_fail() -> None:
         "the naive substring search is satisfied by Go-only text — which is why "
         "the shipped guard compares a SET of names instead"
     )
+    # …and the retired attribute coming BACK is a distinct member, not absorbed
+    # by its longer sibling: the equality goes red on it.
+    retired = go_only + "      - run: nix build .#packages.x86_64-linux.server-image --no-link\n"
+    assert flake_packages_built(retired) == {"server-image", "server-image-go"}
+    assert flake_packages_built(retired) - PUBLISHED_FLAKE_PACKAGES == {"server-image"}
 
     # The skopeo-build extractor sees the shape that actually failed: a build of
     # the BARE multi-output attribute, whose output the step then appended to.
@@ -2112,7 +1998,7 @@ def test_the_controls_can_fail() -> None:
     # different answer from two images with two.
     one_control = (
         "      - run: skopeo inspect --no-creds "
-        f'"docker://${{{{ steps.ref.outputs.image }}}}:{ABSENT_TAG}"\n'
+        f'"docker://${{{{ steps.ref.outputs.image_go }}}}:{ABSENT_TAG}"\n'
     )
     assert len(absent_tag_inspects(one_control)) == 1
     assert len(absent_tag_inspects(one_control)) != len(IMAGE_EXPRESSIONS)
@@ -2158,8 +2044,8 @@ def test_the_controls_can_fail() -> None:
     # `absent_tag_inspects` cannot see, because it counts only the tags that must
     # NOT exist.
     assert proof_refs(
-        "ref='${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.sha_tag }}'"
-    ) == ["${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.sha_tag }}"]
+        "ref='${{ steps.ref.outputs.image_go }}:${{ steps.ref.outputs.sha_tag }}'"
+    ) == ["${{ steps.ref.outputs.image_go }}:${{ steps.ref.outputs.sha_tag }}"]
     assert proof_refs("skopeo inspect --no-creds \"docker://$ref\"") == []
 
     # The pipeline-reader extractor SEES each stage that reads from a `|`, stops
