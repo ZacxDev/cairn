@@ -753,7 +753,16 @@ jobs:
           # (+6 net in `tests/test_memeval_harness.py`, now 89, after removing the judge_ok tests) and the
           # world file's refusal/opt-in case (now 18). Measured 3063 with `pytest tests -p no:randomly
           # --collect-only -q`, so `FLOOR = m = 3063`.
-          FLOOR = 3063
+          # ⚠ 3063 -> 881, THE FIRST LARGE MOVE DOWN, AND IT IS THE PYTHON ORACLE'S RETIREMENT: every
+          # Python test whose subject was the deleted client, `lib/` or `server/server.py` went with
+          # them (the store-API, CLI, write, instances, doctor, read-store/recall/resolver suites,
+          # the parity and dual-run harness ledgers, among others), the conformance suite lost its
+          # oracle-booting tests, and the Go-facing halves were SPLIT into new files rather than
+          # dropped (`test_seed.py`, `test_server_deployment_defaults.py`,
+          # `test_cpython_re_folding_runes.py`). The per-item record is
+          # `claudedocs/plan-cairn-v1-event-log.md` §6.2. Measured 881 with
+          # `python3 -m pytest tests -p no:randomly --collect-only -q`, so `FLOOR = m = 881`.
+          FLOOR = 881
           t = ET.parse("/tmp/r.xml").getroot()
           suites = [t] if t.tag == "testsuite" else list(t)
           ran = sum(int(s.get("tests", 0)) for s in suites)
