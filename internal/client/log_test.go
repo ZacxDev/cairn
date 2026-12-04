@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -49,9 +51,17 @@ func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcr
 			Cwd: "/work/alpha", Snippet: "Bash ls"},
 		{Root: transcriptStubSession, Stream: "subagent:a1", Seq: 3, Class: transcript.AgentPrompt, Snippet: "the parent's prompt"},
 	}
+	if logStubRepoCwds != nil {
+		all = nil
+		for i, cwd := range logStubRepoCwds {
+			all = append(all, transcript.IndexHit{Root: transcriptStubSession, Stream: "main", Seq: int64(i + 1), At: logT0,
+				Class: transcript.HumanText, Cwd: cwd, Snippet: "zircon at " + cwd})
+		}
+	}
 	var out []transcript.IndexHit
 	for _, h := range all {
-		if q.Session == "" || h.Root == q.Session {
+		if (q.Session == "" || h.Root == q.Session) && strings.HasPrefix(h.Cwd, q.Cwd) &&
+			(len(q.CwdUnder) == 0 || transcriptwire.CwdUnderAny(h.Cwd, q.CwdUnder)) {
 			out = append(out, h)
 		}
 	}
@@ -66,12 +76,32 @@ func (logStubIndex) Sessions(_ context.Context, q transcript.IndexList) ([]trans
 	if q.Offset > 0 {
 		return nil, nil
 	}
-	return []transcript.IndexSession{
+	all := []transcript.IndexSession{
 		{Root: "s-cli-99", Runtime: "claude", FirstPrompt: "never stored"},
 		{Root: transcriptStubSession, Runtime: "claude", Host: "host-a", Cwd: "/work/alpha", FirstAt: logT0, LastAt: logT0.Add(time.Hour),
 			FirstPrompt: "please look at the synthetic\nledger " + strings.Repeat("and more ", 20)},
-	}, nil
+	}
+	if logStubRepoCwds != nil {
+		all = nil
+		// A short prompt per row (`prompt <n>`, n from 1): a list row cuts the prompt at 80 characters,
+		// and a temporary directory's path is longer than that.
+		for i, cwd := range logStubRepoCwds {
+			all = append(all, transcript.IndexSession{Root: transcriptStubSession, Runtime: "claude", Cwd: cwd, FirstAt: logT0,
+				LastAt: logT0, FirstPrompt: "prompt " + strconv.Itoa(i+1)})
+		}
+	}
+	var out []transcript.IndexSession
+	for _, r := range all {
+		if strings.HasPrefix(r.Cwd, q.Cwd) && (len(q.CwdUnder) == 0 || transcriptwire.CwdUnderAny(r.Cwd, q.CwdUnder)) {
+			out = append(out, r)
+		}
+	}
+	return out, nil
 }
+
+// logStubRepoCwds, when set, replaces the stub's hits and rows with one per directory, all of the
+// stored session — so a repo-scope test chooses which working directories the index holds.
+var logStubRepoCwds []string
 
 // TestTheLogVerbPrintsTheContractFormat — each action's output, byte for byte: a search hit per block
 // (`<session> #<seq>  <ts>  <role>/<kind>[:tool]  cwd=<cwd>`, `  stream=` outside `main`, the snippet
@@ -134,9 +164,15 @@ func TestTheLogVerbPrintsTheContractFormat(t *testing.T) {
 			"#1  " + transcriptStubRecords[0] + "\n#2  " + transcriptStubRecords[1] + "\n#3  " + transcriptStubRecords[2] + "\n"},
 		{[]string{"log", "read", "s-cli-01", "--from", "9"}, "no records in that range\n"},
 	} {
-		code, out, stderr := runCLI(t, tc.argv...)
-		if code != ExitOK || out != tc.want || stderr != "" {
-			t.Errorf("%v: exit %d\nstdout %q\nwant   %q\nstderr %q", tc.argv, code, out, tc.want, stderr)
+		// The FORMAT is what this test pins, over every session the stub holds: list and search widen
+		// with --all-repos (the default repo scope has its own tests), and say so on stderr.
+		argv, wantErr := tc.argv, ""
+		if tc.argv[1] != "read" {
+			argv, wantErr = append(slices.Clone(tc.argv), "--all-repos"), "cairn: sessions=all-repos\n"
+		}
+		code, out, stderr := runCLI(t, argv...)
+		if code != ExitOK || out != tc.want || stderr != wantErr {
+			t.Errorf("%v: exit %d\nstdout %q\nwant   %q\nstderr %q", argv, code, out, tc.want, stderr)
 		}
 	}
 	_ = stub
@@ -195,8 +231,8 @@ func TestTheLogVerbsExitsAreTheReadBucket(t *testing.T) {
 		"a flag read takes, on list":     {[]string{"log", "list", "--from", "1"}, ExitUsage, false, "does not take --from"},
 		"a flag search takes, on read":   {[]string{"log", "read", "s-cli-01", "--from", "1", "--cwd", "/x"}, ExitUsage, false, "does not take --cwd"},
 		"three positionals":              {[]string{"log", "search", "a", "b"}, ExitUsage, false, ""},
-		"the listener's 400":             {[]string{"log", "search", "zircon", "--limit", "99"}, ExitUsage, true, "limit"},
-		"a session never stored":         {[]string{"log", "search", "zircon", "--session", "s-cli-99"}, ExitUnreachableNoCache, true, "not-found"},
+		"the listener's 400":             {[]string{"log", "search", "zircon", "--limit", "99", "--all-repos"}, ExitUsage, true, "limit"},
+		"a session never stored":         {[]string{"log", "search", "zircon", "--session", "s-cli-99", "--all-repos"}, ExitUnreachableNoCache, true, "not-found"},
 		"read of a session never stored": {[]string{"log", "read", "s-cli-99", "--from", "1"}, ExitUnreachableNoCache, true, "not-found"},
 	} {
 		before := stub.count()
@@ -211,7 +247,7 @@ func TestTheLogVerbsExitsAreTheReadBucket(t *testing.T) {
 	stub.mu.Lock()
 	stub.logStore = nil
 	stub.mu.Unlock()
-	code, _, stderr := runCLI(t, "log", "search", "zircon")
+	code, _, stderr := runCLI(t, "log", "search", "zircon", "--all-repos")
 	if code != ExitUnreachableNoCache || !strings.Contains(stderr, "does not serve transcript search") {
 		t.Errorf("a listener without search: exit %d, stderr %q", code, stderr)
 	}
@@ -248,15 +284,15 @@ var _ = transcriptwire.LogHit{}
 // that what was refused is not what it wrote; a refused plain query prints no such line.
 func TestARefusedTranslatedSearchSaysWhatItSearchedBeforeTheError(t *testing.T) {
 	transcriptHost(t)
-	code, out, stderr := runCLI(t, "log", "search", "too broad$")
-	lines := strings.Split(stderr, "\n")
+	code, out, stderr := runCLI(t, "log", "search", "too broad$", "--all-repos")
+	lines := strings.Split(strings.TrimPrefix(stderr, "cairn: sessions=all-repos\n"), "\n")
 	if code != ExitUsage || out != "" || len(lines) < 2 ||
 		lines[0] != "(searched as: too broad — regex syntax is not supported; this is full-text search)" ||
 		!strings.HasPrefix(lines[1], "cairn: log: the listener refused the request") {
 		t.Errorf("a refused translated search: exit %d, stdout %q\nstderr %q", code, out, stderr)
 	}
-	code, _, stderr = runCLI(t, "log", "search", "too broad")
-	if code != ExitUsage || strings.Contains(stderr, "searched as") || !strings.HasPrefix(stderr, "cairn: log: the listener refused") {
+	code, _, stderr = runCLI(t, "log", "search", "too broad", "--all-repos")
+	if code != ExitUsage || strings.Contains(stderr, "searched as") || !strings.HasPrefix(stderr, "cairn: sessions=all-repos\ncairn: log: the listener refused") {
 		t.Errorf("a refused plain search: exit %d, stderr %q", code, stderr)
 	}
 }

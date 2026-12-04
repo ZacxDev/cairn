@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -533,6 +534,11 @@ func TestTheSearchParametersAreBounded(t *testing.T) {
 		"until the same day":   {"list", url.Values{"since": {"2000-01-03"}, "until": {"2000-01-03"}}, ""},
 		"until not after":      {"list", url.Values{"since": {"2000-01-03T00:00:00Z"}, "until": {"2000-01-03T00:00:00Z"}}, "until"},
 		"a cwd too long":       {"list", url.Values{"cwd": {strings.Repeat("/", MaxCwdBytes+1)}}, "cwd"},
+		"cwd_under, relative":  {"list", url.Values{"cwd_under": {"/w/a", "w/b"}}, "cwd_under"},
+		"cwd_under, empty":     {"list", url.Values{"cwd_under": {""}}, "cwd_under"},
+		"cwd_under too long":   {"list", url.Values{"cwd_under": {"/" + strings.Repeat("x", MaxCwdBytes)}}, "cwd_under"},
+		"cwd_under too many":   {"list", url.Values{"cwd_under": slices.Repeat([]string{"/w"}, transcriptwire.MaxCwdUnder+1)}, "cwd_under"},
+		"cwd_under at the cap": {"search", url.Values{"q": {"a"}, "cwd_under": slices.Repeat([]string{"/w"}, transcriptwire.MaxCwdUnder)}, ""},
 	} {
 		_, err := ParseLogQuery(tc.route, tc.q)
 		var qe *QueryError
@@ -578,6 +584,51 @@ func TestASearchAnswerIsBounded(t *testing.T) {
 				t.Errorf("a snippet of %d bytes (valid UTF-8: %v), text_bytes %d", len(h.Snippet), utf8Valid(h.Snippet), h.TextBytes)
 			}
 		}
+	}
+}
+
+// TestCwdUnderKeepsOnlyThoseDirectoriesAndIsEchoed — `cwd_under` (what `cairn log`'s default repo scope
+// sends, one value per worktree) keeps a session whose cwd IS a named directory or lies below one, drops
+// a SIBLING whose name merely starts the same, and the answer echoes the filter — the echo is what lets
+// the client tell this listener from an older one that ignores the parameter. RED before the parameter:
+// every session was served and there was no echo.
+func TestCwdUnderKeepsOnlyThoseDirectoriesAndIsEchoed(t *testing.T) {
+	a := transcripttest.Open(t)
+	_, x, s := newIdx(t, a)
+	roots := map[string]string{"s-idx-main": "/w/repo", "s-idx-wt": "/w/repo-wt/sub", "s-idx-sib": "/w/repo-other"}
+	for root, cwd := range roots {
+		transcripttest.Append(t, a, transcripttest.Session{Root: root, Owner: idxOwner}, "main", []string{
+			`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"` + cwd + `","message":{"role":"user","content":"zircon"}}`})
+	}
+	indexAll(t, x, s, []string{"s-idx-main", "s-idx-wt", "s-idx-sib"})
+	under := url.Values{"cwd_under": {"/w/repo", "/w/repo-wt"}}
+	sessionsOf := func(body string) []string {
+		var b struct {
+			Hits     []struct{ Session string } `json:"hits"`
+			Sessions []struct{ Session string } `json:"sessions"`
+			CwdUnder []string                   `json:"cwd_under"`
+		}
+		if err := json.Unmarshal([]byte(body), &b); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, h := range append(b.Hits, b.Sessions...) {
+			out = append(out, h.Session)
+		}
+		slices.Sort(out)
+		return append(out, "echo="+strings.Join(b.CwdUnder, ","))
+	}
+	want := []string{"s-idx-main", "s-idx-wt", "echo=/w/repo,/w/repo-wt"}
+	q := url.Values{"q": {"zircon"}, "cwd_under": under["cwd_under"]}
+	if code, body := searchAnswer(t, s, q); code != 200 || !slices.Equal(sessionsOf(body), want) {
+		t.Errorf("search under %v: %d %v, want %v", under, code, sessionsOf(body), want)
+	}
+	if code, body := listAnswer(t, s, under); code != 200 || !slices.Equal(sessionsOf(body), want) {
+		t.Errorf("list under %v: %d %v, want %v", under, code, sessionsOf(body), want)
+	}
+	// The control: without the parameter all three are served, and nothing is echoed.
+	if _, body := listAnswer(t, s, url.Values{}); !slices.Equal(sessionsOf(body), []string{"s-idx-main", "s-idx-sib", "s-idx-wt", "echo="}) {
+		t.Errorf("CONTROL: an unfiltered list is %v", sessionsOf(body))
 	}
 }
 

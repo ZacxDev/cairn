@@ -89,6 +89,9 @@ type LogQuery struct {
 	TranslatedFrom string
 	// Session keeps one session; Cwd keeps sessions whose working directory starts with it.
 	Session, Cwd string
+	// CwdUnder keeps sessions whose working directory is, or lies below, one of its directories
+	// ([transcriptwire.CwdUnderAny]); empty keeps every directory. The answer echoes it.
+	CwdUnder []string
 	// Since is inclusive and Until EXCLUSIVE; a date-only `until` is the END of that day.
 	Since, Until time.Time
 	Limit        int
@@ -146,6 +149,17 @@ func ParseLogQuery(route string, q url.Values) (LogQuery, error) {
 	lq.Cwd = q.Get(transcriptwire.ParamCwd)
 	if len(lq.Cwd) > MaxCwdBytes {
 		return lq, &QueryError{transcriptwire.ParamCwd, fmt.Sprintf("is longer than %d bytes", MaxCwdBytes)}
+	}
+	if under := q[transcriptwire.ParamCwdUnder]; len(under) > 0 {
+		if len(under) > transcriptwire.MaxCwdUnder {
+			return lq, &QueryError{transcriptwire.ParamCwdUnder, fmt.Sprintf("is given more than %d times", transcriptwire.MaxCwdUnder)}
+		}
+		for _, d := range under {
+			if !strings.HasPrefix(d, "/") || len(d) > MaxCwdBytes {
+				return lq, &QueryError{transcriptwire.ParamCwdUnder, fmt.Sprintf("must be an absolute path of at most %d bytes", MaxCwdBytes)}
+			}
+		}
+		lq.CwdUnder = under
 	}
 	if lq.Since, err = parseWhen(transcriptwire.ParamSince, q.Get(transcriptwire.ParamSince), false); err != nil {
 		return lq, err
@@ -240,7 +254,7 @@ func (v *visibility) named(session string) error {
 // Search is the search route's answer for `viewer`: hits over the sessions it uploaded, each one's
 // session re-checked through [Store.View], best first, at most `lq.Limit`.
 func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcriptwire.LogSearchBody, error) {
-	out := transcriptwire.LogSearchBody{Hits: []transcriptwire.LogHit{}}
+	out := transcriptwire.LogSearchBody{Hits: []transcriptwire.LogHit{}, CwdUnder: lq.CwdUnder}
 	if !s.LogEnabled() {
 		return out, errUnseen
 	}
@@ -255,7 +269,7 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 	var hits []IndexHit
 	for i := 0; i < searchPages && len(hits) <= lq.Limit; i++ {
 		res, err := s.index.Search(ctx, IndexSearch{Owner: viewer.uploaderKey(), Query: lq.Query, Session: lq.Session,
-			Cwd: lq.Cwd, Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
+			Cwd: lq.Cwd, CwdUnder: lq.CwdUnder, Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
 		if err != nil {
 			return out, err
 		}
@@ -294,7 +308,7 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 // ListSessions is the list route's answer for `viewer`: the sessions it uploaded, each re-checked
 // through [Store.View], newest first, at most `lq.Limit`.
 func (s *Store) ListSessions(ctx context.Context, viewer Viewer, lq LogQuery) (transcriptwire.LogListBody, error) {
-	out := transcriptwire.LogListBody{Sessions: []transcriptwire.LogSession{}}
+	out := transcriptwire.LogListBody{Sessions: []transcriptwire.LogSession{}, CwdUnder: lq.CwdUnder}
 	if !s.LogEnabled() {
 		return out, errUnseen
 	}
@@ -306,7 +320,7 @@ func (s *Store) ListSessions(ctx context.Context, viewer Viewer, lq LogQuery) (t
 	var rows []IndexSession
 	for i := 0; i < searchPages && len(rows) <= lq.Limit; i++ {
 		got, err := s.index.Sessions(ctx, IndexList{Owner: viewer.uploaderKey(), Session: lq.Session, Cwd: lq.Cwd,
-			Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
+			CwdUnder: lq.CwdUnder, Since: lq.Since, Until: lq.Until, Limit: page, Offset: i * page})
 		if err != nil {
 			return out, err
 		}

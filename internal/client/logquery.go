@@ -65,15 +65,15 @@ var logQueryNotes = func() string {
 }()
 
 // logQueryPath is the SQL route's path for `log query SQL`, decided from the command line alone.
-func logQueryPath(usage func(string, ...any) (string, int), opts Options) (string, int) {
+func logQueryPath(opts Options) (string, string) {
 	if strings.TrimSpace(opts.Query) == "" {
-		return usage("SQL is required (cairn log query \"SELECT …\")")
+		return "", "SQL is required (cairn log query \"SELECT …\")"
 	}
 	q := url.Values{transcriptwire.ParamSQL: {opts.Query}}
 	if opts.Limit != nil {
 		q.Set(transcriptwire.ParamLimit, strconv.Itoa(*opts.Limit))
 	}
-	return transcriptwire.LogPathPrefix + transcriptwire.RouteLogQuery + "?" + q.Encode(), ExitOK
+	return transcriptwire.LogPathPrefix + transcriptwire.RouteLogQuery + "?" + q.Encode(), ""
 }
 
 // logQueryAnswer turns the listener's answer into output and an exit code.

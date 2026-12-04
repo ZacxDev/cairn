@@ -263,8 +263,18 @@ func TestSearchAndListFilterAndPage(t *testing.T) {
 		"one session":          {transcript.IndexSearch{Session: "s-pgidx-f2"}, 1},
 		"a cwd prefix":         {transcript.IndexSearch{Cwd: "/other"}, 3},
 		"a prefix, not a LIKE": {transcript.IndexSearch{Cwd: "/work/s-pgidx-f_"}, 0},
-		"since (inclusive)":    {transcript.IndexSearch{Since: pgT0.Add(2 * time.Hour)}, 4},
-		"until (exclusive)":    {transcript.IndexSearch{Until: pgT0.Add(2 * time.Hour)}, 2},
+		// `cwd_under` (`cairn log`'s default repo scope): the directory itself or below it, at a
+		// path-component boundary, any of several, never a string prefix and never a LIKE —
+		// `transcriptwire.CwdUnderAny`'s cases, here measured in SQL.
+		"under a parent":                 {transcript.IndexSearch{CwdUnder: []string{"/other"}}, 3},
+		"under, the dir itself":          {transcript.IndexSearch{CwdUnder: []string{"/other/place"}}, 3},
+		"under, a trailing slash":        {transcript.IndexSearch{CwdUnder: []string{"/other/place/"}}, 3},
+		"under is not a string prefix":   {transcript.IndexSearch{CwdUnder: []string{"/other/pla"}}, 0},
+		"under is not a LIKE":            {transcript.IndexSearch{CwdUnder: []string{"/work/s-pgidx-f_"}}, 0},
+		"under any of several":           {transcript.IndexSearch{CwdUnder: []string{"/work/s-pgidx-f0", "/nowhere", "/work/s-pgidx-f2"}}, 2},
+		"under, with a cwd prefix (AND)": {transcript.IndexSearch{Cwd: "/work", CwdUnder: []string{"/other"}}, 0},
+		"since (inclusive)":              {transcript.IndexSearch{Since: pgT0.Add(2 * time.Hour)}, 4},
+		"until (exclusive)":              {transcript.IndexSearch{Until: pgT0.Add(2 * time.Hour)}, 2},
 	} {
 		if got := n(tc.q); got != tc.want {
 			t.Errorf("%s: %d hits, want %d", name, got, tc.want)
@@ -283,6 +293,20 @@ func TestSearchAndListFilterAndPage(t *testing.T) {
 	sessions, err := ix.Sessions(ctx, transcript.IndexList{Owner: pgOwnerA, Limit: 50, Until: pgT0.Add(3 * time.Hour)})
 	if err != nil || len(sessions) != 3 || sessions[0].Root != "s-pgidx-f2" {
 		t.Errorf("sessions before 03:00 are %v (%v), want three, newest (f2) first", sessions, err)
+	}
+	for name, tc := range map[string]struct {
+		under []string
+		want  int
+	}{
+		"none":            {nil, 6},
+		"a parent":        {[]string{"/other"}, 3},
+		"a string prefix": {[]string{"/other/pla"}, 0},
+		"two dirs":        {[]string{"/work/s-pgidx-f1", "/other/place"}, 4},
+	} {
+		got, err := ix.Sessions(ctx, transcript.IndexList{Owner: pgOwnerA, Limit: 50, CwdUnder: tc.under})
+		if err != nil || len(got) != tc.want {
+			t.Errorf("%s: sessions under %q: %d (%v), want %d", name, tc.under, len(got), err, tc.want)
+		}
 	}
 	if other, _ := ix.Sessions(ctx, transcript.IndexList{Owner: pgOwnerB, Limit: 50}); len(other) != 0 {
 		t.Errorf("owner B lists %d of owner A's sessions", len(other))

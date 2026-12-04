@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +22,8 @@ import (
 // `claudedocs/plan-cairn-v1-event-log.md`), Go-only and declared (the `log` row of
 // `tests/testlib/capability_ledger.LEDGER`, `flake.nix`'s `want-go-only-verbs.txt`).
 //
-//	cairn log list   [--since DATE] [--until DATE] [--cwd PREFIX] [--limit N] [--session ID]
-//	cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX] [--session ID] [--limit N]
+//	cairn log list   [--since DATE] [--until DATE] [--cwd PREFIX | --all-repos] [--limit N] [--session ID]
+//	cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX | --all-repos] [--session ID] [--limit N]
 //	cairn log read   SESSION --from SEQ [--to SEQ] [--stream S]
 //	cairn log read   SESSION --around SEQ [--context N] [--stream S]
 //	cairn log query  SQL [--limit N] [--json]   (Phase 2: `logquery.go`)
@@ -39,13 +40,26 @@ import (
 // and one record can be megabytes.
 //
 // 🔴 IT TALKS TO `cairn-ui`'S CLIENT LISTENER with the agent's own credential, `transcript`'s way and
-// through its routing (`--scope`/`--repo` only pick the instance). `read` IS the `transcript records`
+// through its routing (`--scope`/`--repo` pick the instance). `read` IS the `transcript records`
 // route (`view=raw`), so a window around a hit is the stored bytes.
+//
+// 🔴 `list` AND `search` COVER THE CURRENT REPO'S SESSIONS BY DEFAULT (operator decision). One instance
+// holds every repo's transcripts, client work included, and whatever a search prints lands in the
+// calling session's own transcript — which is captured too. So the default is the sessions whose cwd
+// is, or lies below, a worktree of the repo `--repo` (default: the working directory) is in, sent as
+// one `cwd_under` per worktree ([RepoWorktrees] says why not a prefix). `--cwd PREFIX` replaces it;
+// `--all-repos` removes it; the two together are a usage error. Outside a git repo with neither, the
+// verb REFUSES (exit 2) rather than search everything. `read SESSION` names its session and is
+// unscoped. Which sessions were covered is the stderr line `cairn: sessions=…` ([logScope]).
+// The scoped request is a POST with a form body (hundreds of worktrees overflow a proxied request
+// line); a listener older than that answers 405, which is 3. The listener echoes `cwd_under`; an
+// answer without the echo is a listener that ignored the filter, and is refused unprinted (3), as is
+// one naming a session outside it (5).
 //
 // Exits — `transcript`'s, no new code: 0 served (an empty answer included); 2 usage, and the
 // listener's 400; 3 nothing was read — unreachable, unconfigured, the credential refused, the one
-// `not-found` (a session this credential cannot read, or none such: ONE answer), or an instance that
-// does not serve search; 5 any other answer; 11 unrouted.
+// `not-found` (a session this credential cannot read, or none such: ONE answer), an instance that
+// does not serve search, or one that ignored the repo filter; 5 any other answer; 11 unrouted.
 
 // logActions is the closed action set.
 var logActions = []string{"list", "search", "read", "query"}
@@ -57,8 +71,8 @@ var logOnlyFlags = map[string]bool{
 
 // logActionFlags is which flags each action takes; another action's flag is refused at exit 2.
 var logActionFlags = map[string][]string{
-	"list":   {"--since", "--until", "--cwd", "--limit", "--session"},
-	"search": {"--since", "--until", "--cwd", "--limit", "--session"},
+	"list":   {"--since", "--until", "--cwd", "--all-repos", "--limit", "--session"},
+	"search": {"--since", "--until", "--cwd", "--all-repos", "--limit", "--session"},
 	"read":   {"--from", "--to", "--around", "--context", "--stream"},
 	"query":  {"--limit", "--json"},
 }
@@ -90,6 +104,12 @@ func logVerbFlags() []string {
 }
 
 var logNotes = logQuerySyntax + "\n" +
+	"\n" +
+	"SESSIONS COVERED — list and search cover THIS REPO's sessions by default: those whose cwd is, or is\n" +
+	"below, a worktree of the git repo --repo names (default: the working directory). --cwd PREFIX covers\n" +
+	"sessions whose cwd starts with PREFIX instead; --all-repos covers every repo's (not with --cwd).\n" +
+	"Outside a git repo, give one of them. stderr says what was covered:\n" +
+	"  cairn: sessions=repo:<main worktree> worktrees=<N> | sessions=cwd:<PREFIX> | sessions=all-repos\n" +
 	"\n" +
 	"Actions (the first positional):\n" +
 	"  list            your stored sessions, newest first: id, first and last time, cwd, first prompt\n" +
@@ -139,7 +159,7 @@ func Log(env Env, opts Options) (int, error) {
 		fmt.Fprintln(env.Stderr, "cairn: log: "+bad)
 		return ExitUsage, nil
 	}
-	path, code := logRequestPath(env, action, opts)
+	path, scope, code := logRequestPath(env, action, opts)
 	if code != ExitOK {
 		return code, nil
 	}
@@ -164,7 +184,17 @@ func Log(env Env, opts Options) (int, error) {
 	if label != "" {
 		fmt.Fprintf(env.Stderr, "cairn: instance=%s\n", label)
 	}
-	a := transcriptRequest(cfg, path, transcriptTimeout(opts.Timeout))
+	if scope.line != "" {
+		fmt.Fprintln(env.Stderr, scope.line)
+	}
+	// The repo scope travels as a POST form: one `cwd_under` per worktree is tens of KiB on a repo
+	// with hundreds of worktrees, past what a proxy in front of the listener takes in a request line.
+	method, form := http.MethodGet, ""
+	if len(scope.under) > 0 {
+		path, form, _ = strings.Cut(path, "?")
+		method = http.MethodPost
+	}
+	a := transcriptDo(cfg, method, path, form, transcriptTimeout(opts.Timeout))
 	if action == "query" {
 		return logQueryAnswer(env, cfg, a, opts.JSON, alias), nil
 	}
@@ -176,6 +206,10 @@ func Log(env Env, opts Options) (int, error) {
 		fmt.Fprintf(env.Stderr, "🔴 cairn: log: %s answered HTTP %d and the body could not be read: %v\n", cfg.URL, a.status, a.err)
 		return ExitCorrupt, nil
 	case a.status == http.StatusOK:
+		if code, why := scope.breach(a.body); code != ExitOK {
+			fmt.Fprintf(env.Stderr, "🔴 cairn: log: nothing was printed — %s %s\n", cfg.URL, why)
+			return code, nil
+		}
 		var out bytes.Buffer
 		if err := renderLog(&out, action, a.body); err != nil {
 			fmt.Fprintf(env.Stderr, "🔴 cairn: log: %s answered a body this client cannot read: %v\n", cfg.URL, err)
@@ -205,6 +239,10 @@ func Log(env Env, opts Options) (int, error) {
 		}
 		fmt.Fprintf(env.Stderr, "cairn: log: the listener refused the request%s\n", oneLineSuffix(a.body))
 		return ExitUsage, nil
+	case a.status == http.StatusMethodNotAllowed && method == http.MethodPost:
+		fmt.Fprintf(env.Stderr, "🔴 cairn: log: nothing was read — %s does not take the repo filter (a cairn-ui older than "+
+			"this client); upgrade it, or pass --cwd PREFIX or --all-repos\n", cfg.URL)
+		return ExitUnreachableNoCache, nil
 	case a.status == http.StatusUnauthorized:
 		fmt.Fprintf(env.Stderr, "🔴 cairn: log: nothing was read — %s refused the credential in %s (HTTP 401; or this "+
 			"host is locked out by earlier failures, up to 15 min)\n", cfg.URL, EnvUIToken)
@@ -214,12 +252,109 @@ func Log(env Env, opts Options) (int, error) {
 	return ExitCorrupt, nil
 }
 
-// logRequestPath is the listener path one action asks, decided from the command line alone — or a
-// usage exit, already explained on stderr.
-func logRequestPath(env Env, action string, opts Options) (string, int) {
-	usage := func(format string, a ...any) (string, int) {
-		fmt.Fprintf(env.Stderr, "cairn: log "+action+": "+format+"\n", a...)
-		return "", ExitUsage
+// logScope is which sessions a `list` or `search` covers: `under` is the repo's worktree directories
+// sent as `cwd_under` (the default; empty for `--cwd` and `--all-repos`), `line` what stderr says.
+// The zero value is `read`'s: no line, nothing to check.
+type logScope struct {
+	under []string
+	line  string
+}
+
+// resolveLogScope decides a list's or search's [logScope] from the command line and the working tree,
+// or the usage sentence refusing it.
+func resolveLogScope(opts Options) (logScope, string) {
+	prefix, hasCwd := opts.LogParams["--cwd"]
+	switch {
+	case opts.AllRepos && hasCwd:
+		return logScope{}, "--all-repos and --cwd are two different scopes; give one (--cwd PREFIX covers one " +
+			"directory prefix, --all-repos every repo's sessions)"
+	case opts.AllRepos:
+		return logScope{line: "cairn: sessions=all-repos"}, ""
+	case hasCwd:
+		return logScope{line: "cairn: sessions=cwd:" + prefix}, ""
+	}
+	dirs, err := RepoWorktrees(opts.Repo)
+	if err != nil {
+		where := opts.Repo
+		if abs, aerr := filepath.Abs(where); aerr == nil {
+			where = abs
+		}
+		return logScope{}, fmt.Sprintf("list and search cover the current git repo's sessions by default, and %s "+
+			"is not in one (%v). Pass --cwd PREFIX for the sessions under one directory, or --all-repos for "+
+			"every repo's sessions", store.PyRepr(where), err)
+	}
+	// A worktree inside another (`<repo>/.claude/worktrees/x`) is already covered by it: only the
+	// outermost directories are sent, which keeps a repo with hundreds of nested worktrees small.
+	var under []string
+	for _, d := range dirs {
+		covered := slices.Contains(under, d)
+		for _, o := range dirs {
+			covered = covered || (o != d && transcriptwire.CwdUnderAny(d, []string{o}))
+		}
+		if !covered {
+			under = append(under, d)
+		}
+	}
+	if len(under) > transcriptwire.MaxCwdUnder {
+		return logScope{}, fmt.Sprintf("the repo has %d worktrees, more than the %d one request can name; pass "+
+			"--cwd PREFIX or --all-repos", len(under), transcriptwire.MaxCwdUnder)
+	}
+	return logScope{under: under, line: fmt.Sprintf("cairn: sessions=repo:%s worktrees=%d", dirs[0], len(dirs))}, ""
+}
+
+// breach checks a served list or search answer against the repo scope it asked for, BEFORE anything
+// is printed: (ExitOK, "") when it holds or none was asked. An answer that does not echo `cwd_under`
+// came from a listener that ignored it — every repo's sessions — and is 3 (nothing was read); one that
+// names a session outside the scope anyway is 5.
+func (s logScope) breach(body []byte) (int, string) {
+	if len(s.under) == 0 {
+		return ExitOK, ""
+	}
+	var b struct {
+		CwdUnder []string `json:"cwd_under"`
+		Hits     []struct {
+			Cwd string `json:"cwd"`
+		} `json:"hits"`
+		Sessions []struct {
+			Cwd string `json:"cwd"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(body, &b); err != nil {
+		return ExitCorrupt, "answered a body this client cannot read: " + err.Error()
+	}
+	if !slices.Equal(b.CwdUnder, s.under) {
+		return ExitUnreachableNoCache, "did not apply the repo filter it was sent (its answer does not echo `cwd_under`: " +
+			"a cairn-ui older than this client ignores it and answers every repo's sessions). Upgrade it, or pass " +
+			"--cwd PREFIX or --all-repos"
+	}
+	for _, h := range b.Hits {
+		if !transcriptwire.CwdUnderAny(h.Cwd, s.under) {
+			return ExitCorrupt, "answered a hit outside the repo filter (cwd=" + orDash(h.Cwd) + ")"
+		}
+	}
+	for _, r := range b.Sessions {
+		if !transcriptwire.CwdUnderAny(r.Cwd, s.under) {
+			return ExitCorrupt, "answered a session outside the repo filter (cwd=" + orDash(r.Cwd) + ")"
+		}
+	}
+	return ExitOK, ""
+}
+
+// logRequestPath is the listener path one action asks and, for list and search, the sessions it
+// covers — decided from the command line and the working tree — or a usage exit, already explained on
+// stderr.
+func logRequestPath(env Env, action string, opts Options) (string, logScope, int) {
+	path, scope, why := logRequest(action, opts)
+	if why != "" {
+		fmt.Fprintln(env.Stderr, "cairn: log "+action+": "+why)
+		return "", logScope{}, ExitUsage
+	}
+	return path, scope, ExitOK
+}
+
+func logRequest(action string, opts Options) (string, logScope, string) {
+	usage := func(format string, a ...any) (string, logScope, string) {
+		return "", logScope{}, fmt.Sprintf(format, a...)
 	}
 	if action == "read" {
 		session := opts.Query
@@ -274,11 +409,13 @@ func logRequestPath(env Env, action string, opts Options) (string, int) {
 		if stream := opts.TranscriptParams[transcriptwire.ParamStream]; len(stream) > 0 {
 			q.Set(transcriptwire.ParamStream, stream[0])
 		}
-		return transcriptwire.ClientPathPrefix + transcriptwire.RouteRecords + "?" + q.Encode(), ExitOK
+		return transcriptwire.ClientPathPrefix + transcriptwire.RouteRecords + "?" + q.Encode(), logScope{}, ""
 	}
 
 	if action == "query" {
-		return logQueryPath(usage, opts)
+		// UNSCOPED: `log query` is SQL over every session of the caller (a separate decision).
+		path, why := logQueryPath(opts)
+		return path, logScope{}, why
 	}
 	q := url.Values{}
 	switch action {
@@ -304,7 +441,14 @@ func logRequestPath(env Env, action string, opts Options) (string, int) {
 	if opts.Limit != nil {
 		q.Set(transcriptwire.ParamLimit, strconv.Itoa(*opts.Limit))
 	}
-	return transcriptwire.LogPathPrefix + action + "?" + q.Encode(), ExitOK
+	scope, why := resolveLogScope(opts)
+	if why != "" {
+		return usage("%s", why)
+	}
+	for _, dir := range scope.under {
+		q.Add(transcriptwire.ParamCwdUnder, dir)
+	}
+	return transcriptwire.LogPathPrefix + action + "?" + q.Encode(), scope, ""
 }
 
 // oneLineOf is `s` with every run of whitespace one space, cut to `n` characters with `…`.

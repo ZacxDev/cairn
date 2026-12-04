@@ -78,7 +78,39 @@ const (
 	ParamUntil = "until"
 	ParamCwd   = "cwd"
 	ParamLimit = "limit"
+	// ParamCwdUnder is REPEATED: it keeps sessions whose working directory IS one of its values or
+	// lies BELOW one (a path-component boundary, never a string prefix — `/w/repo` does not keep
+	// `/w/repo-other`). `cairn log`'s default repo scope sends one per worktree of the repo, as a
+	// POST form ([MaxLogFormBytes]): hundreds of worktrees do not fit a proxied request line.
+	ParamCwdUnder = "cwd_under"
 )
+
+// MaxCwdUnder bounds how many [ParamCwdUnder] values one request may carry; MaxLogFormBytes bounds a
+// POSTed search route's form-encoded body (`list` and `search` take the same parameters either way).
+const (
+	MaxCwdUnder     = 1024
+	MaxLogFormBytes = 1 << 20
+)
+
+// CwdUnderAny is THE ONE spelling of the [ParamCwdUnder] match: `cwd` equals a directory of `dirs`
+// (a trailing `/` on the directory ignored) or lies below one. An empty directory matches nothing;
+// `/` matches every absolute path. `internal/pgstore` states the same rule in SQL, and its Postgres
+// tier pins the two against each other's cases.
+func CwdUnderAny(cwd string, dirs []string) bool {
+	for _, d := range dirs {
+		if d == "" {
+			continue
+		}
+		base := d
+		for len(base) > 0 && base[len(base)-1] == '/' {
+			base = base[:len(base)-1]
+		}
+		if cwd == d || cwd == base || (len(cwd) > len(base) && cwd[:len(base)] == base && cwd[len(base)] == '/') {
+			return true
+		}
+	}
+	return false
+}
 
 // LogHit is one search hit: one indexed unit of a session the caller may read.
 type LogHit struct {
@@ -113,6 +145,10 @@ type LogSearchBody struct {
 	// Translated is set when the query held regex/grep syntax and was searched as its web-search
 	// translation instead. Absent when the query was searched as written.
 	Translated *LogTranslation `json:"translated,omitempty"`
+	// CwdUnder echoes the [ParamCwdUnder] values the answer was filtered by. A client that asked for
+	// that filter refuses an answer without the echo: a listener older than the parameter ignores it
+	// and answers EVERY directory's sessions.
+	CwdUnder []string `json:"cwd_under,omitempty"`
 }
 
 // TranslationHint is what a translated search tells its caller.
@@ -157,6 +193,8 @@ type LogSession struct {
 type LogListBody struct {
 	Sessions []LogSession `json:"sessions"`
 	More     bool         `json:"more"`
+	// CwdUnder is [LogSearchBody.CwdUnder]'s echo, for the same reason.
+	CwdUnder []string `json:"cwd_under,omitempty"`
 }
 
 // ---------------------------------------------------------------- the L2 SQL route

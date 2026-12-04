@@ -100,6 +100,9 @@ type IndexBatch struct {
 // IndexSearch is one search the index answers, for ONE owner's sessions (see [Store.Search]).
 type IndexSearch struct {
 	Owner, Query, Session, Cwd string
+	// CwdUnder keeps sessions whose cwd is, or lies below, one of its directories
+	// ([transcriptwire.CwdUnderAny]); empty keeps every directory.
+	CwdUnder []string
 	// Since and Until bound the unit's time: Since inclusive, Until EXCLUSIVE; zero is unbounded.
 	Since, Until  time.Time
 	Limit, Offset int
@@ -149,6 +152,8 @@ var (
 // IndexList is one listing the index answers, for ONE owner's sessions.
 type IndexList struct {
 	Owner, Session, Cwd string
+	// CwdUnder is [IndexSearch.CwdUnder].
+	CwdUnder []string
 	// Since and Until select sessions whose span reaches into [Since, Until).
 	Since, Until  time.Time
 	Limit, Offset int

@@ -256,9 +256,21 @@ func transcriptRoute(verb string, opts Options) (string, string, UIConfig, error
 // transcriptRequest is ONE bounded GET to the client listener with the agent credential —
 // [memoRequest]'s shape with a larger body bound, since a page or a tool range is up to a mebibyte.
 func transcriptRequest(cfg UIConfig, path string, timeout int) memoAnswer {
-	req, err := http.NewRequest(http.MethodGet, cfg.URL+path, nil)
+	return transcriptDo(cfg, http.MethodGet, path, "", timeout)
+}
+
+// transcriptDo is [transcriptRequest] with the method and, for a POST, a form-encoded body.
+func transcriptDo(cfg UIConfig, method, path, form string, timeout int) memoAnswer {
+	var body io.Reader
+	if method == http.MethodPost {
+		body = strings.NewReader(form)
+	}
+	req, err := http.NewRequest(method, cfg.URL+path, body)
 	if err != nil {
 		return memoAnswer{err: err}
+	}
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
 	applyStandardHeaders(req, cfg.Token)
 	resp, err := transcriptHTTPClient(timeout).Do(req)

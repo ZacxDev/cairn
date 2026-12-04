@@ -542,12 +542,17 @@ func Parse(argv []string) (Verb, Options, error) {
 		// token as its value; missing from the switch, it parses and sets nothing. Both leave
 		// a well-formed command line doing the wrong thing at exit 0.
 		needsValue := name != "--no-sync" && name != "--list" && name != "--all-scopes" &&
-			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline"
+			name != "--json" && name != "--check" && name != "--statuses" && name != "--outline" && name != "--all-repos"
 		if !needsValue {
 			if hasValue {
 				return verb, opts, usagef("cairn: %s takes no value", name)
 			}
+			if verb.Name == "log" {
+				opts.LogFlagsGiven = append(opts.LogFlagsGiven, name)
+			}
 			switch name {
+			case "--all-repos":
+				opts.AllRepos = true
 			case "--no-sync":
 				opts.NoSync = true
 			case "--list":

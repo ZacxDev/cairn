@@ -252,6 +252,15 @@ var searchAllTime = searchStep
 // settings are made — so a test can read them back where they apply.
 var searchTxHook func(*sql.Tx)
 
+// cwdUnderSQL is `transcriptwire.CwdUnderAny(col, param)` in SQL, TRUE when `param` (a text[]) is
+// NULL or empty: `col` equals a directory (a trailing `/` ignored) or lies below one — a path-component
+// boundary, never a string prefix, and never a LIKE (`_` and `%` in a path are literal). The Postgres
+// tier pins it against the Go spelling's cases.
+func cwdUnderSQL(col, param string) string {
+	return `(coalesce(cardinality(` + param + `::text[]), 0) = 0 OR EXISTS (SELECT 1 FROM unnest(` + param + `::text[]) AS d(p)
+		WHERE d.p <> '' AND (` + col + ` = d.p OR ` + col + ` = rtrim(d.p, '/') OR starts_with(` + col + `, rtrim(d.p, '/') || '/'))))`
+}
+
 // searchSQL is the search statement: the K most recent matches (in the window, or anywhere), ranked
 // per document, one page of them, each with its snippet and the number of matches the step found.
 func searchSQL(windowed bool) string {
@@ -262,7 +271,8 @@ func searchSQL(windowed bool) string {
 		window = `
 				  AND u.root = ANY (ARRAY(SELECT root FROM transcript_sessions
 				                          WHERE owner = $2 AND last_at >= $4
-				                            AND ($3 = '' OR root = $3) AND ($6 = '' OR starts_with(cwd, $6))))`
+				                            AND ($3 = '' OR root = $3) AND ($6 = '' OR starts_with(cwd, $6))
+				                            AND ` + cwdUnderSQL("cwd", "$10") + `))`
 	}
 	return `
 		SELECT h.root, h.stream, h.seq, h.at, h.class, h.tool_name, h.cwd, h.text_bytes, h.rank, h.n, h.ranked, h.oldest, h.newest,
@@ -280,7 +290,8 @@ func searchSQL(windowed bool) string {
 				  AND ($3 = '' OR u.root = $3)
 				  AND ($4::timestamptz IS NULL OR u.at >= $4)
 				  AND ($5::timestamptz IS NULL OR u.at < $5)
-				  AND ($6 = '' OR starts_with(s.cwd, $6))` + window + `
+				  AND ($6 = '' OR starts_with(s.cwd, $6))
+				  AND ` + cwdUnderSQL("s.cwd", "$10") + window + `
 				ORDER BY u.at DESC NULLS LAST, u.root, u.stream, u.seq, u.unit
 				LIMIT $9
 			) c
@@ -303,7 +314,8 @@ type stepResult struct {
 func searchStep(ctx context.Context, tx *sql.Tx, q transcript.IndexSearch, windowed bool, since time.Time) (stepResult, error) {
 	var r stepResult
 	rows, err := tx.QueryContext(ctx, searchSQL(windowed),
-		q.Query, q.Owner, q.Session, nullTime(since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, searchCandidates)
+		q.Query, q.Owner, q.Session, nullTime(since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, searchCandidates,
+		pq.Array(q.CwdUnder))
 	if err != nil {
 		return r, err
 	}
@@ -440,9 +452,10 @@ func (x *TranscriptIndex) Sessions(ctx context.Context, q transcript.IndexList) 
 			  AND ($3::timestamptz IS NULL OR last_at >= $3)
 			  AND ($4::timestamptz IS NULL OR first_at < $4)
 			  AND ($5 = '' OR starts_with(cwd, $5))
+			  AND `+cwdUnderSQL("cwd", "$8")+`
 			ORDER BY last_at DESC NULLS LAST, root
 			LIMIT $6 OFFSET $7`,
-			q.Owner, q.Session, nullTime(q.Since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset)
+			q.Owner, q.Session, nullTime(q.Since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, pq.Array(q.CwdUnder))
 		if err != nil {
 			return err
 		}

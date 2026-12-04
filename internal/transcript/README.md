@@ -163,6 +163,14 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 - **Deletion is inside the one cascade.** `archive.deleteLocked` calls `Derived.Forget` after the journal and
   before the directory goes; an error fails the deletion. A batch is written under the root's lock
   (`archive.Hold`), so a deletion cannot land between an indexer's read and its write.
+- **`cwd_under` (repeated) is the repo filter**, `cairn log`'s default: a session whose cwd IS one of its
+  directories or lies below one (`transcriptwire.CwdUnderAny`; a path-component boundary, never a string prefix
+  or a LIKE — `pgstore` states the same rule in SQL and its Postgres tier pins both to the same cases). At most
+  `MaxCwdUnder` (1024) absolute paths of `MaxCwdBytes` each, else a 400 naming it; ANDed with `cwd`. Both answers
+  ECHO it (`cwd_under`): the client refuses an answer without the echo, because a listener older than the
+  parameter ignores it and answers every repo's sessions. The client sends it as a POST to the same route with
+  a form-encoded body (`internal/clientapi`, at most `MaxLogFormBytes`; a POST with a URL query is a 400): one
+  path per worktree is tens of KiB on a repo with hundreds of them, past a proxied request line.
 - **Authorization is the query layer's.** A prefilter selects the caller's OWN sessions (`Viewer.uploaderKey`,
   the owner arm's spelling); every session a hit or row names is then re-checked through `Store.View`, and a
   refused one contributes nothing. ⚠ The prefilter is narrower than `View` (no scope arm): a principal who can

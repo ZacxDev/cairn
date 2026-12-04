@@ -189,13 +189,19 @@ func TestTheClientRouteLedgerMatchesTheDispatchTable(t *testing.T) {
 	// where the transcript store serves search (`TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch`).
 	// And the L2 SQL route (Phase 2), gated more narrowly still
 	// (`TestTheQueryRouteIsAbsentUnlessTheStoreHasAQueryRole`).
+	// And the same two as POST, the parameters in a form body: `cairn log`'s repo scope names one
+	// directory per worktree, more than a proxied request line takes.
 	logRows := []string{
 		"GET /client/v1/log/list",
 		"GET /client/v1/log/query",
 		"GET /client/v1/log/search",
 	}
+	logPostRows := []string{
+		"POST /client/v1/log/list",
+		"POST /client/v1/log/search",
+	}
 	want := append(append(append([]string{}, logRows...), memoRows[:2]...), transcriptRows...)
-	want = append(want, memoRows[2:]...)
+	want = append(append(want, logPostRows...), memoRows[2:]...)
 	if got := clientapi.ClientRoutes(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ClientRoutes() = %q\nwant          %q\nA row added or removed here is an endpoint an agent credential reaches; "+
 			"change this list in the same commit and say why.", got, want)
@@ -584,7 +590,7 @@ func (s stubIndex) Sessions(context.Context, transcript.IndexList) ([]transcript
 // without a credential, so a multi-user instance does not even say the feature exists. On a
 // single-user store with an index they are real routes: 401 without a credential, the owner's
 // narrowed credential served, a malformed request the read API's 400, a session it cannot see the
-// ONE miss, POST 405. RED with the gate removed from `ServeHTTP` (measured: the multi-user rows answer
+// ONE miss; a POST is the same answer from a form body, and a POST with a URL query is a 400. RED with the gate removed from `ServeHTTP` (measured: the multi-user rows answer
 // 401 / 404 `not-found` instead of the no-route 404).
 func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 	a := transcripttest.Open(t)
@@ -615,9 +621,10 @@ func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 		}
 	}
 	r := newRigWith(t, nil, base.WithPolicy(single).WithIndex(ix))
-	// With search and no query role, the SQL row is still absent (its own gate).
-	if off, on := len(newRig(t, nil).h.ServedRoutes()), len(r.h.ServedRoutes()); off != len(clientapi.ClientRoutes())-3 || on != len(clientapi.ClientRoutes())-1 {
-		t.Errorf("ServedRoutes counts %d without search and %d with it, want the ledger less the three log rows, and all of it but the SQL row", off, on)
+	// With search and no query role, the SQL row is still absent (its own gate); the two POST search rows
+	// are gated with their GET twins.
+	if off, on := len(newRig(t, nil).h.ServedRoutes()), len(r.h.ServedRoutes()); off != len(clientapi.ClientRoutes())-5 || on != len(clientapi.ClientRoutes())-1 {
+		t.Errorf("ServedRoutes counts %d without search and %d with it, want the ledger less the five log rows, and all of it but the SQL row", off, on)
 	}
 	for _, path := range paths {
 		if got := r.do(http.MethodGet, path, "", peerA, nil); got.status != http.StatusUnauthorized || got.body != clientapi.UnauthorizedBody {
@@ -626,9 +633,24 @@ func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 		if got := r.do(http.MethodGet, path, "", peerA, bearer(tokA)); got.status != http.StatusOK || !strings.Contains(got.body, "s-capi-alpha") {
 			t.Errorf("POSITIVE CONTROL: %s with the owner's narrowed credential: %+v", path, got)
 		}
-		if got := r.do(http.MethodPost, path, "", peerA, bearer(tokA)); got.status != http.StatusMethodNotAllowed {
-			t.Errorf("POST %s: %+v, want 405", path, got)
+		if got := r.do(http.MethodPost, path, "", peerA, bearer(tokA)); (strings.Contains(path, "?") && got.status != http.StatusBadRequest) ||
+			(!strings.Contains(path, "?") && got.status != http.StatusOK) {
+			t.Errorf("POST %s with no body: %+v, want 400 for a URL query, else the GET's answer", path, got)
 		}
+		route, form, _ := strings.Cut(path, "?")
+		get := r.do(http.MethodGet, path, "", peerA, bearer(tokA))
+		if got := r.do(http.MethodPost, route, form, peerA, bearer(tokA)); got != get || got.status != http.StatusOK {
+			t.Errorf("POST %s with the form %q: %+v, want the GET's %+v", route, form, got, get)
+		}
+	}
+	under := "cwd_under=%2Fw%2Frepo&cwd_under=%2Fw%2Frepo-wt&q=zircon"
+	if got := r.do(http.MethodPost, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch, under, peerA, bearer(tokA)); got.status != http.StatusOK ||
+		!strings.Contains(got.body, `"cwd_under":["/w/repo","/w/repo-wt"]`) {
+		t.Errorf("a POSTed cwd_under is not echoed: %+v", got)
+	}
+	big := strings.Repeat("x", transcriptwire.MaxLogFormBytes+1)
+	if got := r.do(http.MethodPost, transcriptwire.LogPathPrefix+transcriptwire.RouteLogList, "q="+big, peerA, bearer(tokA)); got.status != http.StatusBadRequest {
+		t.Errorf("a body past the bound: %d, want 400", got.status)
 	}
 	if got := r.do(http.MethodGet, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch, "", peerA, bearer(tokA)); got.status != http.StatusBadRequest ||
 		!strings.Contains(got.body, `"detail":"q: is required"`) {

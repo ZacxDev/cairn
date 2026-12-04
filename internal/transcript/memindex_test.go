@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/ZacxDev/cairn/internal/transcriptwire"
 )
 
 // memIndex is an in-memory [Index] for this package's tests, with `internal/pgstore`'s SEMANTICS where
@@ -189,7 +191,8 @@ func (m *memIndex) Search(_ context.Context, q IndexSearch) (IndexPage, error) {
 	for k, u := range m.rows {
 		root := m.rowRoot[k]
 		s := m.sessions[root]
-		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) {
+		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) ||
+			(len(q.CwdUnder) > 0 && !transcriptwire.CwdUnderAny(s.Cwd, q.CwdUnder)) {
 			continue
 		}
 		if (!q.Since.IsZero() && (u.At.IsZero() || u.At.Before(q.Since))) || (!q.Until.IsZero() && (u.At.IsZero() || !u.At.Before(q.Until))) {
@@ -239,7 +242,8 @@ func (m *memIndex) Sessions(_ context.Context, q IndexList) ([]IndexSession, err
 	defer m.mu.Unlock()
 	var all []IndexSession
 	for root, s := range m.sessions {
-		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) {
+		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) ||
+			(len(q.CwdUnder) > 0 && !transcriptwire.CwdUnderAny(s.Cwd, q.CwdUnder)) {
 			continue
 		}
 		if (!q.Since.IsZero() && s.LastAt.Before(q.Since)) || (!q.Until.IsZero() && !s.FirstAt.Before(q.Until)) {

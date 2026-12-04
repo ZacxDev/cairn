@@ -102,6 +102,35 @@ func ScopeForRepo(repo string) (string, error) {
 	return DeriveScope(strings.TrimSpace(top), strings.TrimSpace(common)), nil
 }
 
+// RepoWorktrees is every worktree of the repository `repo` lies in — the main worktree first — as
+// `git worktree list --porcelain` names them, from any of them or any directory below one. RUNS GIT,
+// through [runGit].
+//
+// 🔴 THE WORKTREE LIST, NOT A PATH PREFIX: worktrees are commonly SIBLING directories of the base
+// clone (`<ws>/repo` and `<ws>/repo-topic`), so no prefix of the base clone's path names them, and
+// the prefix that would (`<ws>/repo`) also names every unrelated `<ws>/repo-*` directory. A worktree
+// that has been REMOVED is no longer listed, so a session that ran only there is outside the set.
+func RepoWorktrees(repo string) ([]string, error) {
+	info, err := os.Stat(repo)
+	if err != nil || !info.IsDir() {
+		return nil, &RepoPathMissingError{message: RepoPathMissingMessage(repo)}
+	}
+	out, err := runGit(repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var dirs []string
+	for _, line := range strings.Split(out, "\n") {
+		if dir, ok := strings.CutPrefix(line, "worktree "); ok && dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	if len(dirs) == 0 {
+		return nil, fmt.Errorf("git worktree list named no worktree in %s", store.PyRepr(repo))
+	}
+	return dirs, nil
+}
+
 // OriginURL is `git remote get-url origin` in `repo`, trimmed. RUNS GIT, through the same
 // [runGit] — bare `git` by name, `GIT_OPTIONAL_LOCKS=0` — as [ScopeForRepo], so the two answers a
 // caller derives about one directory come from one git on one PATH.
