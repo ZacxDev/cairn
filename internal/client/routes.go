@@ -107,9 +107,9 @@ func Routes(env Env, opts Options) (int, error) {
 		// instance, a one-route table, cache root at 0111: this client exits **3** printing
 		// `open <cache>: permission denied` where one level down it prints
 		// `index entry unreadable: under <root> (PermissionError: …)`, and the ORACLE exits
-		// **1** with a traceback. So both the TEXT and the code diverge. It is the cache-ROOT
-		// depth of `tests/parity/README.md` row 4, which carries it with a closing condition.
-		// UNGATED.
+		// **1** with a traceback. So both the TEXT and the code diverged. It was the cache-ROOT
+		// depth of `tests/parity/README.md` row 4, which carried it with a closing condition
+		// (deleted with the oracle; read it at `ec1b756`). UNGATED.
 		entries, readErr := os.ReadDir(cache)
 		if readErr != nil {
 			return 0, readErr

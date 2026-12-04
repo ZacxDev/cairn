@@ -18,7 +18,8 @@ import (
 // The Python oracle never had any of it. `Path(anchor).glob(pattern)` treats the anchor
 // literally by construction, so each of these was also a silent cross-client divergence that
 // the parity gate could not see, because no world it built named a directory with a
-// metacharacter in it. (`tests/parity/harness.py` now builds one — see its world root.)
+// metacharacter in it. (`tests/parity/harness.py` came to build one in its world root before it
+// was deleted with the oracle; read it at `ec1b756`.)
 //
 // 🔴 THE THREE REMAINING SITES DO **NOT** SHARE A PREDICATE, AND FORCING ONE WOULD HAVE BEEN
 // THE ORIGINAL MISTAKE AGAIN. `Focus` matches a fixed GLOB pattern against names, `ReapOrphans`

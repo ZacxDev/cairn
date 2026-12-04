@@ -293,8 +293,8 @@ func TestClaimsRefusalsNeitherAddToNorForgiveTheFailureCount(t *testing.T) {
 
 // TestASignedTokenIsAuditedWithItsSubAndJti pins the two new audit fields: present
 // on a verified token's line (authenticated or claims-refused), ABSENT from every other
-// line (which keeps a machine-token line byte-identical to the oracle's for
-// `tests/dualrun/`), and unable to forge a field or a line.
+// line (which kept a machine-token line byte-identical to the oracle's for the retired
+// `tests/dualrun/` gate), and unable to forge a field or a line.
 func TestASignedTokenIsAuditedWithItsSubAndJti(t *testing.T) {
 	h := newLockHarness(t)
 

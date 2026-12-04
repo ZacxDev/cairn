@@ -61,8 +61,9 @@ func refToClauseWorld(t *testing.T) string {
 // The three WHOLE ref-to lines this fixture can produce, spelled out rather than rebuilt from
 // the renderer's own pieces: a contract test's expectation may not be derived from the
 // implementation it tests, and a guard on the clause's KEYWORDS is walkable by rewording the
-// sentence around them. These bytes are also what `tests/parity/` and `tests/conformance/`
-// compare against the oracle's.
+// sentence around them. These bytes are also what `tests/conformance/` compares against the
+// frozen oracle-recorded goldens (and what the retired `tests/parity/` compared against the
+// oracle's live output).
 const (
 	clauseLineReports = "  ref-to: `" + sharedRef + "` — 1 of 4 entries in `refto-clause/` " +
 		"reference it, and everything below is about those 1. This is a NARROWING, not a " +

@@ -68,8 +68,8 @@ func Verbs() []Verb {
 				// this names something an entry POINTS AT, and the two compose. The pod's
 				// parameter is `?ref-to=` — the same spelling — because `?ref=` already
 				// means `--ref` there and redefining it would break a pinned contract.
-				// BOTH clients declare it or `tests/parity/` reds on an unrecognised
-				// argument.
+				// While the Python client lived, BOTH clients had to declare it or
+				// `tests/parity/` went red on an unrecognised argument.
 				// `--tag` is the scalar CATEGORY narrowing, and it composes with everything
 				// here — it is a filter over the entry set, not a selector of one entry, so
 				// `RejectRecallFlags` deliberately does not name it.
@@ -258,10 +258,10 @@ var ErrHelpRequested = errors.New("help requested")
 
 // Usage is this client's own help text.
 //
-// ⚠ IT IS NOT ARGPARSE'S, AND THAT IS DECLARED DIFFERENCE 1 IN `tests/parity/README.md`.
-// Reproducing argparse's `usage:` block, its column layout and its wording in Go would be a second
-// implementation of a library nobody reads twice. What the parity gate compares on these rows is
-// the EXIT CODE and that stdout is NON-EMPTY — the second half matters, because a client that
+// ⚠ IT IS NOT ARGPARSE'S, AND THAT WAS DECLARED DIFFERENCE 1 IN `tests/parity/README.md` (deleted
+// with the oracle; read it at `ec1b756`). Reproducing argparse's `usage:` block, its column layout and its
+// wording in Go would have been a second implementation of a library nobody reads twice. What the
+// retired parity gate compared on these rows was the EXIT CODE and that stdout is NON-EMPTY — the second half matters, because a client that
 // printed nothing and exited 0 would pass an exit-only comparison while telling the reader nothing.
 func Usage(verb string) string {
 	var b strings.Builder
@@ -367,10 +367,11 @@ func looksLikeOption(token string) bool {
 func isHelpFlag(token string) bool { return token == "--help" || token == "-h" }
 
 // usageError is a command line this client refuses. 🔴 IT IS EXIT 2, WHICH IS THE ONE PART OF THE
-// USAGE CONTRACT BOTH CLIENTS SHARE. The MESSAGE is not: the Python client's usage text is
+// USAGE CONTRACT BOTH CLIENTS SHARED. The MESSAGE was not: the Python client's usage text was
 // argparse's, and reproducing argparse's wording, its `usage:` line and its `--help` layout in Go
-// would be a large second implementation of a library nobody reads twice. That difference is
-// declared in `tests/parity/README.md` and the parity harness compares the CODE on these rows.
+// would have been a large second implementation of a library nobody reads twice. That difference
+// was declared in `tests/parity/README.md` (deleted with the oracle; read it at `ec1b756`) and the parity
+// harness compared the CODE on these rows.
 type usageError struct{ message string }
 
 func (e *usageError) Error() string { return e.message }
@@ -773,11 +774,11 @@ func verbNames() []string {
 
 // Run is the whole client: parse, dispatch, and map every escaping error to its own exit code.
 func Run(env Env, argv []string) int {
-	// 🔴 BEFORE `Parse`, SO `--help` WARNS TOO, AND BECAUSE THE POSITION IS COMPARED.
-	// `tests/parity/harness.py` diffs the two clients' stderr byte-for-byte, so WHERE in the
-	// program the deprecation sweep runs is part of the contract rather than a detail: the
-	// Python client emits the same sweep at the top of its `main()`. Emitting it after
-	// `Parse` would order it differently against a usage error on the two sides.
+	// 🔴 BEFORE `Parse`, SO `--help` WARNS TOO, AND BECAUSE THE POSITION WAS COMPARED.
+	// The retired `tests/parity/harness.py` diffed the two clients' stderr byte-for-byte, so
+	// WHERE in the program the deprecation sweep runs was part of the contract rather than a
+	// detail: the Python client emitted the same sweep at the top of its `main()`. Emitting it
+	// after `Parse` would have ordered it differently against a usage error on the two sides.
 	//
 	// The FILE-key half of the sweep cannot happen here — the config path is not known until
 	// an alias has been resolved — so `LoadConfigFor` emits that half through the same sink.
@@ -890,16 +891,18 @@ func Run(env Env, argv []string) int {
 	// reproduced". #111 grew the oracle's `main()` the reader-error rung this function always
 	// had, and `entry_files_in` stopped swallowing `EACCES` on the scope directory. MEASURED on
 	// both clients at both depths: byte-identical stderr and exit 3 on all four (verb × depth),
-	// gated by four rows in `tests/parity/harness.py`.
+	// gated by four rows in `tests/parity/harness.py` until it was deleted with the oracle.
 	//
 	// ⚠ WHAT REMAINS IS ONE DEPTH UP — THE CACHE ROOT — AND IT IS STILL OPEN IN BOTH ITS MODES,
-	// declared in `tests/parity/README.md` residual 4 rather than closed. Without `x` the root
+	// declared in `tests/parity/README.md` residual 4 rather than closed (that table is deleted
+	// with the oracle — read it at `ec1b756`; `claudedocs/plan-cairn-v1-event-log.md` §6.2 records the
+	// disposition and the coverage gap it left). Without `x` the root
 	// never reaches a verb at all: the oracle's `resolve_state` raises at exit 1 while
 	// `ResolveState` here answers `store-unreachable, no cache` at 3, which is the branch above
 	// and not this one. WITH `x` and without `r` (mode 0111) the stamp read succeeds and
 	// `Validate`'s and `Routes`' own root listings are reached — those hand this arm a raw
 	// `*os.PathError`, so the number is 3 but the TEXT is not the reader's sentence, and the
-	// oracle tracebacks at 1. Read that row, not this paragraph, for the closing condition.
+	// oracle died with a traceback at 1. That row, not this paragraph, held the closing condition.
 	fmt.Fprintf(env.Stderr, "🔴 cairn: %s\n", runErr)
 	return ExitUnreachableNoCache
 }

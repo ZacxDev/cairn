@@ -129,8 +129,8 @@ func TestArcsCheckFlags(t *testing.T) {
 
 // TestTheArcsCheckAddedNoExitCode is Q5's constraint ASSERTED, not a ledger moved: both code tables
 // `cairn -exit-codes` prints, spelled LITERALLY. A constant added for the check — or anywhere — turns
-// this red, beside the two cross-client ledgers in `tests/test_go_client_ledgers.py` and
-// `tests/test_cairn_doctor.py` that it must also keep green.
+// this red, beside the ledger in `tests/test_go_client_ledgers.py` that it must also keep green
+// (the second, `tests/test_cairn_doctor.py`, was retired with the Python client).
 func TestTheArcsCheckAddedNoExitCode(t *testing.T) {
 	wantClient := map[string]int{
 		"EXIT_OK": 0, "EXIT_USAGE": 2, "EXIT_UNREACHABLE_NO_CACHE": 3, "EXIT_REFRESH_FAILED": 4,

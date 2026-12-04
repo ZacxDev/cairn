@@ -146,9 +146,9 @@ produce the same row:
 
 🔴 **AND IT CARRIES A POSITIVE CONTROL, BECAUSE A MATRIX IN WHICH EVERY CELL REFUSES IS
 PERFECTLY SELF-CONSISTENT AND MEASURES NOTHING.** This repository has already paid for
-that shape once: `tests/parity/README.md` records the P2 harness reporting 72 PASS /
-0 FAIL while the pod refused every request, because two clients failing identically
-compare equal. So the allow count is pinned from both sides — **39 of 144 cells allow**
+that shape once: `tests/parity/README.md` (deleted with the Python oracle; read it at
+`ec1b756`) recorded the P2 harness reporting 72 PASS / 0 FAIL while the pod refused every
+request, because two clients failing identically compare equal. So the allow count is pinned from both sides — **39 of 144 cells allow**
 (32 of the 60 user cells, 7 of the 84 federated ones), not 0 and not 144 — and any fixture
 change moves that number and forces whoever made it to say what they expected. The user rows
 are walked on the model that also holds the group map, so a mapping that leaked into `Resolve`
@@ -234,14 +234,16 @@ last-known-good keeps answering:
   loop, and `TestTheHotPathDoesNotContactTheAuthority` in `internal/api` measures the
   no-network claim from both directions against a REAL server rather than a library
   double. ⚠ What is still not done is the SURFACE that prints `Staleness`: no `doctor`
-  output and no startup banner carries the epoch. That is deliberate — the banner is a
-  string `tests/dualrun/harness.py` compares between the two servers, so a Go-only field
-  there moves a gate in the same change that most needs it. 🔴 **THIS IS THE ONE TRUE
+  output and no startup banner carries the epoch. That was deliberate — the banner was a
+  string the retired `tests/dualrun/harness.py` compared between the two servers, so a
+  Go-only field there would have moved a gate in the same change that most needed it. That
+  gate went with the Python oracle; the reason is gone and the surface is simply unbuilt. 🔴 **THIS IS THE ONE TRUE
   SENTENCE ABOUT REPORTING IN THIS FILE, AND TWO OTHERS USED TO CONTRADICT IT** (the
   revocation paragraph above, and the divergence section below) by writing **reported**
   where only **reportable** is earned. **CLOSING CONDITION,** so this is checkable rather
-  than aspirational: a render — a `doctor` section, a status route, or a banner field
-  declared in `wire.NORMALIZATIONS` — that a `tests/dualrun/` run exits 0 with. ⚠ And the
+  than aspirational: a render — a `doctor` section, a status route, or a banner field —
+  that an operator can read. (It also required a `tests/dualrun/` run to exit 0 with the
+  field declared in `wire.NORMALIZATIONS`; that half is moot.) ⚠ And the
   cost of leaving it open GREW rather than stayed flat: a store root that will not
   enumerate is now a refusal, so `degraded` is a state a healthy-looking pod can sit in,
   and it is exactly the state an operator cannot see.
@@ -687,7 +689,7 @@ What it synthesizes, and why each shape was picked:
 | a row with NO identity | the whole projection is **refused**, so the pod does not start | `Principal.Display` is what the audit line and every written bullet's ACTOR carry, so a principal with no name is a credential whose use cannot be attributed. ⚠ Unreachable from a token FILE — `ParseTokenRow` gives every row an identity — and reachable from a programmatic `TokenRecord`. It is LOUDER than the old behaviour, which was an empty `identity=` field and a bullet attributed to nobody. |
 | where scope names come from | the UNION of the store's directories and the mapped rows' allowlists | neither alone is enough. Directories are the only record of what a bare row may read; allowlists are the only record of a scope with **no directory yet**, which is the first-entry create that is how the store gained every scope it has. |
 | a store root that will not ENUMERATE | the whole projection is **refused** | it used to be swallowed, on the true-at-one-instant grounds that every read route answers 503 through such a root anyway. The projection is CACHED, so the empty world it produced was committed, `materializedAt` moved, the status said `fresh`, and it was served **through a root that was readable again** — measured as `200 scope-absent` for a scope that exists on disk. On the deployed shape the principals are bare rows, so `storeDirs` IS the whole enumeration and it is not one scope, it is all of them. Refusing keeps the last-known-good instead, which is what preserves the credential table the old argument was protecting. 🔴 **AND THE SAME MECHANISM PRESERVES A CREDENTIAL THE OPERATOR IS DELETING** — measured at both ends over one probe: at `fb7e788` a SIGHUP reload through a renamed-away root SUCCEEDS and the revoked row stops authenticating; at `ca632e3` the reload REFUSES and the revoked row still authenticates, across that reload and a second attempt inside the same outage, until the root is readable again. The window is the OUTAGE, not the 30s refresh interval, and SIGHUP is the only revocation path the pod has — `Source` has no write half, so `ApplyNow` returns `ErrAuthorityReadOnly` here. It is not silent: the refused-reload line names the fingerprints still serving and says the authority is unchanged. Declared at `tokenfile.Source.Model`. |
-| a COLD start over such a root | `api.New` fails and `cmd/cairn-server` exits **78** | a cache with no last-known-good has nothing to keep, so the only two answers are "serve an enumeration known to be wrong" and "do not come up". Nothing served is lost, and that is checked rather than assumed: every read route answers 503 through that root, and a write cannot land either, because `internal/write` creates a scope directory with `os.Mkdir` and not `MkdirAll`, so it fails on the absent parent. The alternative moves the window to startup rather than removing it, which is exactly where an unmounted volume puts it. ⚠ A divergence from `server/server.py`, which starts and answers 503; declared at `tokenfile.Source.Model` with the same closing condition as the divergence below. |
+| a COLD start over such a root | `api.New` fails and `cmd/cairn-server` exits **78** | a cache with no last-known-good has nothing to keep, so the only two answers are "serve an enumeration known to be wrong" and "do not come up". Nothing served is lost, and that is checked rather than assumed: every read route answers 503 through that root, and a write cannot land either, because `internal/write` creates a scope directory with `os.Mkdir` and not `MkdirAll`, so it fails on the absent parent. The alternative moves the window to startup rather than removing it, which is exactly where an unmounted volume puts it. ⚠ A divergence from the retired `server/server.py`, which started and answered 503; declared at `tokenfile.Source.Model` with the same closing condition as the divergence below. |
 | two rows sharing one IDENTITY | interchangeable only if they describe the **same authority**; otherwise **refused** | the dedupe is keyed on `authorityKey` — `IsLegacy()` plus the folded, sorted allowlist — which is derived from the same two facts `grantsFor` branches on. Keyed on the identity STRING alone, every row after the first contributed only a credential: a mapped row named `legacy` ahead of a real bare row gave that bare row `write` on one scope and took `read` away on another. ⚠ Unreachable from a token FILE (`authz.LoadTokens` guards 8 and 12) — which is a guard in a DIFFERENT package being the only thing between this and a wrong authority, and therefore a reason to gate it here rather than not to. |
 
 ### 🔴 The divergence, measured rather than reasoned about
@@ -1309,9 +1311,9 @@ credential and finds it cannot write.
    `internal/api` holds one and `cmd/cairn-server` runs its refresh loop). What is left is
    the **surface**: no `doctor` output and no startup banner carries the epoch.
    🔴 Deliberately not done here: adding a field to `cmd/cairn-server`'s startup line
-   would change a string `tests/dualrun/harness.py` compares between the two servers,
-   and dualrun needs a live pod that this change was not in a position to run. Wire it
-   with that gate in front of you, not without it. The same reasoning is why the authz
+   would have changed a string `tests/dualrun/harness.py` compared between the two servers,
+   and dualrun needed a live pod that this change was not in a position to run. That gate
+   is retired with the Python oracle, so it no longer stands in front of this item. The same reasoning is why the authz
    epoch is **not** surfaced as a response header or a route: that is a CONTRACT change,
    and it would regenerate the conformance corpus in the one commit whose whole claim is
    that the corpus did not move. It is its own piece;

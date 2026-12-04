@@ -20,8 +20,8 @@
 //     nix derivations run in `doCheck`, in a sandbox that structurally cannot have a
 //     database — compiles and passes without ever pretending to have measured SQL;
 //   - WITH the tag and no DSN, [requireDSN] calls `t.Fatal`. Not a skip. The tier
-//     refuses to vouch, in the same words and for the same reason `tests/parity/`'s
-//     pre-flight does: "could not vouch" is a distinct outcome from "passed", and a
+//     refuses to vouch, in the same words and for the same reason the retired
+//     `tests/parity/` pre-flight did: "could not vouch" is a distinct outcome from "passed", and a
 //     tier that cannot tell them apart is reporting the wrong one.
 //
 // ⚠ A BUILD TAG MOVES THE HAZARD RATHER THAN CLOSING IT, AND THAT IS SAID HERE RATHER
@@ -63,7 +63,7 @@ const DSNEnv = "CAIRN_PGTEST_DSN"
 
 // refusal is what this tier says when it cannot measure anything.
 //
-// 🔴 THE WORDING IS DELIBERATE AND MATCHES `tests/parity/harness.py`. "Could not vouch"
+// 🔴 THE WORDING IS DELIBERATE AND MATCHED THE RETIRED `tests/parity/harness.py`. "Could not vouch"
 // is a third outcome beside pass and fail, and a reader who sees "FAILED" here would
 // reasonably go looking for a defect in the SQL. There is none; there is no database.
 const refusal = `REFUSING TO VOUCH: the Postgres tier ran with no database.

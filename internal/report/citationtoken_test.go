@@ -128,9 +128,9 @@ func sectionBodies(rendered string) map[string][]string {
 // or one that annotated the wrong bullet, satisfies "the line ends in ` [cb:`" perfectly.
 // The expected id is taken from `store.ParseJournalBullets` over the same section body —
 // which is the derivation under test, so this is a POSITION claim rather than a hash claim;
-// what pins the hash itself is `internal/store/citationid_test.go` against the PYTHON
-// answers, and what pins the two renderers against each other is `reader_fixtures.json` and
-// `tests/parity/`.
+// what pins the hash itself is `internal/store/citationid_test.go` against the frozen PYTHON
+// answers, and what pins the rendered bytes is the frozen `reader_fixtures.json` (the retired
+// `tests/parity/` also compared the two renderers, until the oracle was deleted).
 //
 // 🔴 AND IT ASSERTS THE NEGATIVE HALF IN THE SAME PASS: a line that opens no bullet carries
 // no token. Without that, a renderer appending a token to EVERY line passes the positive

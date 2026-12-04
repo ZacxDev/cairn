@@ -25,7 +25,8 @@ import (
 // THE MEMO VERBS — `memo-check`, `memo-read`, `memo-send`, `memo-retract` — S3 of
 // `claudedocs/plan-cairn-scope-mail.md` (decision 8), Go-only and declared (the `go_only` rows of
 // `tests/testlib/capability_ledger.LEDGER`, `flake.nix`'s `want-go-only-verbs.txt`, residual 11 of
-// `tests/parity/README.md`).
+// `tests/parity/README.md`) until the oracle was retired and the Go-only mark was folded away;
+// they are ordinary rows of that ledger now.
 //
 // 🔴 THEY TALK TO `cairn-ui`'S CLIENT LISTENER, NEVER TO THE POD. Memos live in `cairn-ui`'s
 // database (decision 2), so the base URL is the instance's `CAIRN_UI_URL` and the credential is
@@ -774,8 +775,9 @@ func MemoRetract(env Env, opts Options) (int, error) {
 var memoWarnings *[]string
 
 // deferMemoWarnings points the deprecation sink at a buffer. `Run` calls it for `memo-check` only:
-// the other verbs' stderr is diffed byte-for-byte against the oracle (`tests/parity/`), so their
-// warning position is part of a contract `memo-check`, which the oracle does not have, is not in.
+// the other verbs' stderr was diffed byte-for-byte against the oracle by the retired
+// `tests/parity/`, so their warning position was part of a contract `memo-check`, which the oracle
+// never had, was not in.
 func deferMemoWarnings(env Env) {
 	buf := []string{}
 	memoWarnings = &buf

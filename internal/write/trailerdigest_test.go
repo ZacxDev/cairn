@@ -6,23 +6,27 @@ import (
 	"testing"
 )
 
-// THE CROSS-LANGUAGE HALF OF THE TRAILER STRIP — the GO side.
+// THE CROSS-LANGUAGE HALF OF THE TRAILER STRIP — the GO side. ⚠ The Python side
+// (`tests/test_bullet_trailer_strip.py`, `server.py`'s `_strip_bullet_trailers`) is
+// deleted with the oracle; read it at `ec1b756`. The digest below now records what both
+// sides agreed on, and this side must keep producing it. The paragraphs below
+// describe the comparison as it ran.
 //
-// 🔴 THE TWO STRIPS ARE NO LONGER ONE EXPRESSION IN TWO SPELLINGS. This side keeps
-// the whole-run `(?:[ \t]*(?:ATTR|TOKEN))+\z` alternation; `server.py` peels the run
+// 🔴 THE TWO STRIPS WERE NO LONGER ONE EXPRESSION IN TWO SPELLINGS. This side keeps
+// the whole-run `(?:[ \t]*(?:ATTR|TOKEN))+\z` alternation; `server.py` peeled the run
 // one piece at a time, because the same shape is QUADRATIC under CPython's
 // backtracking engine on any suffix the run does not end, and RE2 cannot backtrack —
 // see `bulletTrailersRe` for both measurements. So "they agree" stopped being readable
 // off a shared pattern and became a property that has to be MEASURED.
 //
-// This file is where it is measured: both languages enumerate the SAME declared axes,
-// hash their own strip's output over them, and assert the SAME hex constant. One
-// constant, two independent implementations — if either drifts on any enumerated
-// input, both sides go red.
+// This file is where it was measured: both languages enumerated the SAME declared axes,
+// hashed their own strip's output over them, and asserted the SAME hex constant. One
+// constant, two independent implementations — if either drifted on any enumerated
+// input, both sides went red. Only this side remains.
 //
 // ⚠ A DIGEST NAMES NO INPUT. It answers "do the two agree", never "where do they
-// differ" — when it goes red, `citationtoken_test.go`'s per-row tests and
-// `tests/test_bullet_trailer_strip.py`'s oracle comparison are what name rows. A
+// differ" — when it goes red, `citationtoken_test.go`'s per-row tests are what name rows
+// (as `tests/test_bullet_trailer_strip.py`'s oracle comparison also did). A
 // digest is what makes this affordable in two languages without shipping a 10 MB
 // fixture.
 //
@@ -66,10 +70,12 @@ const trailerStripAxisInputs = 84210
 // trailerStripAxisDigest is sha256 over `stripBulletTrailers(input) + "\x00"` for
 // every enumerated input, in enumeration order.
 //
-// 🔴 `tests/test_bullet_trailer_strip.py` PINS THE SAME STRING for
-// `_strip_bullet_trailers`, and that is the whole point: this constant is the only
-// place the two implementations meet. Re-derive it by running either side, never by
-// copying the other's failure message — a message quotes what the code DID.
+// 🔴 `tests/test_bullet_trailer_strip.py` PINNED THE SAME STRING for
+// `_strip_bullet_trailers`, and that was the whole point: this constant was the only
+// place the two implementations met. The Python side is deleted with the oracle, so the
+// constant can no longer be re-derived independently: moving it is a CONTRACT change,
+// argued in review, and never a copy of this side's failure message — a message quotes
+// what the code DID.
 const trailerStripAxisDigest = "a5f4c2e4116e202169a3d00cc1c39f9e4fc3e6380d4c5f128d7a8ab9212e970e"
 
 // trailerStripAxisEach walks the declared enumeration in the order the digest is

@@ -4,11 +4,12 @@
 // `internal/report`, so byte-identity between pod output and local output is a property of there
 // being one implementation rather than a discipline two implementations are held to.
 //
-// ⚠ THIS BINARY IS NOW `packages.default`/`apps.default`, AND THE PYTHON CLIENT IS STILL
-// SHIPPED AND STILL THE ORACLE. The cutover moved which client a consumer gets by default; it
-// deleted nothing. `packages.cairn` remains the Python client, `tests/parity/harness.py` still
-// runs both against ONE cache root and diffs stdout, stderr and exit code per verb and flag
-// combination, and the plan puts the deletion of Python at P8.
+// ⚠ THIS BINARY IS `packages.default`/`apps.default`, AND IT IS NOW THE ONLY CLIENT. The
+// cutover moved which client a consumer got by default and deleted nothing; the Python client
+// (`packages.cairn`) stayed the oracle, and `tests/parity/harness.py` ran both against ONE cache
+// root and diffed stdout, stderr and exit code per verb and flag combination, until P8 deleted
+// Python, the packaging and that gate together. Nothing compares this client against a second
+// implementation any more; what it agreed with is frozen in the contracts recorded at `ec1b756`.
 //
 // 🔴 THE GREEN GATE IS NOT WHAT LICENSED THE FLIP, AND SAYING SO IS THE POINT: a branch took it
 // on that reading and was REVERTED. It was taken on an operator decision, after residual 8's
@@ -37,13 +38,14 @@ import (
 func main() {
 	argv := os.Args[1:]
 
-	// 🔴 TWO LEDGER FLAGS, READ OUT OF THE RUNNING BINARY, BECAUSE THE PYTHON-SIDE DISCOVERY
-	// CANNOT SEE A COMPILED PROGRAM. `tests/testlib/capability_ledger.py` asks the PYTHON
-	// argparse parser what subcommands it has, and `tests/test_cairn_doctor.py` walks the
-	// `cairn` script's AST for its `EXIT_*` constants — neither has an equivalent here, so a
-	// Go-only verb, a Go client that silently LOST a verb, or a Go exit code colliding with
-	// `doctor`'s 10 would each leave those gates green. These flags are what closes that, the
-	// same way `cairn-server -routes` closes the route ledger's blind spot.
+	// 🔴 TWO LEDGER FLAGS, READ OUT OF THE RUNNING BINARY, BECAUSE SOURCE-SIDE DISCOVERY
+	// CANNOT SEE A COMPILED PROGRAM. While the Python client lived, `tests/testlib/
+	// capability_ledger.py` asked ITS argparse parser what subcommands it had, and the retired
+	// `tests/test_cairn_doctor.py` walked the `cairn` script's AST for its `EXIT_*` constants —
+	// neither had an equivalent here, so a Go-only verb, a Go client that silently LOST a verb, or
+	// a Go exit code colliding with `doctor`'s 10 would each have left those gates green. These
+	// flags are what closed that, and `tests/test_go_client_ledgers.py` reads them today — the same
+	// way `cairn-server -routes` closes the route ledger's blind spot.
 	//
 	// ⚠ THEY ARE NOT SUBCOMMANDS AND THEY ARE SINGLE-DASH ON PURPOSE. Every real verb is a
 	// bare word and every real option is `--`-prefixed, so `-verbs` cannot collide with either,

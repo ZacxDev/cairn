@@ -23,14 +23,14 @@ package client
 // actually read — at ONE call site, which already knows the verb it invoked. `doctor` never
 // creates an entry and `create` never runs diagnostics.
 //
-// 🔴 AND THE LEDGER THAT PINS THAT SET IS PYTHON-ONLY UNTIL SOMETHING READS THIS FILE.
-// `tests/test_cairn_doctor.py` DISCOVERS both operands — doctor's codes and the client's —
-// but it discovers the CLIENT's by walking the `cairn` script's AST, which cannot see a
-// compiled binary. That is a real gap, not a detail: a Go-only code colliding with 10 would
-// leave that ledger green. It is closed by `ExitCodes()` below, which is read out of the
-// RUNNING binary by `cairn -exit-codes` and compared against the Python set by
-// `tests/test_cairn_doctor.py::TestTheSharedExitCodeSetCoversTheGoClientToo` — the same
-// shape, and for the same reason, as `api.DeclaredRoutes()` and `cairn-server -routes`.
+// 🔴 AND THE LEDGER THAT PINNED THAT SET WAS PYTHON-ONLY UNTIL SOMETHING READ THIS FILE.
+// The retired `tests/test_cairn_doctor.py` discovered both operands — doctor's codes and the
+// client's — but it discovered the CLIENT's by walking the `cairn` script's AST, which cannot
+// see a compiled binary: a Go-only code colliding with 10 would have left that ledger green.
+// `ExitCodes()` below closed it, read out of the RUNNING binary by `cairn -exit-codes` — the
+// same shape, and for the same reason, as `api.DeclaredRoutes()` and `cairn-server -routes`.
+// With the Python client gone the cross-client equality is deleted; what reads the table now
+// is `tests/test_go_client_ledgers.py::test_the_go_clients_exit_codes_keep_the_shared_set_at_0_and_9`.
 const (
 	ExitOK = 0
 	// ExitUsage is the third bucket, not a read outcome: the caller must change the

@@ -154,13 +154,14 @@ var _ = unicode.IsSpace
 // (`flake.nix` → `python312`, **3.12.14**), not read: at `0111`, `os.listdir` is called **0**
 // times and `Path.glob` raises nothing; control, the same fixture readable, finds the doc. So
 // an auditor asking whether that arm is dead code gets no evidence from here, and anyone
-// trying to close `tests/parity/README.md` residual 10 by adjusting it would change nothing.
+// trying to close `tests/parity/README.md` residual 10 by adjusting it would have changed
+// nothing (that README is deleted with the oracle; read it at `ec1b756`).
 // Do not restate a mechanism you have not measured yourself; if you keep one, pin the
 // interpreter version beside it and say it was measured.
 //
-// ⚠ SO THE `--x` REPO IS A REAL DIVERGENCE, NOW DECLARED RATHER THAN ASSERTED AWAY —
-// `tests/parity/README.md` residual **10**, which also records that the parity harness
-// cannot build such a world. The Go behaviour is kept because it is the NON-NARROWING
+// ⚠ SO THE `--x` REPO WAS A REAL DIVERGENCE, DECLARED RATHER THAN ASSERTED AWAY —
+// `tests/parity/README.md` residual **10**, which also recorded that the parity harness
+// could not build such a world. The Go behaviour is kept because it is the NON-NARROWING
 // direction and because it is what `filepath.Glob` did here before the fix: the same "answer
 // the doc rather than claim absence" direction this function exists to protect. It is NOT
 // kept because the oracle agrees. It does not.

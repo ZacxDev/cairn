@@ -17,10 +17,10 @@ import (
 // entry — measured twelve of them on a populated cache.
 //
 // 🔴 EVERY TEST IN THIS FILE IS RED AT THE COMMIT BEFORE THE FIX, WITH THE README IN THE
-// LISTING rather than with an error. The oracle's own coverage for the same rows is
-// `tests/test_cairn_cli.py::TestLsEntriesListsENTRIES`; the two clients are compared
-// byte-for-byte by `tests/parity/harness.py`, whose world now seeds sheets and lookalikes,
-// so a one-sided fix is a divergence rather than a fix.
+// LISTING rather than with an error. The oracle's own coverage for the same rows was
+// `tests/test_cairn_cli.py::TestLsEntriesListsENTRIES`, and the two clients were compared
+// byte-for-byte by `tests/parity/harness.py`, whose world seeded sheets and lookalikes. Both
+// are deleted with the Python oracle, so these rows are now the only coverage.
 
 // lsLines is the listing as a slice, with the trailing newline removed and an empty listing
 // reported as an empty slice rather than as one empty string.
@@ -195,10 +195,10 @@ func TestLsEntriesListsAREADMELookalikeAsAnOrdinaryEntry(t *testing.T) {
 // treats its anchor literally — so this was also a silent divergence the parity gate cannot
 // see, because no world builds a cache root with a metacharacter in it.
 //
-// ⚠ THE PYTHON TWIN OF THIS ROW IS AN INVARIANT GUARD, AND IS LABELLED AS ONE:
-// `tests/test_cairn_cli.py::TestLsEntriesListsENTRIES::
+// ⚠ THE PYTHON TWIN OF THIS ROW (retired with the oracle) WAS AN INVARIANT GUARD, AND WAS LABELLED
+// AS ONE: `tests/test_cairn_cli.py::TestLsEntriesListsENTRIES::
 // test_a_cache_ROOT_carrying_a_glob_METACHARACTER_still_lists_its_entries` PASSES at
-// `a41dd02`. Only this client was wrong; the oracle's row pins that it stays right.
+// `a41dd02`. Only this client was wrong; the oracle's row pinned that it stayed right.
 func TestLsEntriesReadsACacheROOTCarryingAGlobMetacharacter(t *testing.T) {
 	// `t.TempDir()` cannot be made to carry a metacharacter, so `$HOME` is a subdirectory of
 	// it that does — which makes the DEFAULT cache root (`$HOME/.cache/subsystem-store`) the

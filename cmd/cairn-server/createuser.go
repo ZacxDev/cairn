@@ -480,8 +480,8 @@ func openSessionAuthority(ctx context.Context, env map[string]string, warn func(
 // in the journal and delete or correct it — and a count tells an operator that something is
 // wrong without telling them what to edit.
 //
-// ⚠ AND IT IS SILENT WHEN NOTHING WAS DROPPED, WHICH IS THE NORMAL CASE AND KEEPS THIS OFF
-// THE STARTUP OUTPUT `tests/dualrun/` COMPARES BETWEEN THE TWO SERVERS.
+// ⚠ AND IT IS SILENT WHEN NOTHING WAS DROPPED, WHICH IS THE NORMAL CASE AND KEPT THIS OFF
+// THE STARTUP OUTPUT THE RETIRED `tests/dualrun/` GATE COMPARED BETWEEN THE TWO SERVERS.
 //
 // ⚠ IT IS THE ONE-SHOT SPELLING, FOR `-issue-credential`, WHICH READS THE JOURNAL ONCE AND
 // EXITS. A process that keeps reading it wants `newDropAnnouncer` instead — same line, said
@@ -571,7 +571,8 @@ func newDropAnnouncer(journal string, model func() control.Model, warn func(stri
 // stale exactly the way the tally it replaced did, and the one that stood here had already
 // lost `internal/identity`. Adding the first caller here would falsify all of them at once
 // while closing none of the thing they defer, which is a status SURFACE — a `doctor`
-// section, a route, or the startup banner `tests/dualrun/harness.py` compares. So this
+// section, a route, or the startup banner (which the retired `tests/dualrun/harness.py`
+// compared between the two servers). So this
 // reports the EVENT and the remedy, and the value stays where those comments say it is.
 //
 // ⚠ NO COUNT IS QUOTED, AND THE ABSENCE IS DELIBERATE. This sentence used to say "six

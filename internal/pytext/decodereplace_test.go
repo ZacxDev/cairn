@@ -30,8 +30,8 @@ import (
 //
 // ⚠ WHAT IT CANNOT SEE. The fixture is a digest plus a named table, so it speaks
 // for the enumeration in `tests/pytext_decode_replace.py` and nothing else: no
-// CALLER is exercised here, and no rendered byte. `internal/store`'s own tests and
-// `tests/parity/harness.py` are what read this function through a caller.
+// CALLER is exercised here, and no rendered byte. `internal/store`'s own tests are what
+// read this function through a caller (the retired `tests/parity/harness.py` did too).
 
 type decodeReplaceCase struct {
 	Name             string `json:"name"`

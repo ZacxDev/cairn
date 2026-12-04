@@ -1693,9 +1693,10 @@ for (d)"**. This is that line.
 — and renders the resulting VALUES as HTML. It does not render through `internal/report`, and
 it does not write a parser of its own.** Three reasons, in the order they bind:
 
-1. **`internal/report` renders TEXT whose bytes are pinned against the Python oracle.** Its
-   whole contract is `RenderText`, and `tests/parity/` diffs those bytes byte-for-byte between
-   two clients. A browser needs a `<section>` per heading and an `<li>` per bullet; getting
+1. **`internal/report` renders TEXT whose bytes are a FROZEN contract recorded from the Python
+   oracle** (`internal/report/testdata/reader_fixtures.json`). Its whole contract is
+   `RenderText`, which the retired `tests/parity/` also diffed byte-for-byte between two
+   clients. A browser needs a `<section>` per heading and an `<li>` per bullet; getting
    there through `report` would mean parsing its rendered output back apart — a second parser
    with extra steps, whose input is a format deliberately frozen for a different consumer.
    Worse, it would make every HTML change on this surface a change to something the parity gate
@@ -2528,8 +2529,10 @@ pinned by spelling; `TestTheRemovedDefinitionCopyIsAbsentAndChipsArePresent` pin
 HAS one and that the old lines are absent.
 
 ⚠ **THE PAGE STILL DOES NOT ENUMERATE THE TAG SET,** for the reason that always held: the declared
-terms live in `internal/write`'s `tagVocabulary` and in `lib/entry_shape.py`, pinned against each
-other, and a third spelling on a page nothing gates against them is drift waiting to happen.
+terms live in `internal/write`'s `tagVocabulary`, pinned against literals by
+`tests/test_tag_vocabulary.py` (and, until the Python oracle was retired, against
+`lib/entry_shape.py`), and another spelling on a page nothing gates against them is drift
+waiting to happen.
 
 ## 🔴 A HOSTILE TAG IS IN THE ESCAPING DIFFERENTIAL EVEN THOUGH THE LOADER CANNOT PRODUCE ONE
 
