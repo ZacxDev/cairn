@@ -27,10 +27,13 @@ import (
 // HOW THE ORACLE'S ANSWERS GET HERE. `internal/store/testdata/marker_oracle_sweep.json`
 // carries
 // the corpus AXES, the SHA-256 of the assembled corpus and the oracle's verdicts as two
-// bit-strings. `tests/marker_corpus.py` writes it and `tests/test_marker_oracle_sweep.py`
-// re-derives every one of those verdicts from the LIVE `lib/subsystem_resolver` patterns
-// on every pytest run — so the fixture cannot drift away from the regexes it claims to
-// record. This side assembles the SAME corpus from the SAME axes and checks the SHA-256
+// bit-strings. 🔴 IT IS A FROZEN CONTRACT NOW: it was written by `tests/marker_corpus.py`
+// from the retired Python reader's patterns (and re-derived from them on every pytest run
+// while they existed); both went with the Python client, and the fixture is frozen as it
+// stood at ec1b756b15ea37469124c635d0d82f6e10d57899. The verdicts are still CPython's
+// answers, which is what a hand-rolled transcription of a CPython regex must keep
+// matching — so a mismatch here is a narrowing in THIS package, never a reason to
+// re-record the fixture from it. This side assembles the SAME corpus from the SAME axes and checks the SHA-256
 // before reading a single verdict: two assemblers in two languages is the seam that
 // drifts silently, and without the hash a comfortable zero here would be a zero over a
 // corpus the Python side never saw.
@@ -55,7 +58,8 @@ type markerSweepFixture struct {
 }
 
 // loadMarkerSweep reads the fixture and rebuilds the corpus from its axes, in the ONE
-// order `tests/marker_corpus.py` documents. The nesting is load-bearing: change it and
+// order the retired Python generator (`tests/marker_corpus.py`, deleted with the client;
+// read it at ec1b756) assembled it in. The nesting is load-bearing: change it and
 // the SHA-256 check below fires, which is the point of having one.
 func loadMarkerSweep(t *testing.T) (markerSweepFixture, []string) {
 	t.Helper()
@@ -93,7 +97,7 @@ func loadMarkerSweep(t *testing.T) (markerSweepFixture, []string) {
 			"  go     sha256 %s over %d lines\n"+
 			"  python sha256 %s over %d lines\n"+
 			"Every verdict below would then be compared against lines nobody ran. "+
-			"Re-read the assembly order in tests/marker_corpus.py.",
+			"Re-read the assembly order in tests/marker_corpus.py at ec1b756.",
 			got, len(lines), fx.CorpusSHA256, fx.CorpusLines)
 	}
 	if len(fx.Anywhere) != len(lines) || len(fx.NearMiss) != len(lines) {
@@ -206,8 +210,8 @@ func hasFoldingRune(line string) bool {
 // over-guarding is never another guard, and its unique coverage was six mutations that
 // are inert by construction. What it did NOT uniquely cover, and what still guards every
 // consequential case: a fifth folding rune, or a moved target, fails
-// `tests/test_marker_oracle_sweep.py::test_the_re_I_folding_runes_are_exactly_the_four_
-// the_code_names`, which sweeps the whole codepoint space; the U+017F entry — the only
+// `tests/test_cpython_re_folding_runes.py::test_the_re_I_folding_runes_are_exactly_the_four_
+// the_code_names`, which sweeps the whole codepoint space against CPython's `re.I`; the U+017F entry — the only
 // reachable one — fails the Go sweep in this file; and the PRODUCTION enumeration
 // `foldsToASCIILetter` is killed on all four runes by that same sweep. #109's own F2
 // body offers this paragraph as the sufficient alternative ("state plainly that three
@@ -301,7 +305,7 @@ func reIFoldedPrefix(rs []rune, want string) bool {
 // divergence whose only cause WAS the declared fold stopped vanishing and got reported as
 // `1 divergence(s) outside the ONE declared residual` — a false alarm on the one clause
 // that exists to catch a real narrowing. MEASURED on `- Reſolved ſ: …`, now a corpus row
-// (`tests/marker_corpus.py`): oracle True, walk false, whole-line respelling false,
+// (in the frozen fixture's axes): oracle True, walk false, whole-line respelling false,
 // attributed UNDECLARED, the Go sweep RED. No row of that shape existed before, which is
 // why `210 / 0` held over a broken attribution.
 //

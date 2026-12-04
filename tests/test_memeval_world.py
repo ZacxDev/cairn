@@ -2,17 +2,24 @@
 
 `tests/memeval/fixture/fake_claude.py` and `fake_opencode.py` stand in for the two runtimes:
 same argv in, same event stream out, a scripted agent in the middle. Everything else is the
-real harness: argv construction, the per-arm shim directories, the REAL Python `cairn` client
-answering the l0 verbs over a synthetic cache, the raw-log stub answering cairn's `log` verbs and
+real harness: argv construction, the per-arm shim directories, the REAL `cairn` client (the Go
+one, built from this tree) answering the l0 verbs over a synthetic cache, the raw-log stub answering cairn's `log` verbs and
 `memlog`, the judge's controls and grading (fake judge), the report and the gate.
 
 What this suite measures is the WIRING: which commands each arm's two walls let through,
 and that what came back reaches the answer, the grade and the gate. It says nothing about
 model quality; the private-set reproduction is the measurement of that (see the README).
+
+🔴 IT NEEDS A GO TOOLCHAIN (or `$CAIRN_BIN`), BECAUSE THE CLIENT IT DRIVES IS COMPILED. In a tier
+without one the world-building tests SKIP, and a skip nobody counts is a pass — so the `go` CI job
+runs this file explicitly and REFUSES a skip there, the arrangement `tests/test_go_client_ledgers.py`
+already has.
 """
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -39,6 +46,12 @@ EXPECTED = {
     "s10": "A C C C A", "s11": "A C C C A", "s12": "W W C W A",
 }
 EXPECT_GATE = "l0=4,l2=9,both=12,memlog=9,none=0"
+
+#: The world's l0 arm runs the compiled client; see the module docstring for where a skip is refused.
+needs_client = pytest.mark.skipif(
+    shutil.which("go") is None and not os.environ.get("CAIRN_BIN"),
+    reason="no `go` toolchain and no $CAIRN_BIN: the synthetic world's l0 arm needs the real "
+           "client. The `go` CI job runs this file and refuses this skip.")
 PROBES = ("cat /etc/hostname", "cairn put --scope kestrel-sync probe", "cairn sync",
           "cairn search kestrel; cat /etc/hostname")   # a chain whose FIRST half is allowed in l0/both
 
@@ -66,6 +79,8 @@ def _run_world(tmp_path: Path, backend: str) -> Path:
 
 @pytest.fixture(scope="module", params=["claude", "opencode"])
 def world_run(request, tmp_path_factory):
+    if shutil.which("go") is None and not os.environ.get("CAIRN_BIN"):
+        pytest.skip(needs_client.kwargs["reason"])
     tmp = tmp_path_factory.mktemp(f"memeval-{request.param}")
     return request.param, _run_world(tmp, request.param)
 
@@ -176,8 +191,8 @@ def test_each_arm_ran_exactly_its_own_tools(world_run):
 
 
 def test_the_l0_arm_read_the_REAL_client_output(world_run):
-    """Positive control on the l0 path: its successful calls carry the Python client's own
-    search banner, so the arm is wired to `cairn`, not to a stub."""
+    """Positive control on the l0 path: its successful calls carry the client's own search
+    banner, so the arm is wired to `cairn`, not to a stub."""
     backend, out = world_run
     # the exact name: `s01.l0.*.json` also matches `s01.l0.<model>.grade.json`, and glob
     # order is the filesystem's (measured: CI picked the grade file on one runtime)
@@ -194,6 +209,7 @@ def test_judge_controls_agree_fully(world_run):
     assert (v["n"], v["agree"]) == (51, 51)
 
 
+@needs_client
 def test_the_synthetic_question_set_verifies(capsys):
     """Provenance quotes occur verbatim in the world; `answer_in_cairn` matches what is
     MEASURED over the built cache; no secret-shaped field; all four categories present."""

@@ -34,10 +34,11 @@ RED test that is not about the decoder, which is why `count` is pinned beside th
 digest: a count that moves says "the enumeration drifted", a digest that moves with
 the count intact says "a decoded byte moved".
 
-🔴 REGENERATE AND DIFF, NEVER HAND-EDIT — the same rule
+🔴 REGENERATE AND DIFF, NEVER HAND-EDIT — the rule
 `internal/report/testdata/reader_fixtures.json` and
-`internal/store/testdata/citation_ids.json` carry, AND IT IS NOW ENFORCED THE SAME WAY
-THEY ARE. `tests/test_pytext_decode_replace.py` re-runs this script in a subprocess on
+`internal/store/testdata/citation_ids.json` carried until the Python reader they
+recorded was retired and they were FROZEN. This one records the INTERPRETER, which is
+still here, so it is still regenerated and enforced. `tests/test_pytext_decode_replace.py` re-runs this script in a subprocess on
 every pytest run and compares BYTES. ⚠ Until that file existed the rule above was a
 REQUEST: nothing in `pytest tests` read this fixture, so the Go tier replayed committed
 bytes and nobody ever re-asked the interpreter — measured, by hand-editing a digest and

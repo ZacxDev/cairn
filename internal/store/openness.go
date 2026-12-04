@@ -284,8 +284,8 @@ func hasFoldedPrefix(rs []rune, want string) bool {
 // corpus, while the comment one function over read as though it were closed. Read a
 // convergence claim as being about the RUN it was measured on, never about a caller.
 //
-// The ledger, measured by `internal/store/markersweep_test.go` over the corpus
-// `tests/marker_corpus.py` generates:
+// The ledger, measured by `internal/store/markersweep_test.go` over the frozen corpus in
+// `testdata/marker_oracle_sweep.json`:
 //
 //	`\d` in the date prefix (`looksISODate`)    CLOSED — `unicode.IsDigit`
 //	`\d` in the ref atoms (`refAtomEnds`)       CLOSED — `unicode.IsDigit`

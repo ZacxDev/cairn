@@ -35,15 +35,13 @@ import "slices"
 // later edit can wire into `parseTagsField`, and the refusal that edit produces is the
 // outage above. It is also unexported, so no consumer of this package can grow a second
 // copy of the check — `internal/client` imports `write.BulletTextMax` and could
-// otherwise have grown a client-side pre-check, which `tests/parity/` would then need
-// in BOTH clients to stay green.
+// otherwise have grown a client-side pre-check, a second spelling of the refusal.
 //
 // ⚠ SORTED, AND THAT IS PART OF THE REFUSAL'S CONTRACT RATHER THAN TIDINESS. The
-// refusal message joins this slice with `|`; `lib/entry_shape.py`'s `TAG_VOCABULARY`
-// joins its own tuple the same way; `tests/conformance/` compares the two servers'
-// response bytes for a `PUT` carrying an off-vocabulary tag. Reordering or extending
-// one side alone is a RED corpus, not a review comment —
-// `tests/test_tag_vocabulary.py` is the cheaper red that says which side moved.
+// refusal message joins this slice with `|`, and `tests/conformance/` replays a `PUT`
+// carrying an off-vocabulary tag against its frozen golden (recorded from the retired
+// Python oracle, which joined its own copy the same way). Reordering or extending it is a
+// RED corpus, not a review comment — `tests/test_tag_vocabulary.py` is the cheaper red.
 //
 // ⚠ AND THE BROWSER IS NOT A WRITER, WHICH IS WHY NO BROWSER-SIDE GATE EXISTS. Measured
 // rather than assumed: every state-changing route in `internal/ui/routes.go`'s dispatch

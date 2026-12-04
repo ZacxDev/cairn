@@ -1,10 +1,9 @@
 """`packages.ui-image`'s runtime contract, pinned against the Go source it must agree with.
 
 🔴 WHY THIS FILE EXISTS, AND WHY IT IS NOT A COPY OF ITS SIBLING.
-`tests/test_flake_go_image_runtime_contract.py` pins the Go POD, and it can lean on
-`server/Dockerfile` as a second independent statement of the contract — that is what
-`tests/test_flake_image_matches_dockerfile.py` compares against. **The UI surface has no
-Dockerfile and never will**, so there is no second statement to compare with, and the
+`tests/test_flake_go_image_runtime_contract.py` pins the Go POD's image as DERIVED from the
+pod's contract bindings, and `tests/test_server_deployment_defaults.py` pins those against
+the pod's code defaults. **The UI surface has no Dockerfile and never will**, and the
 duplication that actually exists is between `flake.nix`'s `uiPort`/`uiSessionDir` bindings
 and the `defaultPort`/`defaultSessionFile` constants in `cmd/cairn-ui/main.go`. This module
 reads BOTH and fails when either moves alone.
@@ -45,7 +44,7 @@ import pytest
 # `Config.User: 0:0`. The sibling module records that identical mutation as a defect it had
 # already shipped and closed with this very function, so the substring form was a
 # regression to a pre-fix shape under the same test name. One reader, one place.
-from test_flake_image_matches_dockerfile import flake_image_arg
+from test_server_deployment_defaults import flake_image_arg
 
 # 🔴 AND THE LAYER PREDICATE COMES FROM THE CHECK'S OWN SCRIPT, for the same reason. This
 # module had its own copy of "which of the four `dockerTools` spellings names this
@@ -73,10 +72,10 @@ POD_IMAGE_NAMES = ("cairn-store", "cairn-store-go")
 #: with wrong values satisfies every key-based assertion while shipping a broken surface.
 #:
 #: ⚠ IT IS A BARE ATTRSET, NOT A `//` OVER A SHARED BINDING, and that asymmetry with the pod
-#: is deliberate rather than an oversight: `serverEnvGo` is `{ }` today, so `serverEnvGo //
-#: { … }` here would read as inheriting a contract while inheriting nothing, and it would
-#: silently start inheriting CPython knobs the day somebody adds one to `serverEnv` for the
-#: Python pod. This surface has no interpreter.
+#: is deliberate rather than an oversight: `serverEnv` is the POD's contract (`{ }` today), so
+#: `serverEnv // { … }` here would read as inheriting a contract while inheriting nothing, and
+#: it would silently start inheriting whatever the pod later needs. This surface is a
+#: different program.
 UI_IMAGE_ENV_FORM = (
     'pkgs.lib.mapAttrsToList (k: v: "${k}=${v}") { PATH = serverPath; '
     "SSL_CERT_FILE = goServerCaBundle pkgs; }"
