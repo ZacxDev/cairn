@@ -158,8 +158,8 @@ jobs:
       # paragraph above says it prevents. The floor WAS `m - min(50, max(1, m/20))`
       # for a measured `m`: close enough that a real narrowing cannot hide under
       # it, loose enough that removing a handful of tests in a PR does not turn
-      # this into a permanently-red gate nobody reads. (That formula still sets
-      # the parity harness's case floor.) This step's floor is now `m` ITSELF —
+      # this into a permanently-red gate nobody reads. (That formula also set the
+      # retired parity harness's case floor.) This step's floor is now `m` ITSELF —
       # the last transition above the `FLOOR` literal says why.
       #
       # ⚠ THIS IS AN INVARIANT GUARD, NOT REGRESSION COVERAGE. No bug ever
@@ -845,8 +845,8 @@ jobs:
 
       # 🔴 `vet` BEFORE `test`, and both before the corpus. Each is a different
       # question: vet reads the code, the unit tests exercise the guards, and the
-      # conformance corpus measures the SERVED behaviour against the oracle's
-      # recorded contract. A green on any one of them is not the others.
+      # conformance corpus measures the SERVED behaviour against the contract the
+      # retired oracle recorded (frozen) plus the Go-recorded goldens since. A green on any one of them is not the others.
       # 🔴 THIS JOB IS THE TIER THAT MUST NOT SKIP A GIT-DEPENDENT TEST.
       # `internal/depspolicy`'s `TestAnUNTRACKEDNestedModuleIsIGNOREDButATRACKEDOneIsNOT` is the only
       # thing that exercises the tracked-file path behind `NestedModuleDirs` — the path that stops a
@@ -1748,8 +1748,8 @@ jobs:
 
   # 🔴 THE ONE JOB THAT RENDERS A PAGE IN A BROWSER, AND THE ONLY ONE THAT CAN SEE THE
   # FOUR THINGS `uiaudit/README.md` ENUMERATES. Every other job in this file reads bytes:
-  # the conformance corpus reads a served HTTP contract, the parity harness reads two
-  # CLIs' stdout, `internal/report`'s fixture reads the oracle's rendered text. None of
+  # the conformance corpus reads a served HTTP contract, `internal/report`'s frozen
+  # fixture reads the retired oracle's rendered text. None of
   # them can observe a cookie flag a browser HONOURED, an axe violation that is a function
   # of computed style, or a layout at 390px.
   #
@@ -2494,7 +2494,7 @@ jobs:
             grep -F "$line" "$UIAUDIT_WORK/walk.log"
           done
 
-  # 🔴 THE POSTGRES TIER, AND IT IS ITS OWN JOB FOR THE REASON `parity` IS: its verdict is
+  # 🔴 THE POSTGRES TIER, AND IT IS ITS OWN JOB FOR THE REASON `go` IS: its verdict is
   # readable on its own in the checks list, and it is the ONLY job in this workflow that
   # can fail for "the SQL is wrong". Folding it into `go` would put a database-shaped
   # failure behind a 38-minute mutation battery and make the two indistinguishable at a

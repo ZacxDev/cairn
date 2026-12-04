@@ -98,6 +98,9 @@ EXPECTED_SITES = {
     # record, the byte-identity capture harness and the Python instances test — were deleted with
     # the Python oracle; the SHRINK arm saw each go.)
     "internal/client/state.go",
+    # `lib/README.md`'s routing section, re-homed when the Python client was deleted. It is
+    # the file that carries the narrowing in full, so it is a site by construction.
+    "internal/client/ROUTING.md",
 }
 
 #: Where to look. 🔴 `cmd/` AND THE TOP-LEVEL FILES WERE MISSING, AND AN AUDIT

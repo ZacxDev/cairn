@@ -187,10 +187,10 @@ anyone editing that path:
   - 🔴 **AND THAT GUARANTEE IS ABOUT *LABELLING*, NOT ABOUT *ROUTING* — the
     sentence above is echoed at SEVERAL sites, and the number is deliberately
     not written here — `tests/test_narrowing_echo_sites.py` holds the set.** They
-    are: here, `internal/client/instances.go`, `tests/parity/README.md`, `cairn`'s
-    `_instance_for` docstring, `internal/client/routes.go`'s `readInstance`,
-    `internal/client/state.go`'s `BannerNamed`, `tests/test_cairn_instances.py`,
-    and `tests/unchanged_output_capture.py`, the harness that measures the claim.
+    are: here, `internal/client/instances.go`, `internal/client/routes.go`'s
+    `readInstance`, and `internal/client/state.go`'s `BannerNamed`. (Five more were
+    deleted with the Python client: its script, the parity record, its instances
+    test, and the byte-identity capture harness that measured the claim.)
     Every one of them reads wider than it is, and every one carries this
     narrowing. ✅ **THE SET IS NOW ASSERTED, AND THE RE-COUNT RECIPE THAT STOOD
     HERE IS DELETED RATHER THAN CORRECTED** — it matched two literal phrases, so
