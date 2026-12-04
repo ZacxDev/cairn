@@ -1005,7 +1005,7 @@ read's bytes; `--list` is unchanged) has no home beside the code, so it stays th
 - Not every bullet-ish line carries an id. Prose, blanks, an *indented* dash (a continuation), a
   dash inside a code fence and text before a section's first bullet print in full with **no**
   token — **a missing id is never evidence that a bullet was not printed.**
-- **Echoing a recalled bullet VERBATIM into a write** is safe: both pods strip a TRAILING token
+- **Echoing a recalled bullet VERBATIM into a write** is safe: the pod strips a TRAILING token
   before hashing, so it still answers `duplicate`. The token counts against the 2,000-character
   cap.
 - 🔴 **A token quoted INSIDE new prose is PERMANENT**, and a line can then carry two:
