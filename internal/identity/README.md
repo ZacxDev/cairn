@@ -291,9 +291,10 @@ name that was never implemented.
 
 🔴 **THE RENAME GOES THROUGH `internal/envalias` AND NOWHERE ELSE**, so there is exactly one
 definition of "which spelling is read" — `written` in `config.go`. The deprecation window
-closes at the ledger's single `RemovalAnchor`, which is `packages.cairn`'s retirement (P8);
-that is a wider promise than these pairs need and is not a claim that the Python client
-reads them. The one place this package's resolver and `envalias.Value` deliberately part is
+closes at the ledger's single `RemovalAnchor`. That anchor was `packages.cairn`'s retirement
+(P8) — a wider promise than these pairs needed, and never a claim that the Python client read
+them; P8 has happened, the aliases were deliberately kept, and the anchor is now a release
+whose `CHANGELOG.md` entry announces their removal (`internal/envalias`'s package doc). The one place this package's resolver and `envalias.Value` deliberately part is
 a **whitespace-only** current name, which is refused here rather than falling through to the
 deprecated spelling — see `written`'s comment, and `oidcrename_test.go`.
 
@@ -720,8 +721,8 @@ callback deliberately does not count; its listeners (`internal/clientapi`,
 A request whose bearer token's signature verified — authenticated, or `claims-refused` —
 gets two fields **appended after `status=`**: `sub=` and `jti=` from the signed token (`-`
 when absent; a non-string `jti` reads as absent rather than refusing the token, since it was
-ignored before). Every other line is byte-identical to before, which is what keeps
-`tests/dualrun/`'s line-for-line comparison with the oracle unmoved. Values pass through
+ignored before). Every other line is byte-identical to before, which is what kept the
+retired `tests/dualrun/`'s line-for-line comparison with the oracle unmoved. Values pass through
 `auditField` (a space becomes `_`, a control character `?`), so a value cannot forge a field
 or a line.
 
@@ -759,11 +760,11 @@ Pinned by `jwksrun_test.go`, which records the waits `Run` asks for rather than 
 
 ⚠ **"REPORTABLE" IS THE WORD IT EARNS, NOT "REPORTED".** No deployed program prints
 `KeySetStatus`, for the same reason nothing prints `control.Staleness`: the one place to
-put it is `cmd/cairn-server`'s startup banner, which `tests/dualrun/harness.py` compares
-between the two servers, so a Go-only field there moves a gate. **CLOSING CONDITION:** the
-same one `internal/control/README.md` states — a render (a `doctor` section, a status
-route, or a banner field declared in `wire.NORMALIZATIONS`) that a `tests/dualrun/` run
-exits 0 with.
+put it is `cmd/cairn-server`'s startup banner, which the retired `tests/dualrun/harness.py`
+compared between the two servers, so a Go-only field there would have moved a gate. That gate
+went with the Python oracle; the render is simply unbuilt. **CLOSING CONDITION:** the same
+one `internal/control/README.md` states — a render (a `doctor` section, a status route, or a
+banner field) an operator can read.
 
 ### A key set from a file: the issuer leaves the startup path
 

@@ -348,15 +348,15 @@ func Recall(storeRoot string, opts RecallOptions, visible store.ScopeSet) (Recal
 	//
 	// ⚠ THAT RULE BINDS THE `ref-to-absent` BRANCHES TOO, AND THE ORACLE DISAGREED AT ONE OF
 	// THEM. `lib/subsystem_recall.py` passed the SCOPE total on the membership-test branch
-	// below while this side passed the narrowed count. The oracle now matches this side,
-	// which is the one the rule names.
+	// below while this side passed the narrowed count. The oracle came to match this side,
+	// which is the one the rule names, before it was retired.
 	//
 	// ⚠ AND NO CONSUMER COULD HAVE OBSERVED IT — FIXED BEFORE IT HAD ONE, WHICH IS A NARROWER
 	// CLAIM THAN THE DRAFT MADE. That draft called it a LIVE divergence on the grounds that
 	// `report_json` serialises the field, and that does not follow: there is no Go JSON
-	// payload for a recall report at all, and the oracle's `report_json` has no caller outside
-	// `tests/` — `lib/subsystem_recall.py`'s own `--json` entrypoint passes no `ref_to`, so it
-	// cannot reach this branch, and `cairn` renders text. Nothing renders `TotalInScope` here
+	// payload for a recall report at all, and the oracle's `report_json` had no caller outside
+	// `tests/` — `lib/subsystem_recall.py`'s own `--json` entrypoint passed no `ref_to`, so it
+	// could not reach this branch, and `cairn` rendered text. Nothing renders `TotalInScope` here
 	// either, so no byte-diff gate could see it. Worth keeping the two sides agreed on a
 	// field's MEANING; not worth reading as a shipped defect.
 	scopeTotal := len(entries)

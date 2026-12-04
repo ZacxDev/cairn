@@ -156,9 +156,10 @@ func LsEntries(env Env, opts Options) (int, error) {
 		// `anchor.go`. The measurements that were recorded here have moved beside the code
 		// that carries them (`Put` below, `Focus` in `focus.go`, `ReapOrphans` in
 		// `snapshot.go`), because a comment describing a hazard as OPEN is a claim like any
-		// other and this one would now be false. Residual 9 in `tests/parity/README.md` is
-		// retired with it; what remains there are the two NARROW divergences the fix chose
-		// deliberately, which are a different statement.
+		// other and this one would now be false. Residual 9 in `tests/parity/README.md` was
+		// retired with it; what remained there were the two NARROW divergences the fix chose
+		// deliberately, which are a different statement (that README is deleted with the
+		// oracle; read it at `ec1b756`).
 		//
 		// 🔴 A SCOPE'S `README.md` IS ITS POLICY SHEET, NOT AN ENTRY. Until the filter
 		// existed `ls-entries` listed every scope's sheet as `<scope>/README.md` — measured
@@ -198,10 +199,10 @@ func LsEntries(env Env, opts Options) (int, error) {
 		// The cache-root row does not reach this walk on EITHER client. `ResolveState` runs
 		// first and reads `.sync-stamp`: the Go client turns that into a state whose
 		// `ExitHint` is `ExitUnreachableNoCache`, banners `store-unreachable, no cache`, and
-		// the loop `continue`s above — so this code never runs. The oracle raises an UNCAUGHT
+		// the loop `continue`s above — so this code never runs. The oracle raised an UNCAUGHT
 		// `PermissionError` out of `resolve_state`'s `(cache / SYNC_STAMP).exists()` and
-		// exits 1 with a traceback, which is `tests/parity/README.md` residual 4's route, not
-		// a quiet empty listing.
+		// exited 1 with a traceback, which was `tests/parity/README.md` residual 4's route
+		// (deleted with the oracle; read it at `ec1b756`), not a quiet empty listing.
 		//
 		// So the claim this paragraph is entitled to is the narrow one: an unreadable SCOPE
 		// DIRECTORY contributes no lines and its siblings still list, on both clients. An
@@ -256,8 +257,8 @@ func LsEntries(env Env, opts Options) (int, error) {
 		// unreadable root refuses the whole listing or only that instance's. The two must be
 		// decided together. ⚠ `Validate`'s copy of this read is not closed either — it
 		// RETURNS the raw `*os.PathError` rather than discarding it, so the exit code is 3
-		// but the text is not the reader's sentence while the oracle tracebacks at 1;
-		// `tests/parity/README.md` row 4 carries that whole depth.
+		// but the text is not the reader's sentence while the oracle died with a traceback at 1;
+		// `tests/parity/README.md` row 4 carried that whole depth (deleted with the oracle).
 		scopeDirs, _ := os.ReadDir(cache)
 		for _, d := range scopeDirs {
 			scopePath := filepath.Join(cache, d.Name())
@@ -634,8 +635,8 @@ func Validate(env Env, opts Options) (int, error) {
 	// `index entry unreadable: under <root> (PermissionError: …)`, while the ORACLE dies with
 	// a traceback at exit 1. `recall` and `search` are byte-identical at 3 for that same
 	// root, because they reach the walk through `LoadStore`; only this verb reads the root
-	// itself. Both cache-root modes are `tests/parity/README.md` row 4, which carries them
-	// with a closing condition. UNGATED.
+	// itself. Both cache-root modes were `tests/parity/README.md` row 4, which carried them
+	// with a closing condition (deleted with the oracle; read it at `ec1b756`). UNGATED.
 	var held []string
 	entries, readErr := os.ReadDir(cache)
 	if readErr != nil {
@@ -777,8 +778,9 @@ func Validate(env Env, opts Options) (int, error) {
 		// `cairn: <scope>: 0 of 0 entry file(s) parse, 0 malformed` at exit **0** — a
 		// confident zero over a directory nothing read — while the oracle dies with a
 		// `FileNotFoundError` traceback at exit **1**. UNGATED, and declared in
-		// `tests/parity/README.md` → "What the gate structurally cannot see": no STATIC world
-		// reaches the read, so the parity gate cannot own it.
+		// `tests/parity/README.md` → "What the gate structurally cannot see" (deleted with the
+		// oracle; read it at `ec1b756`): no STATIC world reaches the read, so the parity gate could not
+		// own it.
 		//
 		// ⚠ AN UNCLAIMED CONSEQUENCE, RECORDED BECAUSE NO FIXTURE COVERS IT: reading the
 		// directory (`EntryFileNames` → `os.ReadDir`) instead of globbing
@@ -1077,15 +1079,13 @@ func Put(env Env, opts Options) (int, error) {
 		// `cannot derive a revision — 0 cached file(s) match …`, exit 2 — while the oracle
 		// still answered `replaced` at exit 0. See `anchor.go` for the class.
 		//
-		// ⚠ `opts.Ref` IS NOW LITERAL TOO, AND THAT IS A SECOND DECLARED DIVERGENCE
-		// (`tests/parity/README.md` residual 9). The oracle interpolates the ref into its
-		// pattern, so `--ref 'wid*'` is a WILDCARD there: it can match exactly one file and
-		// derive a precondition from `widget-cfg.md` while the `PUT` that follows addresses
-		// an entry literally named `wid*` — a precondition taken from bytes the request is
-		// not addressing, which is the one thing this block exists to prevent. Here it finds
-		// nothing and refuses with the count. Unreachable from the parity corpus (no row
-		// passes a metacharacter `--ref`), reachable from a keyboard, and the refusal is the
-		// safe side.
+		// 🔴 `opts.Ref` IS LITERAL TOO. Interpolated into a pattern, `--ref 'wid*'` would be a
+		// WILDCARD: it could match exactly one file and derive a precondition from
+		// `widget-cfg.md` while the `PUT` that follows addresses an entry literally named
+		// `wid*` — a precondition taken from bytes the request is not addressing, which is the
+		// one thing this block exists to prevent. Here it finds nothing and refuses with the
+		// count. (The retired Python client did interpolate it; that was declared as a
+		// divergence until the client was deleted.)
 		//
 		// The `<ref>.*.md` family keeps its ONE wildcard, in `refVariantName` above.
 		scopeDir := filepath.Join(cache, scope)

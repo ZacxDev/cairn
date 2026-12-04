@@ -14,8 +14,8 @@ import (
 //
 // 🔴 SWEPT BY PREFIX, NOT LISTED — AND THE VERSION BEFORE THIS ONE CLAIMED THE SWEEP
 // WITHOUT DOING IT. Its comment called this "the Go-side sibling of
-// `tests/testlib/env_pin.py`, which does the same job". `env_pin` clears by PREFIX plus the
-// derived host-label names; this function hand-listed four extras beside the ledger and so
+// `tests/testlib/env_pin.py`, which does the same job". `env_pin` (since retired with the Python
+// client) cleared by PREFIX plus the derived host-label names; this function hand-listed four extras beside the ledger and so
 // missed `CAIRN_MIRROR_ROOT`, which `cli.go` reads with a direct `os.Getenv`. A developer
 // with that exported reached a test that believed it had cleared the environment. The
 // docstring named a relationship while the body inspected one side of it.

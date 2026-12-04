@@ -39,8 +39,8 @@ pin does not make unrelated PRs conflict, and it is kept.
 may live there BECAUSE the `mutants` job runs it, and that argument was false when written. That
 is a claim about CI behaviour, not a count, and it is checked against the job's own steps.
 
-The precedent is `tests/test_flake_image_matches_dockerfile.py`: two files stating one
-fact, pinned against each other, red when one moves alone.
+The precedent was the (since split) `tests/test_flake_image_matches_dockerfile.py`: two files
+stating one fact, pinned against each other, red when one moves alone.
 """
 
 from __future__ import annotations
@@ -58,8 +58,6 @@ PUBLISH_BATTERY = REPO_ROOT / "tests" / "publish_workflow_mutants.py"
 ROUTING_BATTERY = REPO_ROOT / "tests" / "routing_mutants.py"
 README = REPO_ROOT / "internal" / "control" / "README.md"
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-PARITY_README = REPO_ROOT / "tests" / "parity" / "README.md"
-DUALRUN_HARNESS = REPO_ROOT / "tests" / "dualrun" / "harness.py"
 
 
 def _battery(path: Path = BATTERY, name: str = "cairn_control_mutants"):
@@ -102,10 +100,11 @@ def _flatten(text: str) -> str:
 # A count reappearing ANYWHERE in them reds, not only at the old anchors — a new sentence is
 # the way the class would come back.
 #
-# ⚠ THE FIRST THREE WERE THE SITES THAT CARRIED ONE; THE OTHER THREE ARE WHERE A BATTERY'S SIZE
-# IS ALSO DESCRIBED (each battery's own header, the P2 record) and were added after an audit
-# found the sweep did not read them.
-COUNT_FREE = (README, CI, ROUTING_BATTERY, PUBLISH_BATTERY, PARITY_README, DUALRUN_HARNESS)
+# ⚠ THE FIRST THREE WERE THE SITES THAT CARRIED ONE; THE OTHERS ARE WHERE A BATTERY'S SIZE IS
+# ALSO DESCRIBED (each battery's own header) and were added after an audit found the sweep did
+# not read them. (Two more — the P2 parity record and the dual-run harness — were swept until
+# they were deleted with the Python oracle.)
+COUNT_FREE = (README, CI, ROUTING_BATTERY, PUBLISH_BATTERY)
 
 # 🔴 CASE-INSENSITIVE, AND `mutant` WITH OR WITHOUT THE `s`, JOINED BY SPACE OR HYPHEN. The first
 # spelling, `(\d+)\s+mutants\b`, was measured missing `339 MUTANTS` (a shouted heading),
@@ -165,14 +164,14 @@ def test_the_sweep_is_an_instrument() -> None:
 def test_the_sweep_reads_the_real_files() -> None:
     """A POSITIVE CONTROL ON THE INPUT: the sweep must SEE a count in each guarded file.
 
-    Every file but the dual-run harness carries at least one historical `at N mutants`
-    measurement today, so a sweep that finds no `N mutants` at all — present or historical — in
-    one of them is reading the wrong file or an empty one, and its clean verdict would mean
-    nothing. The harness carries none, so for EVERY file the control is also planted: a
-    present-tense count appended to the file's real text must be the one hit reported, which
-    fails if the file's own content (an unclosed fence, a stray `#`) swallows what follows.
+    Every guarded file carries at least one historical `at N mutants` measurement today, so a
+    sweep that finds no `N mutants` at all — present or historical — in one of them is reading
+    the wrong file or an empty one, and its clean verdict would mean nothing. For EVERY file the
+    control is also planted: a present-tense count appended to the file's real text must be the
+    one hit reported, which fails if the file's own content (an unclosed fence, a stray `#`)
+    swallows what follows.
     """
-    historical_bearing = [p for p in COUNT_FREE if p != DUALRUN_HARNESS]
+    historical_bearing = list(COUNT_FREE)
     blind = [
         str(p.relative_to(REPO_ROOT))
         for p in historical_bearing

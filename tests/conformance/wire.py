@@ -2,8 +2,8 @@
 
 🔴 THIS MODULE SPEAKS HTTP AND NOTHING ELSE. It imports no part of the server
 and no part of the client. Everything it knows about the implementation under
-test arrives as a base URL and a token file, which is what makes the same corpus
-runnable against the Python oracle today and an unmodified Go binary later.
+test arrives as a base URL and a token file, which is what let the same corpus be
+recorded from the Python oracle and replayed, unmodified, against the Go binary.
 
 🔴 EVERY NORMALIZATION IS A NAMED ROW IN `NORMALIZATIONS`, WITH A REASON, AND A
 CASE DECLARES THE ONES THAT APPLY TO IT. There is deliberately no "ignore
@@ -497,7 +497,7 @@ def issue(base_url: str, case: cases_mod.Case, principals: dict[str, Any]) -> Re
 
 
 #: A raw request line may need the run's own credential, and the tokens are
-#: minted per run (see `oracle.py`). `{{<name>}}` is substituted with that
+#: minted per run (see `fixture.py`). `{{<name>}}` is substituted with that
 #: principal's token — the same indirection `principal:` gives an ordinary row,
 #: spelled so it survives inside a literal header line.
 #:
@@ -657,7 +657,8 @@ def body_from_record(rec: dict[str, Any]) -> bytes:
         raise WireError(
             f"golden for case {rec['case']!r} is INTERNALLY INCONSISTENT: its body "
             f"hashes to {digest} but the file records {body['sha256']}. A golden is "
-            f"generated, never hand-written — regenerate it instead of editing it."
+            f"generated, never hand-written — restore it from git, or (for a golden recorded "
+            f"from the Go server) delete it and re-record it with `run_go.sh record`."
         )
     return data
 
@@ -682,8 +683,8 @@ def read_golden(directory: Path, case_id: str) -> dict[str, Any]:
     path = golden_path(directory, case_id)
     if not path.is_file():
         raise WireError(
-            f"no golden for case {case_id!r} at {path}. Regenerate the fixtures: "
-            f"`python3 tests/conformance/suite.py generate`"
+            f"no golden for case {case_id!r} at {path}. Record it from the Go server and "
+            f"review it: `tests/conformance/run_go.sh record {case_id}`"
         )
     rec = json.loads(path.read_text(encoding="utf-8"))
     if rec["body"]["kind"] != "tar_gz_manifest":

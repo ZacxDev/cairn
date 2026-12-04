@@ -166,10 +166,10 @@ func LineOpenness(line string) (openness, resolvedBy string) {
 // "the sweep below reports 0 divergences across all three populations" and there was no
 // sweep below — not in this file, not anywhere in the tree, and the figures it quoted
 // were unreproducible. The sweep is now
-// `internal/store/markersweep_test.go`, over the corpus `tests/marker_corpus.py`
-// generates and `internal/store/testdata/marker_oracle_sweep.json` carries; the
-// oracle's side of it is re-derived from the LIVE patterns by
-// `tests/test_marker_oracle_sweep.py` on every pytest run.
+// `internal/store/markersweep_test.go`, over the corpus whose axes and CPython verdicts
+// `internal/store/testdata/marker_oracle_sweep.json` carries — FROZEN since the Python
+// reader that produced the verdicts was retired (it was re-derived from the live patterns
+// on every pytest run until then).
 //
 // So, MECHANICALLY: widen `hasFoldedPrefix` to fold the four runes `foldsToASCIILetter`
 // names — `unicode.SimpleFold` alone will NOT do it, U+0130 and U+0131 have no simple

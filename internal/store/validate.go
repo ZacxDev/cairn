@@ -140,13 +140,13 @@ func nuanceBody(path string) (string, bool) {
 	// `Action` is not `Take` either. What `ActionFor` buys here is the SHARED TABLE,
 	// not the raised error.
 	//
-	// ⚠ AND THE TWO CLIENTS DIVERGE ON THAT BRANCH. `lib/entry_shape.py`'s
-	// `_nuance_body` calls `action_for(...) != TAKE`, and `action_for` raises
+	// ⚠ AND THE TWO CLIENTS DIVERGED ON THAT BRANCH. The retired `lib/entry_shape.py`'s
+	// `_nuance_body` called `action_for(...) != TAKE`, and `action_for` raised
 	// `AssertionError` on an unmapped kind with nothing catching it — so the oracle
-	// ABORTS where this returns "no nuance section". UNREACHABLE TODAY in both:
-	// `TestTheActionTablesAreTotal` here and `TestClassifierIsTotal` on the Python
-	// side pin the kind set against the loader table two-way, so no unmapped kind can
-	// exist to reach either branch. Recorded rather than closed — closing it means
+	// ABORTED where this returns "no nuance section". UNREACHABLE TODAY:
+	// `TestTheActionTablesAreTotal` pins the kind set against the loader table two-way
+	// (`TestClassifierIsTotal` did the same on the Python side), so no unmapped kind can
+	// exist to reach this branch. Recorded rather than closed — closing it means
 	// giving this function an error return that both call sites would discard, which
 	// is the same swallow one frame further out.
 	//
@@ -596,11 +596,12 @@ const AdvisoryQuoteMax = 120
 // zero from an instrument that walked nothing, and it must not render anywhere near a
 // clean-looking count.
 //
-// 🔴 THIS IS ONE HALF OF A PAIR KEPT BYTE-IDENTICAL BY `tests/parity/`. The oracle's
-// spelling is `entry_shape.validation_advisory_lines`. Changing either alone IS a
-// divergence, and the parity world seeds a scope carrying a dropped line, an
-// out-of-reach marker, a renamed heading, a duplicated-and-empty heading and every
-// open-action population precisely so a one-sided edit is RED rather than invisible.
+// 🔴 THIS WAS ONE HALF OF A PAIR KEPT BYTE-IDENTICAL BY `tests/parity/`. The oracle's
+// spelling was `entry_shape.validation_advisory_lines`, and the parity world seeded a scope
+// carrying a dropped line, an out-of-reach marker, a renamed heading, a duplicated-and-empty
+// heading and every open-action population so a one-sided edit was RED rather than
+// invisible. Both are deleted with the oracle; nothing compares these lines against a
+// second implementation any more.
 //
 // 🔴 EVERY FINDING SET IS A REQUIRED PARAMETER, NOT A VARIADIC OR AN OPTION STRUCT, and
 // that is the point of the signature. A caller that never wired a scanner would

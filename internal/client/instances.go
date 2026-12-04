@@ -15,7 +15,7 @@ import (
 
 // WHICH INSTANCE does a scope live on, and where is each instance configured?
 //
-// The Go port of `lib/cairn_instances.py` and of `subsystem_read_store`'s alias half. A
+// The Go port of the retired `lib/cairn_instances.py` and of `subsystem_read_store`'s alias half. A
 // deployment may point one client at more than one cairn; this file owns what is configured,
 // which instance a scope belongs to, and whether the two agree — for a client that knows
 // NOTHING about who routes where. The scope→alias table is an INPUT (a file), never a constant
@@ -63,12 +63,14 @@ import (
 // here. `README.md`'s announcement DROPS it rather than recording it — this comment once said
 // the opposite, and the draft paragraph it referred to was cut: a consumer-facing section
 // cannot hand a consumer an action for a change that measurably is not one. The record lives
-// here, in `lib/README.md`'s bullet and in `tests/parity/README.md`, which is where a
-// contributor who might re-derive the wrong expectation reads.
+// here and in `ROUTING.md`, which is where a contributor who might re-derive the wrong
+// expectation reads (it also lived in `lib/README.md`'s bullet and `tests/parity/README.md`,
+// both deleted with the Python oracle; read it at `ec1b756`).
 //
 // `sync`, `ls-entries` and `doctor` route NOTHING, so none of
-// this reaches them. The same clause is on `lib/README.md`'s bullet, in `tests/parity/README.md`,
-// in `cairn`'s `_instance_for` and on `Sync`.
+// this reaches them. The same clause is in `ROUTING.md` and on `Sync` (and was on
+// `lib/README.md`'s bullet, in `tests/parity/README.md` and in `cairn`'s `_instance_for`, all
+// deleted with the Python oracle).
 //
 // 🔴 AND THAT LAST CLAUSE USED TO GIVE A DIFFERENT, FALSE REASON — "take no scope, so none of
 // this reaches them" — WHICH `--help` FALSIFIES FOR TWO OF THE THREE. `cairn sync` and

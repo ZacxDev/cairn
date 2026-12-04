@@ -100,8 +100,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 from testlib import mutant_select, mutant_tree  # noqa: E402
 
-PY_ROUTING = "tests/test_cairn_instances.py"
-PY_STORE = "tests/test_subsystem_read_store.py"
 
 
 @dataclass(frozen=True)
@@ -118,7 +116,7 @@ class Mutant:
     #: only used for the positive control.
     kills: str = ""
     #: The suites to run. Narrow on purpose: the battery is worthless if it takes an hour.
-    suites: tuple[str, ...] = (PY_ROUTING,)
+    suites: tuple[str, ...] = ()
     #: A Go package to `go test` instead of pytest.
     go_package: str = ""
     extra: dict = field(default_factory=dict)
@@ -128,83 +126,18 @@ MUTANTS: list[Mutant] = [
     # --- the positive control ------------------------------------------------
     Mutant(
         id="positive-control",
-        target="lib/cairn_instances.py",
-        old="        return len(self.instances) > 1",
-        new="        raise AssertionError('positive control')",
+        target="internal/client/instances.go",
+        old="func (r Routing) MultiInstance() bool { return len(r.Instances) > 1 }",
+        new="func (r Routing) MultiInstance() bool { panic(\"positive control\") }",
         why="the row that proves the runner EXECUTES the tree it just edited. A battery whose "
-            "control survives is wired to nothing and every other verdict in it is void.",
+            "control survives is wired to nothing and every other verdict in it is void. (It "
+            "edited the retired Python client's twin of this predicate until that was deleted.)",
+        go_package="./internal/client/",
     ),
 
     # --- the LABELLING predicate ---------------------------------------------
-    Mutant(
-        id="multi-instance-counts-the-table",
-        target="lib/cairn_instances.py",
-        old="        return len(self.instances) > 1",
-        new="        return self.routes is not None or len(self.instances) > 1",
-        why="THE SHIPPED DEFECT, restored exactly. A table's presence switches labelling on, so "
-            "a one-instance host with a table asserts 'with more than one instance configured' "
-            "on every recall and refuses every scope the table does not name.",
-        kills="test_a_table_on_ONE_instance_LABELS_NOTHING",
-    ),
-    Mutant(
-        id="multi-instance-always-true",
-        target="lib/cairn_instances.py",
-        old="        return len(self.instances) > 1",
-        new="        return True",
-        why="every single-instance host labelled — the compatibility guarantee inverted.",
-        kills="test_the_banner_carries_NO_instance_label",
-    ),
-    Mutant(
-        id="multi-instance-always-false",
-        target="lib/cairn_instances.py",
-        old="        return len(self.instances) > 1",
-        new="        return False",
-        why="nothing ever labelled, so a two-instance host cannot say which store answered.",
-        kills="test_a_routed_recall_says_an_absence_may_be_on_ANOTHER_instance",
-    ),
 
     # --- the ROUTING decision, row by row ------------------------------------
-    Mutant(
-        id="row3-refusal-deleted",
-        target="lib/cairn_instances.py",
-        old="            if alias not in self.aliases:",
-        new="            if False:",
-        why="THE SILENT MISROUTE. A table entry naming an alias this host has no config for "
-            "resolves to the sole instance instead of refusing — a write landing in a store "
-            "nobody decided on.",
-        kills="test_row3_a_table_naming_an_UNCONFIGURED_alias_still_REFUSES",
-    ),
-    Mutant(
-        id="row2-refuses-again",
-        target="lib/cairn_instances.py",
-        old="        if not self.multi_instance:\n            return DEFAULT_ALIAS",
-        new="        if False:\n            return DEFAULT_ALIAS",
-        why="the one-instance fallback removed, so a scope the table has not been taught yet "
-            "becomes unreadable on a host with exactly one store.",
-        kills="test_row2_a_table_that_does_NOT_name_the_scope_still_resolves",
-    ),
-    Mutant(
-        id="sole-instance-fallback-inverted",
-        target="lib/cairn_instances.py",
-        old="        if not self.multi_instance:\n            return DEFAULT_ALIAS",
-        new="        if self.multi_instance:\n            return DEFAULT_ALIAS",
-        why="the fallback fires on the MULTI-instance host instead — the 'pick one' behaviour "
-            "the whole design exists to refuse.",
-        kills="test_two_instances_and_NO_table_refuses_rather_than_picking_one",
-    ),
-    Mutant(
-        id="no-table-refusal-deleted",
-        target="lib/cairn_instances.py",
-        old="        if self.routes is None:\n            raise UnroutedScope(",
-        new="        if False:\n            raise UnroutedScope(",
-        why="two instances and NO table would fall through to the missing-entry refusal, which "
-            "names a table that does not exist and sends the operator to edit nothing. 🔴 THIS "
-            "ROW SURVIVED ITS FIRST RUN, and the survival was a real coverage gap rather than "
-            "an equivalent mutant: both arms raise `UnroutedScope` at exit 11 and both contain "
-            "the words `routing table`, so the guard asserted nothing about WHICH remedy the "
-            "operator was sent to. The test now pins the distinguishing sentence.",
-        kills="test_two_instances_and_NO_table_refuses_rather_than_picking_one",
-    ),
     Mutant(
         id="go-no-table-refusal-deleted",
         target="internal/client/instances.go",
@@ -218,126 +151,12 @@ MUTANTS: list[Mutant] = [
     ),
 
     # --- the grader ----------------------------------------------------------
-    Mutant(
-        id="check-direction1-does-not-ask-the-resolver",
-        target="lib/cairn_instances.py",
-        old="            try:\n                self.alias_for(scope)\n            except "
-            "UnroutedScope:\n                problems.append(\n                    f\"scope "
-            "`{scope}` exists but the routing table does not name \"",
-        new="            if True:\n                pass\n            if True:\n"
-            "                problems.append(\n                    f\"scope "
-            "`{scope}` exists but the routing table does not name \"",
-        why="finding 3's re-derivation restored: the grader predicts a refusal by subtracting "
-            "key sets, so a ONE-instance host is warned about writes that will not refuse.",
-        kills="test_an_UNNAMED_scope_is_NOT_a_problem_at_ONE_instance",
-    ),
-    Mutant(
-        id="check-direction2-deleted",
-        target="lib/cairn_instances.py",
-        old="        for scope in sorted(set(self.routes) - scope_set):",
-        new="        for scope in sorted(set()):",
-        why="the SILENT direction — a table entry for a scope that holds nothing is not "
-            "reported at all, so a genuinely stale one reads as coverage and survives a rename. "
-            "It is a NOTE rather than a problem (see `Routing.check`), and deleting a note is "
-            "exactly as invisible as deleting a finding.",
-        kills="test_an_entry_naming_NO_scope_is_a_NOTE_and_not_a_problem",
-    ),
-    Mutant(
-        id="check-direction3-deleted",
-        target="lib/cairn_instances.py",
-        old="        for scope in sorted(self.routes):\n            try:",
-        new="        for scope in sorted(set()):\n            try:",
-        why="an entry naming an unconfigured alias becomes a future refusal nobody can see "
-            "until a write hits it.",
-        kills="test_an_entry_naming_an_UNCONFIGURED_alias_is_a_problem",
-    ),
-    Mutant(
-        id="check-grades-an-absent-table",
-        target="lib/cairn_instances.py",
-        old="        if self.routes is None:\n            raise RoutingConfigError(",
-        new="        if False:\n            raise RoutingConfigError(",
-        why="an absent table read as an empty one would report every scope in the store as "
-            "unrouted — findings about a table nobody wrote.",
-        kills="test_grading_a_host_with_NO_TABLE_refuses_rather_than_reporting_clean",
-    ),
 
     # --- discovery and the table file ----------------------------------------
-    Mutant(
-        id="a-bad-instance-file-is-skipped",
-        target="lib/cairn_instances.py",
-        old="        if not valid_alias(alias) or alias == DEFAULT_ALIAS:",
-        new="        if False:",
-        why="a file the operator wrote is ignored with no message anywhere, and the scopes they "
-            "routed to it refuse later naming the ALIAS rather than the file.",
-        kills="test_a_file_that_cannot_be_an_alias_is_an_ERROR_not_a_skip",
-    ),
-    Mutant(
-        id="an-explicit-missing-table-is-not-an-error",
-        target="lib/cairn_instances.py",
-        old="    elif explicit:\n        raise RoutingConfigError(",
-        new="    elif False:\n        raise RoutingConfigError(",
-        why="a typo'd $CAIRN_ROUTES turns a fail-loud configuration into a fail-open one.",
-        kills="test_an_EXPLICIT_table_path_that_does_not_exist_is_an_ERROR",
-    ),
-    Mutant(
-        id="a-table-value-need-not-be-an-alias",
-        target="lib/cairn_instances.py",
-        old="        if not valid_alias(alias):",
-        new="        if False:",
-        why="an alias that is not a path segment reaches `cache_root_for`, which is the guard "
-            "between a hand-edited file and a filesystem path.",
-        kills="test_a_table_that_is_not_a_FLAT_MAP_OF_ALIASES_is_refused",
-    ),
 
     # --- the cache layout ----------------------------------------------------
-    Mutant(
-        id="instance-cache-is-a-CHILD-not-a-sibling",
-        target="lib/subsystem_read_store.py",
-        old="    return root.parent / f\"{root.name}-{alias}\"",
-        new="    return root / alias",
-        why="every reader enumerates `<root>/<dir>` as the scope list, so an alias directory "
-            "under the default root is reported as a scope that exists and holds no entries.",
-        kills="test_another_instance_is_a_SIBLING_not_a_child_of_the_default_root",
-    ),
-    Mutant(
-        id="the-default-cache-root-moves",
-        target="lib/subsystem_read_store.py",
-        old="    if alias == DEFAULT_ALIAS:\n        return root",
-        new="    if False:\n        return root",
-        why="every existing host has a populated cache at that path and every recall PRINTS it; "
-            "moving it orphans the cache and changes the bytes of every report.",
-        kills="test_the_default_instance_keeps_the_EXACT_legacy_cache_root",
-    ),
-    Mutant(
-        id="an-alias-may-be-any-string",
-        target="lib/subsystem_read_store.py",
-        old="_ALIAS = re.compile(r\"^[a-z0-9][a-z0-9-]*$\")",
-        new="_ALIAS = re.compile(r\"^.*$\")",
-        why="`..` as an alias puts a cache one directory above the root — the reason the check "
-            "sits between the table and the filesystem rather than at the filesystem.",
-        kills="test_an_alias_that_is_not_a_PATH_SEGMENT_is_refused",
-        suites=(PY_ROUTING, PY_STORE),
-    ),
 
     # --- the caveat ----------------------------------------------------------
-    Mutant(
-        id="the-caveat-always-carries-the-clause",
-        target="lib/entry_shape.py",
-        old="    if instance is None:\n        return STORE_IS_PER_HOST",
-        new="    if False:\n        return STORE_IS_PER_HOST",
-        why="the single-instance sentence is byte-mirrored into 25 tracked files; extending it "
-            "unconditionally warns every host about a second instance that does not exist there.",
-        kills="test_the_single_instance_sentence_is_UNCHANGED",
-    ),
-    Mutant(
-        id="the-caveat-never-carries-the-clause",
-        target="lib/entry_shape.py",
-        old="    return f\"{STORE_IS_PER_HOST}, {STORE_IS_ONE_INSTANCE.format(instance=instance)}\"",
-        new="    return STORE_IS_PER_HOST",
-        why="the clause is the whole point of the change: without it a multi-instance absence "
-            "still reads as an absence from the fleet.",
-        kills="test_the_multi_instance_sentence_EXTENDS_rather_than_replaces",
-    ),
 
     # --- the Go port ---------------------------------------------------------
     Mutant(
@@ -505,49 +324,8 @@ MUTANTS: list[Mutant] = [
     ),
 
     # --- finding 4: direction two is a NOTE, not a verdict -------------------
-    Mutant(
-        id="py-direction2-is-a-verdict-again",
-        target="lib/cairn_instances.py",
-        old="            notes.append(",
-        new="            problems.append(",
-        why="the SHIPPED DEFECT restored: a table entry for a scope that holds no entries is "
-            "graded at exit 11, which fails every table that pre-registers a scope before its "
-            "first write — and the remedy its wording implies (delete the line) makes the next "
-            "write to that scope REFUSE.",
-        kills="test_an_entry_naming_NO_scope_is_a_NOTE_and_not_a_problem",
-    ),
-    Mutant(
-        id="py-routes-check-fails-on-a-note",
-        target="cairn",
-        old="    return EXIT_UNROUTED if problems else EXIT_OK",
-        new="    return EXIT_UNROUTED if problems or notes else EXIT_OK",
-        why="the same defect one layer up, and the one a demotion inside `check` alone would "
-            "not close: the CLI re-promotes the note by gating its exit code on it.",
-        kills="test_the_CLI_REPORTS_a_stale_entry_without_FAILING_on_it",
-    ),
 
     # --- finding 6: an editor lock file is not an instance file --------------
-    Mutant(
-        id="py-editor-lock-file-refuses-again",
-        target="lib/cairn_instances.py",
-        old='        if path.name.startswith(".#"):',
-        new="        if False:",
-        why="Emacs' `.#secondary.env` reaches the hard alias refusal again, so EVERY verb on "
-            "that host exits 11 while one buffer is open.",
-        kills="test_an_EDITOR_LOCK_FILE_does_not_take_every_verb_to_exit_11",
-    ),
-    Mutant(
-        id="py-dotfile-skip-widened-to-EVERY-dotfile",
-        target="lib/cairn_instances.py",
-        old='        if path.name.startswith(".#"):',
-        new='        if path.name.startswith("."):',
-        why="THE SHIPPED DEFECT, restored exactly, and it is the OPPOSITE DIRECTION from the row "
-            "above: the skip swallows `instances/.env` — the dotted name an operator is most "
-            "likely to write there — so a complete, valid instance config is ignored at exit 0 "
-            "with no message anywhere. Both rows are needed because each one alone is satisfied "
-            "by a predicate that is wrong in the other direction.",
-        kills="test_a_DOTTED_file_that_is_not_an_editor_lock_is_STILL_an_ERROR",
-    ),
 
     # --- findings 1 and 2, in the Go port ------------------------------------
     Mutant(

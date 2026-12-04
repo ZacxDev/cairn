@@ -1278,9 +1278,9 @@ func packageSourceFiles(t *testing.T) map[string]*ast.File {
 // TEST ABOVE CAN FAIL WHEN THE SET *GROWS*. A hand-written list is written by whoever
 // adds the constant, in the same edit, so it moves with the thing it is supposed to
 // pin — and the comparison is then between two copies of one decision. This repository
-// already answers that shape the same way twice: `tests/test_cairn_doctor.py` walks the
-// `cairn` script's AST for its exit codes, and `capability_ledger.cli_verbs_from_parser`
-// asks argparse rather than restating the verbs.
+// answered that shape the same way twice while the Python client lived: the retired
+// `tests/test_cairn_doctor.py` walked the `cairn` script's AST for its exit codes, and
+// `capability_ledger.cli_verbs_from_parser` asked argparse rather than restating the verbs.
 //
 // 🔴 `const` AND `var` BOTH, AND THE `var` HALF WAS THE SKIP THIS FUNCTION'S OWN SENTENCE
 // SAYS IT REFUSES. The walk filtered on `token.CONST`, so `var EnvSupabaseNonceZL = "…"`

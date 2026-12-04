@@ -51,8 +51,8 @@ func (r SearchReport) RenderText(host string, extraHeader []string, instance str
 		// sits above exactly three statuses — `scope-absent` returns before the operand is
 		// parsed, so it never carries one — and `search-no-match` has THREE distinguishable
 		// bodies, which makes FIVE cases. ⚠ IT SAID "two bodies / FOUR cases" AND THAT WAS
-		// MEASURED INCOMPLETE: `N == 0` is TWO bodies, not one, and the second is live in this
-		// change's own `tests/dualrun/` gate. The paragraph below says a new body must be added
+		// MEASURED INCOMPLETE: `N == 0` is TWO bodies, not one, and the second was live in that
+		// change's own `tests/dualrun/` gate (since retired with the Python oracle). The paragraph below says a new body must be added
 		// to this list and checked BY HAND — so an incomplete list returns a false clean, which
 		// is why the fourth row exists rather than being folded into the third. Each was
 		// re-derived rather than covered by an absolute:

@@ -1,5 +1,5 @@
-// Package store is the Go port of the reader `lib/subsystem_resolver.py` and
-// the index half of `lib/subsystem_recall.py`: ref folding, front matter, entry
+// Package store is the Go port of the retired reader `lib/subsystem_resolver.py`
+// and the index half of `lib/subsystem_recall.py`: ref folding, front matter, entry
 // validation, the index, ref resolution, the path classifier and the journal
 // bullet parser.
 //

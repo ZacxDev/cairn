@@ -19,8 +19,8 @@ import (
 // NEITHER PINS THE PAIR. `internal/report/testdata/reader_fixtures.json` carries a 2-ref
 // entry, so a mutant that dropped `plural(...)` dies there; nothing in that fixture carries
 // ONE ref, so a mutant that hardcoded `"refs"` — always plural — survives it. The corpus
-// and `tests/parity/` each reach the singular through a live store, which makes them the
-// reachability proof; this test is what makes the PAIR readable in one place.
+// reaches the singular through a live store (as the retired `tests/parity/` also did), which
+// makes it the reachability proof; this test is what makes the PAIR readable in one place.
 //
 // 🔴 IT PINS THE WHOLE NORMALISED LINE, NOT A SUBSTRING, AND THE DIFFERENCE IS MEASURED
 // RATHER THAN STYLISTIC. The first version asserted `strings.Contains(line, "🔗 1 ref")` and

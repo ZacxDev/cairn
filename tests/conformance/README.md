@@ -1,54 +1,107 @@
 # The HTTP conformance suite
 
-This is the instrument that turns "we ported it carefully" into a measurement. It
-records the store API's contract as **HTTP-level golden fixtures** generated from
-the Python server, and replays the same declared requests against any
-implementation — the oracle today, an unmodified Go binary at P1.
+This is the instrument that turned "we ported it carefully" into a measurement. It holds
+the store API's contract as **HTTP-level golden fixtures** and replays the same declared
+requests against the Go server (`cmd/cairn-server`, the deployed pod).
 
-It speaks HTTP and nothing else. `cases.py` and `wire.py` import no part of
-`server.py` and no part of the client; `oracle.py` is the one module that knows
-the oracle is Python, and it knows only how to build the fixture store and start
-a subprocess.
+It speaks HTTP and nothing else. `cases.py` and `wire.py` import no part of any server
+and no part of the client; `fixture.py` knows only how to build the fixture store and
+mint the token file.
 
 ```bash
-python3 tests/conformance/suite.py generate          # re-record every golden
-python3 tests/conformance/suite.py run               # replay against the oracle
-python3 tests/conformance/suite.py run --base-url http://127.0.0.1:8102 \
-                                       --token-file /path/to/tokens
-python3 tests/conformance/suite.py normalizations    # the declared licences to differ
-python3 tests/conformance/suite.py build-store DIR   # materialise the world
+tests/conformance/run_go.sh                         # build cmd/cairn-server, boot it, replay (the gate)
+tests/conformance/run_go.sh record <case-id>...     # record goldens for NEW rows — then REVIEW them
+python3 tests/conformance/suite.py normalizations   # the declared licences to differ
+python3 tests/conformance/suite.py build-store DIR  # materialise the world
 ```
 
-`tests/test_conformance_suite.py` runs the whole thing under pytest, including
-the negative controls.
+`tests/test_conformance_suite.py` tests the instrument (the corpus guards, the frozen-corpus
+check, the recorder's refusals) under pytest, in the tier with no Go toolchain; the `go` CI
+job runs the replay itself, with a positive and a negative control.
+
+## 🔴 The frozen corpus
+
+**The goldens with no `recorded_from` field are a FIXED corpus, recorded from the retired
+Python oracle (`server/server.py`) — the reference implementation the Go server was ported
+from — and frozen as they stood at `ec1b756b15ea37469124c635d0d82f6e10d57899`, the last commit that had the oracle.** There are
+124 of them, every one replayed. (128 were frozen; the four `oracle_only` records — compared on
+no run, skipped on every one — were deleted with their rows in the #327 audit, D1.) They are CONTRACT
+WITNESSES: each says what the server must answer, and it was recorded from an implementation
+other than the one it now tests.
+
+🔴 **NONE OF THEM IS EVER RE-RECORDED.** The server that produced them is deleted, and
+re-recording one from the Go server would certify Go against itself — a green that measures
+nothing. `suite.check_frozen_corpus` pins the unstamped set by count (`FROZEN_ORACLE_GOLDENS`)
+and by a digest over every file's bytes (`FROZEN_ORACLE_DIGEST`), and `run` fails before it
+compares anything if a frozen golden was edited, deleted or added. If a frozen golden
+disagrees with the Go server, that is a finding about the server (or a deliberate contract
+change that must be argued in review and recorded here), never a reason to regenerate.
+
+**`recorded_from: cmd/cairn-server`** marks a golden recorded from the Go server itself. It is
+a **CHANGE DETECTOR, not a contract witness**: it can only say the served bytes did not MOVE,
+never that they are right, because an expectation derived from the implementation it tests
+proves nothing about that implementation. 48 goldens carry it today — the `sessions`, `arcs`,
+`arc`, `PUT arc`, `sources` and `whoami` rows, routes added after the oracle stopped being
+extended. Their contract witnesses are the Go tests with literal expected bodies (for
+`sessions`: `internal/report/sessions_test.go`, `internal/api/sessions_test.go`; for the arc
+registry: `internal/report/arcs_test.go`, `internal/api/arcs_test.go`,
+`internal/arcs/arcs_test.go`; `internal/api/sources_test.go`; `internal/api/whoami_test.go`)
+and the relations here, which every one of those read heads joins.
+
+### Adding a golden from now on
+
+A FUTURE row gets its golden in exactly one way:
+
+```bash
+tests/conformance/run_go.sh record <case-id>...
+```
+
+It boots the Go server exactly as a `run` does, issues the WHOLE corpus in order (so the
+golden is recorded under the arithmetic it is replayed under), and writes ONLY the named rows,
+stamped `recorded_from: cmd/cairn-server`. It refuses — writing nothing — if no id is named,
+if a named row already has a golden (frozen or not), if a named row is `oracle_only`, if a
+relation fails over the server's answers, if a declared normalization fires on nothing, or if
+a body names this machine. To change a Go-recorded golden, delete it in a reviewed commit
+first, so the diff shows the old bytes and the new.
+
+🔴 **AND A RECORDED GOLDEN MUST BE HAND-REVIEWED BEFORE IT IS COMMITTED.** The recorder cannot
+tell a right answer from a wrong one; a reviewer reads the status, every header and the body
+against what the route is documented to do, and states in the commit which Go test pins the
+same behaviour with a LITERAL expectation. A golden nobody read is a snapshot of whatever the
+server happened to do.
+
+(History: until the oracle was retired, every golden was written by `suite.py generate` from
+the oracle, and routes the oracle did not serve carried a "Go-only" mark and were recorded
+by `run_go.sh record-go-only`. That mark was FOLDED, not dropped, when the oracle went: the rows,
+routes and goldens all stayed, and only the mark — which said "this surface has no Python
+twin" — carries nothing with one implementation. The `recorded_from` stamp it introduced is
+what still distinguishes the two kinds of golden.)
 
 ## The pieces
 
 | path | what |
 |---|---|
-| `world.json` | the fixture store: files, **mtimes**, the seed stamp, a scope's `.git/HEAD`, and the principals |
+| `world.json` | the fixture store: files, **mtimes**, the seed stamp, a scope's `.git/HEAD`, the principals, and the seeded arc and code-sources journals |
 | `requests.json` | the declared request list — one row per case, plus the three relations |
-| `golden/<case-id>.json` | one recorded response per case |
+| `golden/<case-id>.json` | one recorded response per case — frozen, or stamped `recorded_from` |
 | `cases.py` | loads and VALIDATES the list; holds the route ledger |
 | `wire.py` | issues a case, normalizes the answer, records or reads a golden |
-| `oracle.py` | builds the world, mints the tokens, boots `server/server.py` |
-| `suite.py` | the generator, the runner, the relational assertions, the leak guard |
-| `mutate.py` | puts a deliberately wrong server behind the suite |
+| `fixture.py` | builds the world, mints the tokens, declares the server configuration |
+| `suite.py` | the runner, the recorder, the relational assertions, the frozen-corpus check, the leak guard |
+| `run_go.sh` | builds `cmd/cairn-server` from this tree, boots it over the world, runs `suite.py` |
 
-## Fixtures are GENERATED, never hand-written
+## Goldens are RECORDED, never hand-written
 
 A hand-edited golden asserts what somebody believed. Three things enforce that:
 
-1. **Regeneration is one command** — `suite.py generate`.
-2. **Every golden records `body.sha256`**, and `read_golden` refuses a file whose
-   recorded lines do not hash to it. A partial hand edit is a loud error naming
-   the regeneration command.
-3. **A test regenerates the whole set and diffs it against what is committed**
-   (`TestTheGoldensAreGenerated`). If the two disagree, the committed goldens are
-   not what the generator produces, and the test says so.
+1. **Every golden records `body.sha256`**, and `read_golden` refuses a file whose recorded
+   lines do not hash to it. A partial hand edit is a loud error.
+2. **The frozen set is pinned by digest** (above), so even a consistent hand edit of a frozen
+   golden fails the run.
+3. **A new golden comes only from `run_go.sh record`**, which refuses to overwrite anything.
 
-Bodies are stored as **lines**, so a golden that moves moves one line in the
-diff rather than rewriting a single escaped string.
+Bodies are stored as **lines**, so a golden that moves moves one line in the diff rather than
+rewriting a single escaped string.
 
 ### The store cannot be checked in
 
@@ -63,7 +116,7 @@ normalized tar destroys.
 
 A real-looking 58-character credential committed to a public repository is a
 finding whether or not it ever authenticated anything, and `tests/leakscan.py`
-refuses one on sight. `world.json` declares **principals**; `oracle.py` mints a
+refuses one on sight. `world.json` declares **principals**; `fixture.py` mints a
 fresh token per principal per run and writes the token file. The request list
 names principals symbolically, and the runner maps a name back to whatever token
 the server under test was configured with by reading the same token file the
@@ -71,13 +124,15 @@ server reads. No response in this contract contains a token.
 
 ## The server under test must be configured like this
 
-The goldens do not apply to a server started any other way:
+The goldens do not apply to a server started any other way. This is
+`fixture.SERVER_ENV`, and it is part of the freeze — the oracle was booted with exactly
+this table when the frozen goldens were recorded:
 
 | env | value | why |
 |---|---|---|
 | `CAIRN_TRUSTED_PROXIES` | `127.0.0.1/32` | the suite connects over loopback, so loopback is the trusted proxy and `CF-Connecting-IP` is honoured |
 | `CAIRN_MAX_FAILURES` | a large number | **see below** |
-| `CAIRN_HOST` | `conformance-oracle` | keeps the real hostname out of a report body. Defence in depth only — the normalization is what makes a golden host-independent |
+| `CAIRN_HOST` | `conformance-oracle` | keeps the real hostname out of a report body. Defence in depth only — the normalization is what makes a golden host-independent. The label is frozen with the corpus; it does not claim which server is running |
 
 🔴 **`MAX_FAILURES` is the one that would silently destroy a run.** The lockout
 answers the *same uniform 401* a bad token does — that is the design — so once it
@@ -91,117 +146,70 @@ authenticated, touches no store state, and is re-issued as the last request of
 every run. If it stops matching its golden, either a lockout tripped or the run
 mutated state a read depends on, and nothing after that point can be trusted.
 
-## Four rows are asserted against the ORACLE ONLY
+🔴 **The route ledger needs the server's own declaration.** `suite.py run` and `record`
+REFUSE to start without `--server-binary`; the corpus is validated against what that binary
+prints for `cairn-server -routes` (`api.DeclaredRoutes()`), failing when the server declares a
+route no row addresses or a row addresses a route the server does not declare. `run_go.sh`
+passes the binary it built. The same relation is checked in-process by `internal/api`'s
+`TestTheRouteLedgerMatchesTheConformanceCorpus`.
 
-🔴 **Some recorded behaviour is CPython or `http.server` ARTIFACT, not designed
-contract**, and the corpus has to be able to say which. A row marked `oracle_only`
-is asserted against the Python server and **skipped — by id, with its reason, counted
-in the summary — for any other implementation**. `cases.py` refuses a mark with no
-reason, and refuses a reason with no mark.
+## The `oracle_only` mark — no row carries it
 
-⚠ **IT IS THE LAST RESORT AND NOT THE FIRST.** A response differing in ONE FIELD
-belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned for both
-implementations. This mark stops the whole case being compared, so whatever the row was
-covering has to be covered somewhere else and the reason must say where.
+A row could be marked `oracle_only` to keep a FROZEN golden of the retired oracle's own
+shape (an `http.server` or CPython artifact rather than a designed contract) as a record,
+SKIPPED on every run by id with its reason. Four rows did — `raw-malformed-request-line`,
+`raw-malformed-absolute-target`, `post-bullets-not-json`, `post-bullets-deeply-nested-json` —
+and since they were compared on no run they were **deleted with their goldens** (#327 audit,
+D1). Where their contract half is covered: the two `post-bullets-*` rows by
+`write.TestDecodeBulletBodyRefusesRatherThanCrashing` and the `api` malformed-body tests; the
+two raw rows' only property was "it does not crash", which Go's `net/http` answers with its own
+400 before any handler. The mechanism and its guards stay (`cases.py` refuses a mark with no
+reason and a reason with no mark; `record` refuses a marked row; a relation left with no
+members FAILS), and `test_conformance_suite.py` pins that NO shipped row carries it.
 
-| row | the artifact | where the contract half is covered |
-|---|---|---|
-| `raw-malformed-request-line` | HTTP/0.9: `parse_request` never established a version, so `send_response_only` suppresses the status line and every header | nowhere else — the property is "it does not crash", and a framed 400 from a port satisfies it |
-| `raw-malformed-absolute-target` | the request line never reaches a handler in a server whose framework parses it first; Go's `net/http` answers its own 400 in `readRequest` | **nowhere** — the answer comes from the framework's parser before any port code runs, so there is nothing to test; the security property holds because a framed 400 names no scope |
-| `post-bullets-not-json` | the body quotes CPython's `json` diagnostic (`Expecting property name enclosed in double quotes: line 1 column 2 (char 1)`) | `write.TestDecodeBulletBodyRefusesRatherThanCrashing` and `api.TestAMalformedBodyIsAnsweredAndNotDropped` pin the 400, the `X-Store-Status`, the message prefix, and that the connection survives |
-| `post-bullets-deeply-nested-json` | the same, plus a defect (`RecursionError` out of `json.loads`) that a parser returning an error instead of unwinding the stack cannot reproduce | the same two Go tests |
+## The journals: the arc and code-sources rows
 
-Both raw rows were ALREADY excluded from the uniform-401 relation for the first row's
-reason ("it reveals nothing about the store, so this is recorded rather than called a
-defect"); the second now carries the same reasoning. When a member of a relation is
-skipped the runner says so on its own line and names how many members are left, and a
-relation left with NO members is a **failure** rather than a pass.
-
-```bash
-python3 tests/conformance/suite.py run --base-url … --token-file …                     # skips them, loudly
-python3 tests/conformance/suite.py run --base-url … --token-file … --oracle-specific assert
-```
-
-The second form is for a `--base-url` pointing at a hand-started **oracle**. Omitting
-`--base-url` boots the oracle and always asserts.
-
-## …and the mirror: rows asserted against the GO SERVER ONLY (`sessions/<scope>` and the arc registry, 33 rows)
-
-🔴 **Before this mark, a route only the Go server serves had no legal spelling here** — its
-rows were refused by the shrink half of the route ledger ("addresses routes the server no
-longer declares"), so the only options were to extend the oracle or to diverge silently.
-Decision 3 of `claudedocs/plan-cairn-arcs-sessions.md` puts the arcs/sessions routes in
-`cmd/cairn-server` only, so a row addressing one carries **`go_only: true` + `go_only_why`**.
-Against the oracle it is **skipped — by id, with its reason, counted** (`SKIP <id> (go-only:
-…)`); against any other server it is compared. `generate` records no golden for it from the
-oracle, whose only answer would be its no-route 404.
-
-The mark cannot become a licence, because both edges are checked: `cases.validate_corpus`
-refuses a `go_only` row for a route `server.py` DECLARES (and checks that before coverage,
-so the diagnosis is reachable), and `internal/api`'s `checkRouteLedger` refuses one for a
-route Go does NOT dispatch. `tests/test_go_client_ledgers.py` reads `cairn-server -routes`
-and checks the whole equation — Go's routes minus the oracle's equals the `go_only` routes
-here AND in `testlib/capability_ledger` — out of the running binary.
-
-🔴 **A `go_only` GOLDEN IS A CHANGE DETECTOR, NOT A CONTRACT WITNESS — and it says so in the
-file.** Every other golden here is recorded from the oracle and states what ANY implementation
-must answer. A `go_only` row has no second implementation, so its golden is recorded from the Go
-server under test and carries `"recorded_from": "cmd/cairn-server"`; it can only say the served
-bytes did not MOVE, never that they are right, because an expectation derived from the
-implementation it tests proves nothing about that implementation. The contract witnesses for a
-Go-only route are the Go tests with literal expected bodies (for `sessions`:
-`internal/report/sessions_test.go`, `internal/api/sessions_test.go`) and the relations here,
-which every go-only read head joins (refused-equals-absent, head-matches-get, uniform-401).
-For the arc registry: `internal/report/arcs_test.go`, `internal/api/arcs_test.go` and
-`internal/arcs/arcs_test.go`.
-
-🔴 **THE ARC ROWS NEED A SEEDED JOURNAL, AND ONLY `run_go.sh` PASSES ONE.** The routes answer
+🔴 **THE ARC ROWS NEED A SEEDED JOURNAL, AND `run_go.sh` PASSES ONE.** The routes answer
 `registrations-unconfigured` unless the server is started with `-arc-journal`, so `build-store`
 writes the world's `arc_journal.records` to a file BESIDE the token file — outside the store
 tree, because the Go server refuses to start with a journal inside it — and prints
-`arc-journal=<path>`; `run_go.sh` hands that to the server for both `run` and `record-go-only`.
-The `sources-*` rows (S2 of the scope-refs plan) follow the same arrangement with one difference:
-`build-store` prints `source-journal=<path>`, and `run_go.sh` hands it over as the ENVIRONMENT
-variable `CAIRN_SOURCE_JOURNAL`, because the pod has no flag for it by decision. Each seeded
-record's `revision` is computed by `write_source_journal` rather than written into `world.json`
-(a 64-hex run is a credential-shaped literal there). ⚠ Two different checks, neither of which is the
-other: `internal/codesrc`'s `TestTheRevisionIsALiteralDigest` pins Go's `Revision` against a LITERAL
-digest; the cross-check that Python's spelling equals Go's is the `sources-authorized` golden, which
-would read `sources-undeclared` if the fold skipped a seeded line for a wrong revision. The
-corpus boots ONE server with ONE journal, so the unconfigured 200 and the unreadable-journal 503
-are NOT rows: their witnesses are the literal-body tests in `internal/api/sources_test.go`.
-The `whoami-*` rows need no journal at all, and they can send only NON-federated callers: the
-corpus boots on a token file with no OIDC verifier, so every row answers `not-federated`. The
-three federated bodies (`mapped`, `groups-unmapped`, `no-groups`) are NOT rows; their witnesses
-are the literal-body tests in `internal/api/whoami_test.go`, over a real journal and a real
-signed token.
-The oracle is never told. The seed holds an EARLIER and a LATER registration of one arc, so the
-latest-wins fold is on the wire, and an arc homed in `alpha-notes` that DECLARES `beta-notes`, so
-`arcs-hidden-home` (narrow-reader, which cannot read alpha) pins the home-scope visibility rule
-beside `arcs-declared-elsewhere` (wide-reader), its positive control. The `PUT arc` rows run in
-the write phase; `put-arc-unchanged` pins that an identical retry appends nothing. The pair
-`put-arc` is keyed on the HOME scope because `validate_corpus` requires a pair's scope in the
-TARGET; the declared-scope refusal (`put-arc-refused-declared`) is a standalone row, and its
-byte-identity with an absent declared scope is pinned in `internal/api/arcs_test.go` instead.
+`arc-journal=<path>`; `run_go.sh` hands that to the server for both `run` and `record`.
+The `sources-*` rows follow the same arrangement with one difference: `build-store` prints
+`source-journal=<path>`, and `run_go.sh` hands it over as the ENVIRONMENT variable
+`CAIRN_SOURCE_JOURNAL`, because the pod has no flag for it by decision. Each seeded record's
+`revision` is computed by `write_source_journal` rather than written into `world.json` (a 64-hex
+run is a credential-shaped literal there). ⚠ Two different checks, neither of which is the
+other: `internal/codesrc`'s `TestTheRevisionIsALiteralDigest` pins Go's `Revision` against a
+LITERAL digest; the cross-check that the Python spelling here equals Go's is the
+`sources-authorized` golden, which would read `sources-undeclared` if the fold skipped a seeded
+line for a wrong revision. The corpus boots ONE server with ONE journal, so the unconfigured 200
+and the unreadable-journal 503 are NOT rows: their witnesses are the literal-body tests in
+`internal/api/sources_test.go`. The `whoami-*` rows need no journal at all, and they can send
+only NON-federated callers: the corpus boots on a token file with no OIDC verifier, so every row
+answers `not-federated`. The three federated bodies (`mapped`, `groups-unmapped`, `no-groups`)
+are NOT rows; their witnesses are the literal-body tests in `internal/api/whoami_test.go`.
+The seed holds an EARLIER and a LATER registration of one arc, so the latest-wins fold is on the
+wire, and an arc homed in `alpha-notes` that DECLARES `beta-notes`, so `arcs-hidden-home`
+(narrow-reader, which cannot read alpha) pins the home-scope visibility rule beside
+`arcs-declared-elsewhere` (wide-reader), its positive control. The `PUT arc` rows run in the
+write phase; `put-arc-unchanged` pins that an identical retry appends nothing. The pair `put-arc`
+is keyed on the HOME scope because `validate_corpus` requires a pair's scope in the TARGET; the
+declared-scope refusal (`put-arc-refused-declared`) is a standalone row, and its byte-identity
+with an absent declared scope is pinned in `internal/api/arcs_test.go` instead.
 
-**The orphan check (S5) is a `?check=1` MODE of the `arcs` head, not a new head**, so no route
-ledger moved; its four `arcs-check-*` rows are `go_only` like the head's, with their own
-`arcs-check` refused-equals-absent pair. ⚠ The seeded journal holds no orphan, so every row here
-answers `arcs-check-clean`: the corpus pins the served SHAPE and the authorisation relation, and
-the findings (exit 9) are witnessed by `internal/report/arcscheck_test.go` and `tests/arcs/e2e.sh`.
-The dual-run gate reads the parameter (`flagParam`) and declares it go-only rather than sending it.
+**The orphan check is a `?check=1` MODE of the `arcs` head, not a new head**, so no route ledger
+moved; its four `arcs-check-*` rows have their own `arcs-check` refused-equals-absent pair. ⚠ The
+seeded journal holds no orphan, so every row here answers `arcs-check-clean`: the corpus pins the
+served SHAPE and the authorisation relation, and the findings (exit 9) are witnessed by
+`internal/report/arcscheck_test.go` and `tests/arcs/e2e.sh`.
 
-```bash
-tests/conformance/run_go.sh record-go-only   # the ONLY way a go_only golden is written
-```
+---
 
-It boots the Go server exactly as a `run` does, issues the WHOLE corpus in order (so the goldens
-are recorded under the arithmetic they are replayed under), writes ONLY the `go_only` rows, and
-refuses — writing nothing — if a go-only route got no 2xx (the oracle's uniform 401 passed a
-first, "anything but the no-route 404" draft of that floor, measured), if a relation fails, or
-if a body names this machine. `run` refuses a golden whose stamp disagrees with its row's mark,
-in either direction, so an oracle golden cannot become a change detector by accident nor the
-reverse. `generate` still records none of these rows and leaves their goldens alone.
+📄 **Everything below this line is the RECORD of the oracle era** — how the corpus was built,
+what it found, the rounds that hardened it — kept because several guards exist only because a
+plausible theory was measured wrong. Where it says `generate`, `the oracle`, `mutate.py` or
+"both implementations", it describes the state before `ec1b756`'s successor retired the
+oracle; the binding rules are the sections above.
 
 ## Three cases send literal request bytes
 
@@ -323,6 +331,9 @@ reason and prove nothing about this guard.
 
 ## Determinism is proven, on the dimensions that move
 
+(Oracle-era record: this measured the generator, which no longer exists. What survives is
+the host-label finding, whose fix lives in the normalizations every replay still applies.)
+
 `generate` was run twice against a freshly-built world and the 98 goldens were
 byte-identical, to each other and to what is committed. That check is permanent
 (`TestTheGoldensAreGenerated`) — but on its own it is **structurally blind to
@@ -341,23 +352,21 @@ So the dimensions were measured at a second point as well:
 Named rather than omitted, because a green run is a claim about the cases it
 encodes:
 
-- **A route added after the fixtures were generated.** This is the structural
-  blind spot of anything that replays a recorded list. It is **closed for the
-  Python oracle**: `cases.declared_routes` reads `API_ROUTES` and `WRITE_ROUTES`
-  out of `server/server.py` by AST, and `validate_corpus` fails when the declared
-  set grows *or* shrinks against what the list addresses. There is no source for
-  that function to read in a compiled binary, so the Go side carries its own
-  ledger instead — `api.DeclaredRoutes()`, checked against `requests.json`, against
-  the wiring at construction, and against its own spelling by
-  `checks.go-server-declares-its-routes`, which reads it out of the RUNNING binary.
-  (This paragraph said "P1 has to add the equivalent ledger"; P1a added it, and a
-  future tense left on a finished thing reads as an open gap.) The AST reader is
-  still blind to a route dispatched from anywhere other than those two
-  module-level dict literals.
-- **A Go-only route's CONTRACT.** A `go_only` row (see "…and the mirror" above) is never
-  compared against a second implementation, by decision. The corpus can tell you
-  the Go server still answers what was recorded; it cannot tell you that answer is
-  right. That is the Go tests' job, with literal expectations.
+- **A route added after the fixtures were recorded.** This is the structural
+  blind spot of anything that replays a recorded list. It is **closed** by the route
+  ledger: `cases.declared_routes` reads `cairn-server -routes` out of the built binary
+  and `validate_corpus` fails when the declared set grows *or* shrinks against what the
+  list addresses; `api.DeclaredRoutes()` is also checked against `requests.json` in
+  process, against the wiring at construction, and against its own spelling by
+  `checks.go-server-declares-its-routes`. (Until the oracle was retired the suite read
+  `server/server.py`'s dispatch tables by AST instead, and the Go side's ledger existed
+  because that reader could not see a compiled program.) Still blind to a route
+  dispatched from anywhere other than the two tables `DeclaredRoutes` is built from.
+- **The CONTRACT of any row whose golden was recorded from the Go server.** A golden
+  stamped `recorded_from: cmd/cairn-server` was never compared against a second
+  implementation. The corpus can tell you the Go server still answers what was
+  recorded; it cannot tell you that answer is right. That is the Go tests' job, with
+  literal expectations — and the reviewer's, when the golden is recorded.
 - **Three arc-registry states, by construction of this world.** The `registrations-unconfigured`
   off state (every Go run here HAS a journal), an `inferred` arc (the world's bullets carry no
   write trailer, and the write phase that appends one runs after every read), and a DAMAGED
@@ -376,9 +385,9 @@ encodes:
   scope, or an EMPTY allowlist. Every one is a branch, and **measured**: with only
   the corpus-driven tests, 13 of 40 mutations to the Go renderer SURVIVED.
   `internal/report/testdata/reader_fixtures.json` is where that is covered — the
-  oracle's own rendered bytes over 50 such cases, generated by
-  `tests/reader_fixtures.py`. It is a sibling instrument, not part of this corpus:
-  it compares one function's output and knows nothing about HTTP.
+  oracle's own rendered bytes over such cases, recorded before the oracle was retired
+  and FROZEN with it, exactly like this corpus. It is a sibling instrument, not part of
+  this corpus: it compares one function's output and knows nothing about HTTP.
 - **Concurrency.** Every case is one request at a time, in a declared order. The
   commutativity and idempotency of two writers appending to one entry, the entry
   lock, the audit lock, and the listen backlog are all invisible here;
@@ -670,6 +679,14 @@ hardcodes the default, and would survive a fully green suite.
 ## Validating the instrument
 
 A reassuring zero is indistinguishable from a harness wired to nothing.
+
+**Now:** the `go` CI job runs `run_go.sh` twice — over the committed goldens, where the PASS
+floor is the positive control, and over a copy with ONE Go-recorded golden's status changed,
+where exactly that case must FAIL (the negative control: the comparator can go red against the
+real server). `tests/test_conformance_suite.py` proves the frozen-corpus check refuses an
+edited, deleted and added golden, and that `record` refuses to overwrite one.
+
+**Until the oracle was retired** (the record below), the controls were these:
 
 - **Negative control** — `mutate.py` copies `server/server.py`, applies one
   realistic mutation, and the suite must go red. Covered in

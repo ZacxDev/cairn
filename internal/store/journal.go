@@ -198,15 +198,15 @@ type JournalBullet struct {
 // 🔴 IT IS NOW PRINTED, AND THE CLOSING CONDITION THAT SAID SO IS MET. This comment read
 // "NOT PRINTED BY ANY SURFACE AT THIS COMMIT" and named the condition that would retire
 // that sentence: an `internal/report/testdata/reader_fixtures.json` row carrying `[cb:`.
-// There are such rows. BOTH text renderers append [CitationToken] to every surfaced
-// section line that OPENS a bullet — `internal/report`'s `RecallReport.RenderText` and
-// `lib/subsystem_recall.py`'s `render_text`, which is also the oracle pod's — so this
+// There are such rows. The text renderer appends [CitationToken] to every surfaced
+// section line that OPENS a bullet — `internal/report`'s `RecallReport.RenderText`, and
+// until it was retired `lib/subsystem_recall.py`'s `render_text`, the oracle pod's — so this
 // method is on the read path of every recall and its guards are no longer contract pins
-// over a dead payload. ⚠ WHAT IS STILL NOT PRINTED: the oracle's `--json` payload carries
-// `sections` as RAW bodies and is deliberately unannotated, and no browser surface reads
-// `StartLine`. (That cross-reference read "`report_json`'s own note" and pointed at
-// nothing — the function carried no such note; it is now written at its `"sections"` key
-// in `lib/subsystem_recall.py`.)
+// over a dead payload. ⚠ WHAT IS STILL NOT PRINTED: no browser surface reads `StartLine`
+// (and the oracle's `--json` payload carried `sections` as RAW bodies, deliberately
+// unannotated). (That cross-reference read "`report_json`'s own note" and pointed at
+// nothing — the function carried no such note; it was then written at its `"sections"` key
+// in `lib/subsystem_recall.py`, deleted with the oracle — read it at `ec1b756`.)
 //
 // 🔴 DERIVED FROM THE BULLET'S OWN BYTES, WHICH IS WHAT MAKES CROSS-LANGUAGE AGREEMENT
 // REACHABLE RATHER THAN DISCIPLINED. `sha256` over `Text()` — `Lines` joined with "\n"
@@ -226,9 +226,9 @@ type JournalBullet struct {
 //  2. THE DECODE FORM, which is a property of the CALLER rather than of this method.
 //     `Lines` hold whatever string the loader produced, and `store.DecodeReplace` is
 //     what the reader uses — so the id is a function of the entry's bytes AS A
-//     `replace` DECODE SEES THEM. `lib/subsystem_resolver.py` coerces to the same form
-//     before hashing (see `_citation_hash_bytes` there), which is what makes the pod's
-//     `surrogateescape` decode answer the same id. ⚠ A caller that parsed bullets out
+//     `replace` DECODE SEES THEM. The retired `lib/subsystem_resolver.py` coerced to the
+//     same form before hashing (`_citation_hash_bytes`; read it at `ec1b756`), which is what made
+//     the oracle pod's `surrogateescape` decode answer the same id. ⚠ A caller that parsed bullets out
 //     of RAW file bytes would get a different id for a malformed entry;
 //     `internal/write` does exactly that, and it is safe only because it never calls
 //     this method — it hashes `BulletContent`, not a citation id.
@@ -254,8 +254,8 @@ type JournalBullet struct {
 // the first bullet is `608a5be6`, and over `"- first\n- second\n"` — the same bullet
 // after the absorbed line leaves — it is `6b4d8edb`. `0aa5fc48`'s commit message
 // paired `6b4d8edb` with `ad08c42d`; that second value is RETRACTED as
-// unreproducible, and the retraction and its sweeps are recorded once, beside
-// `lib/subsystem_resolver.py`'s copy of this list.
+// unreproducible, and the retraction and its sweeps were recorded once, beside
+// `lib/subsystem_resolver.py`'s copy of this list (deleted with the oracle; read it at `ec1b756`).
 //
 // 🔴 AND THE ID IS **NOT SCOPED**. Two byte-identical bullets in different entries, or
 // in different scopes, get the SAME id, deterministically — `write.AppendBullet` dedupes
@@ -277,8 +277,8 @@ type JournalBullet struct {
 // 0.1% corpus-wide. Do not shorten it to fit a column. ⚠ THE 3,129 IS A DIFFERENT
 // POPULATION FROM THE 110 THIS STRUCT'S OWN COMMENT COUNTS — three sizes are in play
 // across the two implementations and none is a re-measurement of another; the
-// reconciliation is written out once, in `citation_id`'s docstring in
-// `lib/subsystem_resolver.py`.
+// reconciliation was written out once, in `citation_id`'s docstring in
+// `lib/subsystem_resolver.py` (deleted with the oracle; read it at `ec1b756`).
 func (b JournalBullet) CitationID() string {
 	// `Text()` rather than a second `strings.Join`: ONE definition of "the bullet's
 	// bytes", which is the rule the Python twin's docstring already states. Two

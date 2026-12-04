@@ -1,19 +1,18 @@
-# `lib/` — the reader, and where a scope LIVES
+# Routing — where a scope LIVES, and the rules that bind an edit to it
 
-The Python client's library half: cache resolution, recall and search rendering, scope and ref
-resolution, `doctor`, and the multi-instance routing this file exists for.
-
-🔴 **THIS FILE IS THE EVICTION TARGET FOR ROUTING, AND THAT IS WHY IT EXISTS.** `AGENTS.md` is
-loaded by every session in this repository before any work starts — it is measured and ceilinged
-by `tests/test_agent_instructions_weight.py` — so a rule that binds only the people editing
-`lib/cairn_instances.py`, `cairn`'s routing helpers and `internal/client/instances.go` is paid by
-everyone and read by almost nobody. It lives here, where it costs nothing until somebody opens it,
-and `AGENTS.md` carries one line pointing at it. **Moved, not deleted: every claim below was in
-`AGENTS.md` and is reproduced verbatim.**
+🔴 **RE-HOMED FROM `lib/README.md`, WHICH WAS DELETED WITH THE PYTHON CLIENT.** `AGENTS.md` points
+here for the multi-instance routing rules: they bind anyone editing `internal/client/instances.go`,
+`routes.go`, `state.go` or the verbs that consult them, and they cost nothing until somebody opens
+this file. The text below is the old file's routing section with the Python identifiers mapped to
+their Go equivalents (`Routing.MultiInstance`, `Routing.AliasFor`, `Routing.Check`,
+`CacheRootFor`, `DefaultCacheRoot()`, `ResolveState`). ⚠ Where it still names a Python file, a
+Python test or the parity harness, that is the HISTORY of how a rule was measured — those files are
+deleted; the Go twin of each guard lives in `internal/client`'s tests, and `tests/routing_mutants.py`
+is the mutation battery over them.
 
 ## 🔴 THE CLIENT CAN BE POINTED AT SEVERAL INSTANCES, AND AN UNROUTED SCOPE REFUSES
 
-`lib/cairn_instances.py` owns three questions: what is configured, which
+`internal/client/instances.go` owns three questions: what is configured, which
 instance a scope belongs to, and whether the two agree. The rules that bind
 anyone editing that path:
 
@@ -28,10 +27,10 @@ anyone editing that path:
   recreates is a write landing in a store nobody reads, which is found days
   later by accident if at all.
 - 🔴 **"IS THIS HOST ROUTING?" IS TWO QUESTIONS, AND COLLAPSING THEM INTO ONE
-  BOOLEAN IS A MEASURED DEFECT.** `Routing.multi_instance` (`len(instances) > 1`)
+  BOOLEAN IS A MEASURED DEFECT.** `Routing.MultiInstance` (`len(instances) > 1`)
   decides what is LABELLED — the banner label, the write label, `doctor`'s
   per-instance rows, `ls-entries`' prefix, the `--all-scopes` fan-out and the
-  caveat's extra clause all ask it, so they cannot disagree. `Routing.alias_for`
+  caveat's extra clause all ask it, so they cannot disagree. `Routing.AliasFor`
   decides WHERE a scope lives, and it consults the TABLE first, whatever the
   instance count is. Three rows share one configuration — **one instance with a
   table present**, which is what an operator has the moment they write their
@@ -48,16 +47,16 @@ anyone editing that path:
   configured…"* — false on that host, on every call — and every scope not yet in
   the table refused at exit 11. Column 3 is the obvious fix and it opens a
   **silent misroute**: a write landing in a store nobody decided on. Do not
-  re-collapse these; the table above is reproduced at `Routing.alias_for` and
+  re-collapse these; the table above is reproduced at `Routing.AliasFor` and
   guarded by `TestOneInstanceWithATablePresent`.
-- **One rule, one place: `Routing.check` asks `Routing.alias_for`.** The grader's
+- **One rule, one place: `Routing.Check` asks `Routing.AliasFor`.** The grader's
   "the table names an alias no instance provides" finding, and its "a write to
   it will REFUSE" finding, are both predictions about what the resolver does —
   so they ask it rather than re-deriving from the same two inputs. That is also
   what keeps the grader honest on a one-instance host, where an unnamed scope
   does *not* refuse.
-- **The default instance's cache root does not move.** `cache_root_for` returns
-  `DEFAULT_CACHE_ROOT` unchanged for `personal` and a SIBLING directory for every
+- **The default instance's cache root does not move.** `CacheRootFor` returns
+  `DefaultCacheRoot()` unchanged for `personal` and a SIBLING directory for every
   other alias. A child directory would look exactly like a SCOPE to every reader
   that enumerates `<root>/<dir>`.
 - 🔴 **`STORE_IS_PER_HOST` IS BYTE-MIRRORED INTO TENS OF TRACKED FILES, NOT FOUR
@@ -188,10 +187,10 @@ anyone editing that path:
   - 🔴 **AND THAT GUARANTEE IS ABOUT *LABELLING*, NOT ABOUT *ROUTING* — the
     sentence above is echoed at SEVERAL sites, and the number is deliberately
     not written here — `tests/test_narrowing_echo_sites.py` holds the set.** They
-    are: here, `internal/client/instances.go`, `tests/parity/README.md`, `cairn`'s
-    `_instance_for` docstring, `internal/client/routes.go`'s `readInstance`,
-    `internal/client/state.go`'s `BannerNamed`, `tests/test_cairn_instances.py`,
-    and `tests/unchanged_output_capture.py`, the harness that measures the claim.
+    are: here, `internal/client/instances.go`, `internal/client/routes.go`'s
+    `readInstance`, and `internal/client/state.go`'s `BannerNamed`. (Five more were
+    deleted with the Python client: its script, the parity record, its instances
+    test, and the byte-identity capture harness that measured the claim.)
     Every one of them reads wider than it is, and every one carries this
     narrowing. ✅ **THE SET IS NOW ASSERTED, AND THE RE-COUNT RECIPE THAT STOOD
     HERE IS DELETED RATHER THAN CORRECTED** — it matched two literal phrases, so
@@ -209,7 +208,7 @@ anyone editing that path:
     prose always has.
     The
     scope-taking reads did not consult the table at all before;
-    they do now, and `alias_for` row 3 REFUSES at ONE instance as well as at
+    they do now, and `AliasFor` row 3 REFUSES at ONE instance as well as at
     many. So exactly one single-instance case moved: a host whose table routes
     the scope to an alias it has no config for — a stale or typo'd entry, the
     case `routes --check` exists to find. Measured over one world with the
@@ -238,13 +237,13 @@ anyone editing that path:
     exits 4 and `ls-entries --scope alpha-notes` exits 0 on BOTH clients,
     byte-identical to the unscoped runs — the CONCLUSION stands and only the
     reason moved. The reason is load-bearing: a later change that routed
-    `ls-entries --scope` through `alias_for` would falsify the conclusion while
+    `ls-entries --scope` through `AliasFor` would falsify the conclusion while
     the old reason still read as covering it.
   - 🔴 `routes` reports rather than routes, and it must keep working before any
     table is right: it is the verb an operator runs *while standing up* a second
     instance.
 - 🔴 **`routes --check` MUST THREAD THE ALIAS INTO THE STATE RESOLVER, NOT JUST THE
-  CACHE PATH.** `resolve_state`/`ResolveState` FETCHES as well as unpacks, so a
+  CACHE PATH.** `ResolveState`/`ResolveState` FETCHES as well as unpacks, so a
   caller that hands it instance `N`'s cache root while it loads the DEFAULT
   instance's credentials fetches `personal` N times and unpacks it over every
   other instance's cache — the exact damage the sibling-directory layout exists to
@@ -253,7 +252,7 @@ anyone editing that path:
   missing. Measured on a two-instance host before the fix: `cairn[secondary]`
   banner naming `personal`'s URL, `secondary`'s cache holding `personal`'s
   scopes, and a false "exists on no configured instance" at exit 11.
-- 🔴 **DIRECTION TWO OF `Routing.check` IS A NOTE, NOT A VERDICT.** It subtracts the
+- 🔴 **DIRECTION TWO OF `Routing.Check` IS A NOTE, NOT A VERDICT.** It subtracts the
   cache's DIRECTORY LISTING from the table's keys, and a snapshot ships entry
   FILES — so a scope holding no entries is missing from that set whether it is
   stale, pre-registered before its first write, or pruned back to empty. Grading

@@ -15,12 +15,13 @@ import (
 )
 
 // THE ARC-REGISTRY VERBS — `arcs`, `arc-show`, `arc-register` — the Go-only surface of the
-// arcs/sessions S3 slice (decision 3 of `claudedocs/plan-cairn-arcs-sessions.md`; declared by the
-// `go_only` rows of `tests/testlib/capability_ledger.LEDGER`).
+// arcs/sessions S3 slice (decision 3 of `claudedocs/plan-cairn-arcs-sessions.md`; declared by
+// rows of `tests/testlib/capability_ledger.LEDGER`, which carried a Go-only mark until the Python
+// oracle was retired).
 //
 // 🔴 ALL THREE ASK THE POD, NONE READS THE CACHE. Registrations live in the pod's journal and are
-// deliberately NOT in the snapshot (which `tests/dualrun/` byte-compares against the oracle, so a
-// Go-only member there would be a divergence by construction). So the two read verbs print the
+// deliberately NOT in the snapshot (which the retired `tests/dualrun/` byte-compared against the
+// oracle, so a Go-only member there would have been a divergence by construction). So the two read verbs print the
 // pod's body VERBATIM — `internal/report`'s arc renderer is the only rendering of these answers —
 // and a pod that cannot be reached is exit 3 ("nothing was read at all"), not a stale answer.
 //

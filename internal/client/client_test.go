@@ -20,12 +20,14 @@ import (
 	"github.com/ZacxDev/cairn/internal/report"
 )
 
-// 🔴 WHAT THIS FILE OWNS, AND WHAT THE PARITY GATE OWNS. `tests/parity/harness.py` runs both
-// clients over one cache root and diffs the bytes — that is the deliverable's evidence and it
-// covers every verb. It cannot reach an archive a real pod will not send, a table's own shape, or a
-// message whose input the harness has no way to construct. Those are here. Where a case IS
-// reachable from the harness, it is NOT duplicated here: a second assertion over one behaviour
-// means neither can be observed to be wrong.
+// 🔴 WHAT THIS FILE OWNS, AND WHAT THE PARITY GATE OWNED. `tests/parity/harness.py` ran both
+// clients over one cache root and diffed the bytes — that was the deliverable's evidence and it
+// covered every verb. It could not reach an archive a real pod will not send, a table's own shape,
+// or a message whose input the harness had no way to construct. Those are here. Where a case WAS
+// reachable from the harness, it was NOT duplicated here: a second assertion over one behaviour
+// means neither can be observed to be wrong. ⚠ That harness is deleted with the Python oracle,
+// and nothing was added here in its place — the cases this file left to it are no longer
+// compared against a second implementation.
 
 func gzTar(t *testing.T, build func(*tar.Writer)) []byte {
 	t.Helper()

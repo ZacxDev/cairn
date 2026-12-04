@@ -94,10 +94,9 @@ type RecalledEntry struct {
 	// `refs: ` (see [RecallReport.RenderText]); both re-based the goldens, the reader
 	// fixture and the parity byte diffs, the second on an operator ruling. So what is
 	// deferred here needs no ruling and risks no rendered byte — it is a three-file
-	// mechanical edit (`store.Entry.Tasks`, this field, the oracle's
-	// `RecalledEntry.tasks`), worth doing when something else is already touching all
-	// three. ⚠ The oracle's JSON payload key `"tasks"` is a SEPARATE object with its own
-	// closing condition (P8), stated at the key itself; it is not this deferral.
+	// mechanical edit (`store.Entry.Tasks` and this field), worth doing when something
+	// else is already touching both. (The retired Python oracle's JSON payload key
+	// `"tasks"` went with it; the Go client's `--json` document spells the field `refs`.)
 	Tasks []string
 
 	// RequirementsOpen and RequirementsMet are the `## Requirements` bullets that DECLARE

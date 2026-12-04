@@ -32,8 +32,9 @@ import (
 //
 // It fails when the set GROWS as well as when it shrinks, and it carries a positive
 // control on the ALLOW COUNT, because a matrix in which every cell refuses is perfectly
-// self-consistent and measures nothing — the shape `tests/parity/README.md` records the
-// P2 harness shipping with (72 PASS / 0 FAIL while the pod refused every request).
+// self-consistent and measures nothing — the shape `tests/parity/README.md` recorded the
+// P2 harness shipping with (72 PASS / 0 FAIL while the pod refused every request; deleted
+// with the Python oracle — read it at `ec1b756`).
 // ---------------------------------------------------------------------------
 
 // The fixture's principals. Each reaches a different set, and no two rows of the matrix

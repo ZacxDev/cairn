@@ -15,11 +15,11 @@
 // cluster reconcile would turn "orient me" into an error, or — worse — into an empty
 // screen that reads like "nothing recorded".
 //
-// ⚠ THE PYTHON CLIENT IS STILL SHIPPED AND IS STILL THE ORACLE. `tests/parity/` runs both
-// against ONE cache root and diffs stdout, stderr and exit code per verb; until that gate
-// has held over real use, this package is the second implementation and `cairn` is the
-// first. Do not delete the Python client, its `lib/`, or its packaging on the strength of
-// a green parity run — that is P8's step, not this one's.
+// ⚠ THIS PACKAGE WAS THE SECOND IMPLEMENTATION AND IS NOW THE ONLY ONE. While the Python
+// client shipped, it was the oracle and `tests/parity/` ran both against ONE cache root and
+// diffed stdout, stderr and exit code per verb. P8 deleted the Python client, its `lib/`, its
+// packaging and that gate together; what it agreed with survives as the frozen contracts
+// recorded at `ec1b756`.
 package client
 
 import (

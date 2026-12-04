@@ -20,12 +20,11 @@ import (
 // once-per-process rule — each of which is a property the parity harness can only observe
 // as "the bytes differed", after the fact and without saying which rule broke.
 //
-// The behavioural claim — that the two languages emit the SAME BYTES in the SAME ORDER —
-// is NOT made here and cannot be. `tests/test_env_aliases.py` pins the ledger and the
-// warning TEXT across the two spellings; `tests/parity/harness.py` runs both real clients
-// with a deprecated name exported and diffs their stderr byte-for-byte, which is the only
-// instrument that can see a Go-side argument-ORDER mistake that still renders well-formed
-// English.
+// `tests/test_env_aliases.py` pins the ledger and the warning TEMPLATES against literals,
+// reading this package as text. A Go-side argument-ORDER mistake that still renders
+// well-formed English is invisible to a template read — it was caught by the retired parity
+// harness diffing two real clients' stderr — so `TestTheRenderedWarningsAreTheWholeSentence`
+// pins the RENDERED sentence for one pair, which is what an operator reads.
 
 func TestTheLedgerIsSortedByNewName(t *testing.T) {
 	// 🔴 NOT COSMETIC. `Deprecations` sorts by new name so that two clients emitting the
@@ -473,5 +472,23 @@ func TestTheScanIgnoresANestedCheckoutOfThisRepository(t *testing.T) {
 		t.Fatalf("POSITIVE CONTROL FAILED: serving code spelling %q was reported %d time(s), want "+
 			"exactly 1 (%v). The scan is not finding what it exists to find, so its zero above is "+
 			"a fact about the scan rather than about the tree.", old, len(offenders), offenders)
+	}
+}
+
+func TestTheRenderedWarningsAreTheWholeSentence(t *testing.T) {
+	// 🔴 THE WHOLE NORMALISED STRING, NOT KEYWORDS: a guard on words is walkable by rewording,
+	// and an argument-order swap (`New, Old, Old`) renders well-formed English that a keyword
+	// guard and a template read both pass. The pair's two names are distinct, so every swap
+	// moves the sentence.
+	p := Pair{New: "CAIRN_URL", Old: "SUBSYSTEM_STORE_URL"}
+	if got, want := EnvWarning(p), "$SUBSYSTEM_STORE_URL is a deprecated alias for $CAIRN_URL. "+
+		"Where both are set in the environment, $CAIRN_URL is the one that is read. Both are "+
+		"accepted until a release whose CHANGELOG.md entry announces their removal."; got != want {
+		t.Fatalf("EnvWarning:\n got %q\nwant %q", got, want)
+	}
+	if got, want := FileWarning(p, "/x/config"), "SUBSYSTEM_STORE_URL in /x/config is a deprecated "+
+		"alias for CAIRN_URL. Where both appear in that file, CAIRN_URL is the one that is read. "+
+		"Both are accepted until a release whose CHANGELOG.md entry announces their removal."; got != want {
+		t.Fatalf("FileWarning:\n got %q\nwant %q", got, want)
 	}
 }

@@ -49,9 +49,10 @@ var commonReadFlags = []string{"--scope", "--repo", "--no-sync"}
 // has; there is no equivalent for a compiled binary, so an undeclared Go-only verb (or a Go
 // client that silently LOST one) would leave that gate green. `cairn -verbs` prints this table
 // and `tests/test_go_client_ledgers.py` reads it out of the RUNNING binary — the same shape, and
-// for the same reason, as `cairn-server -routes`. A verb here that the Python client lacks is
-// legal IFF a `go_only` row of `tests/testlib/capability_ledger.LEDGER` declares it (decision 3
-// of the arcs/sessions plan), and must also appear in `flake.nix`'s `want-go-only-verbs.txt`.
+// for the same reason, as `cairn-server -routes`. A verb added here needs a row in
+// `tests/testlib/capability_ledger.LEDGER` and a line in `flake.nix`'s `want-all-verbs.txt`, or
+// both gates go red. (Until the Python client was retired, a verb it lacked was legal only behind
+// a Go-only mark on that row; the mark was folded away with the oracle.)
 func Verbs() []Verb {
 	return []Verb{
 		{Name: "sync", Ledger: LedgerNone, Help: "refresh the local cache from the pod",
@@ -68,8 +69,8 @@ func Verbs() []Verb {
 				// this names something an entry POINTS AT, and the two compose. The pod's
 				// parameter is `?ref-to=` — the same spelling — because `?ref=` already
 				// means `--ref` there and redefining it would break a pinned contract.
-				// BOTH clients declare it or `tests/parity/` reds on an unrecognised
-				// argument.
+				// While the Python client lived, BOTH clients had to declare it or
+				// `tests/parity/` went red on an unrecognised argument.
 				// `--tag` is the scalar CATEGORY narrowing, and it composes with everything
 				// here — it is a filter over the entry set, not a selector of one entry, so
 				// `RejectRecallFlags` deliberately does not name it.
@@ -85,7 +86,7 @@ func Verbs() []Verb {
 			Run:   func(e Env, o Options) (int, error) { return Report(e, o, true) }},
 		// 🔴 GO-ONLY, DECLARED: the Python client has no `sessions` (decision 3 of the
 		// arcs/sessions plan), and the `scope-sessions` row of `capability_ledger.LEDGER` plus
-		// `flake.nix`'s `want-go-only-verbs.txt` are what make that legal. It renders through the
+		// `flake.nix`'s `want-all-verbs.txt` are what make that legal. It renders through the
 		// SAME `report.Sessions` the pod's `sessions/<scope>` route does.
 		{Name: "sessions", Ledger: LedgerResolved, Help: "which sessions wrote attributed bullets in the scope, with coverage",
 			Flags: commonReadFlags, Run: Sessions},
@@ -113,13 +114,13 @@ func Verbs() []Verb {
 			Flags: []string{"--scope", "--repo", "--slug", "--from"}, Run: ArcRegister},
 		// 🔴 GO-ONLY, DECLARED: the scope's declared code sources (S3 of the scope-refs plan) — the
 		// `scope-sources` row of `capability_ledger.LEDGER` and `flake.nix`'s
-		// `want-go-only-verbs.txt` make that legal. Read-only: the browser surface is the ONLY
+		// `want-all-verbs.txt` make that legal. Read-only: the browser surface is the ONLY
 		// writer (decision 5), so there is no `sources-set` verb and there must not be one. Asks the
 		// pod and prints its body verbatim, the arc verbs' shape — see `SourcesShow`.
 		{Name: "sources", Ledger: LedgerResolved, Help: "which code (repositories and branch) the scope declares it describes (asks the pod)",
 			Flags: []string{"--scope", "--repo"}, Run: SourcesShow},
 		// 🔴 GO-ONLY, DECLARED: the reference auditor (S5 of the scope-refs plan) — the `audit-refs`
-		// row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`. It exits on
+		// row of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`. It exits on
 		// DOCTOR'S 0/9/10 at its own call site (decision 8), like `arcs --check`. Read-only: it writes
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
@@ -169,7 +170,7 @@ func Verbs() []Verb {
 		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
 			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —
-		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`
+		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`
 		// make that legal. FLAT and hyphenated for the arc verbs' reason: ONE `Writes` bit each. They
 		// talk to `cairn-ui`'s client listener (`CAIRN_UI_URL`), never the pod — see `memo.go`.
 		{Name: "memo-check", Ledger: LedgerResolved, Help: "print memos this session has not seen, as one fenced UNTRUSTED block (asks the memo listener)",
@@ -183,14 +184,14 @@ func Verbs() []Verb {
 			Flags: []string{"--scope", "--repo", "--id"}, Run: MemoRetract},
 		// 🔴 GO-ONLY, DECLARED: the agent read API's client (S8 of the transcripts plan, decision 17; Q15
 		// adopted under O13) — the `transcript` row of `capability_ledger.LEDGER` and `flake.nix`'s
-		// `want-go-only-verbs.txt`. ONE verb whose positional is the action (`skeleton`, `records`,
+		// `want-all-verbs.txt`. ONE verb whose positional is the action (`skeleton`, `records`,
 		// `tool`): all three read, so the one `Writes` bit the flat-verb ruling protects is the same for
 		// each. It asks `cairn-ui`'s client listener (`CAIRN_UI_URL`) — see `transcript.go`. Class `*`:
 		// it prints ANOTHER session's transcript, whose visibility set may hold any scope (decision 3a).
 		{Name: "transcript", Ledger: LedgerAll, Help: "read a stored session transcript: skeleton | records | tool (asks cairn-ui's client listener)",
 			Notes: transcriptNotes, Flags: transcriptVerbFlags(), Run: Transcript},
 		// 🔴 GO-ONLY, DECLARED: L2 search over the stored transcripts (Phase 1 of the v1 event-log
-		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`.
+		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`.
 		// ONE verb with the action as its positional, `transcript`'s shape and for its reason: all three
 		// actions READ. Class `*`, `transcript`'s: it prints other sessions' content. See `log.go`.
 		{Name: "log", Ledger: LedgerAll, Help: "search the stored session transcripts: list | search QUERY | read SESSION | query SQL — QUERY is full-text (words, \"phrases\", OR, -exclude), not regex",
@@ -258,10 +259,10 @@ var ErrHelpRequested = errors.New("help requested")
 
 // Usage is this client's own help text.
 //
-// ⚠ IT IS NOT ARGPARSE'S, AND THAT IS DECLARED DIFFERENCE 1 IN `tests/parity/README.md`.
-// Reproducing argparse's `usage:` block, its column layout and its wording in Go would be a second
-// implementation of a library nobody reads twice. What the parity gate compares on these rows is
-// the EXIT CODE and that stdout is NON-EMPTY — the second half matters, because a client that
+// ⚠ IT IS NOT ARGPARSE'S, AND THAT WAS DECLARED DIFFERENCE 1 IN `tests/parity/README.md` (deleted
+// with the oracle; read it at `ec1b756`). Reproducing argparse's `usage:` block, its column layout and its
+// wording in Go would have been a second implementation of a library nobody reads twice. What the
+// retired parity gate compared on these rows was the EXIT CODE and that stdout is NON-EMPTY — the second half matters, because a client that
 // printed nothing and exited 0 would pass an exit-only comparison while telling the reader nothing.
 func Usage(verb string) string {
 	var b strings.Builder
@@ -367,10 +368,11 @@ func looksLikeOption(token string) bool {
 func isHelpFlag(token string) bool { return token == "--help" || token == "-h" }
 
 // usageError is a command line this client refuses. 🔴 IT IS EXIT 2, WHICH IS THE ONE PART OF THE
-// USAGE CONTRACT BOTH CLIENTS SHARE. The MESSAGE is not: the Python client's usage text is
+// USAGE CONTRACT BOTH CLIENTS SHARED. The MESSAGE was not: the Python client's usage text was
 // argparse's, and reproducing argparse's wording, its `usage:` line and its `--help` layout in Go
-// would be a large second implementation of a library nobody reads twice. That difference is
-// declared in `tests/parity/README.md` and the parity harness compares the CODE on these rows.
+// would have been a large second implementation of a library nobody reads twice. That difference
+// was declared in `tests/parity/README.md` (deleted with the oracle; read it at `ec1b756`) and the parity
+// harness compared the CODE on these rows.
 type usageError struct{ message string }
 
 func (e *usageError) Error() string { return e.message }
@@ -773,11 +775,11 @@ func verbNames() []string {
 
 // Run is the whole client: parse, dispatch, and map every escaping error to its own exit code.
 func Run(env Env, argv []string) int {
-	// 🔴 BEFORE `Parse`, SO `--help` WARNS TOO, AND BECAUSE THE POSITION IS COMPARED.
-	// `tests/parity/harness.py` diffs the two clients' stderr byte-for-byte, so WHERE in the
-	// program the deprecation sweep runs is part of the contract rather than a detail: the
-	// Python client emits the same sweep at the top of its `main()`. Emitting it after
-	// `Parse` would order it differently against a usage error on the two sides.
+	// 🔴 BEFORE `Parse`, SO `--help` WARNS TOO, AND BECAUSE THE POSITION WAS COMPARED.
+	// The retired `tests/parity/harness.py` diffed the two clients' stderr byte-for-byte, so
+	// WHERE in the program the deprecation sweep runs was part of the contract rather than a
+	// detail: the Python client emitted the same sweep at the top of its `main()`. Emitting it
+	// after `Parse` would have ordered it differently against a usage error on the two sides.
 	//
 	// The FILE-key half of the sweep cannot happen here — the config path is not known until
 	// an alias has been resolved — so `LoadConfigFor` emits that half through the same sink.
@@ -890,16 +892,18 @@ func Run(env Env, argv []string) int {
 	// reproduced". #111 grew the oracle's `main()` the reader-error rung this function always
 	// had, and `entry_files_in` stopped swallowing `EACCES` on the scope directory. MEASURED on
 	// both clients at both depths: byte-identical stderr and exit 3 on all four (verb × depth),
-	// gated by four rows in `tests/parity/harness.py`.
+	// gated by four rows in `tests/parity/harness.py` until it was deleted with the oracle.
 	//
 	// ⚠ WHAT REMAINS IS ONE DEPTH UP — THE CACHE ROOT — AND IT IS STILL OPEN IN BOTH ITS MODES,
-	// declared in `tests/parity/README.md` residual 4 rather than closed. Without `x` the root
+	// declared in `tests/parity/README.md` residual 4 rather than closed (that table is deleted
+	// with the oracle — read it at `ec1b756`; `claudedocs/plan-cairn-v1-event-log.md` §6.3 records the
+	// disposition and the coverage gap it left). Without `x` the root
 	// never reaches a verb at all: the oracle's `resolve_state` raises at exit 1 while
 	// `ResolveState` here answers `store-unreachable, no cache` at 3, which is the branch above
 	// and not this one. WITH `x` and without `r` (mode 0111) the stamp read succeeds and
 	// `Validate`'s and `Routes`' own root listings are reached — those hand this arm a raw
 	// `*os.PathError`, so the number is 3 but the TEXT is not the reader's sentence, and the
-	// oracle tracebacks at 1. Read that row, not this paragraph, for the closing condition.
+	// oracle died with a traceback at 1. That row, not this paragraph, held the closing condition.
 	fmt.Fprintf(env.Stderr, "🔴 cairn: %s\n", runErr)
 	return ExitUnreachableNoCache
 }

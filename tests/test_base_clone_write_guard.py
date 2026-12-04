@@ -1630,7 +1630,10 @@ def test_the_CI_FLOOR_PROSE_CANNOT_DISAGREE_WITH_THE_LITERAL():
         f"{floor}"
     )
     # …and no transition arrow may claim a different destination than the live literal.
-    transitions = re.findall(r"#\s*⚠?\s*(\d{4}) -> (\d{4})", block)
+    # ⚠ THREE TO FIVE DIGITS, NOT EXACTLY FOUR: the floor fell below 1000 when the Python oracle's
+    # suites were deleted (`3063 -> 881`), and a four-digit pattern read the LAST transition as the
+    # one before it — a red on a correct file, which is the opposite failure of the one this guards.
+    transitions = re.findall(r"#\s*⚠?\s*(\d{3,5}) -> (\d{3,5})", block)
     assert transitions, "no floor transitions found — the parse is wrong, not the file"
     assert int(transitions[-1][1]) == floor, (
         f"the last floor transition says `-> {transitions[-1][1]}` while the job uses "

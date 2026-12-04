@@ -571,8 +571,8 @@ func TestAMalformedTagIsRefusedByTheOptionLadder(t *testing.T) {
 // falsified BOTH: the numerator became the entries that reference the ref AND carry the tag, and
 // the denominator lost every entry the tag filter removed. That is the same class of defect as
 // the `search-unreadable` term one file over, in PROSE rather than in a status, and it would have
-// been invisible to `tests/parity/` and `tests/conformance/` because both implementations would
-// have derived it identically.
+// been invisible to `tests/parity/` (since retired) and `tests/conformance/` because both
+// implementations would have derived it identically.
 //
 // 🔴 AND THE REACH CLAUSE IS THE THIRD HALF. "Everything below is about those N" is false when a
 // further filter removes some of the N, so `reachClause` grew a third state rather than being

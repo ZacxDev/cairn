@@ -313,7 +313,8 @@ func TestRefToComposesWithRef(t *testing.T) {
 	// printed "0 of 2 entries in `alpha-notes/` reference it" and "NO ENTRY REFERENCES …",
 	// which is a claim about the STORE and it was wrong. Asserted as whole substrings rather
 	// than by keyword: a guard on words is walkable by rewording, and these bytes are compared
-	// against the oracle's by `tests/parity/` and `tests/conformance/`.
+	// against the frozen oracle-recorded goldens by `tests/conformance/` (and were compared
+	// against the live oracle by the retired `tests/parity/`).
 	//
 	// 🔴 RED/GREEN MATRIX, MEASURED RATHER THAN CLAIMED: at `f806d6c1` (the pre-fix head) this
 	// block fails on BOTH assertions — `RefToMatched()` short-circuited to 0 on this status,

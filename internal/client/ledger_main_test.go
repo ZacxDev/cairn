@@ -11,8 +11,8 @@ import (
 // from inside an agent session (`CLAUDE_CODE_SESSION_ID` set, the developer's real
 // `XDG_STATE_HOME`), every served call a test made appended FIXTURE scopes to that session's REAL
 // read ledger — measured: 24 records from one `go test ./internal/... ./cmd/...` — which the capture
-// agent then uploads, making the developer's session owner-only (#266's audit; the Python twin is
-// `tests/testlib/env_pin.py`'s `READ_LEDGER_ENV`). So TestMain clears both session ids and pins
+// agent then uploads, making the developer's session owner-only (#266's audit; the Python twin was
+// `tests/testlib/env_pin.py`'s `READ_LEDGER_ENV`, retired with the Python client). So TestMain clears both session ids and pins
 // `XDG_STATE_HOME` to a scratch directory before any test runs; a test that wants a ledger sets its
 // own. The originals are kept ONLY so [TestTheTestBinaryWritesNoInheritedLedger]'s probe can prove
 // its instrument sees a file.

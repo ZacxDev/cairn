@@ -1,103 +1,39 @@
-# subsystem-store-api — phase 1 + 1.5 + phase 3
+# The pod — `cmd/cairn-server` — and how to operate it
 
-HTTP layer over the `/analyze-service` subsystem index, so the store is
-reachable from more than the workbench. Design: the private monorepo's
-`claudedocs/proposal-subsystem-store.md` (not extracted; the mechanism
-survives here and in the guards below).
+The store API: a pod serving scoped, per-token-authorised entries over HTTP, seeded from a
+local store. This file is the OPERATIONS half — endpoints, seeding, the token set and its
+rotation, the control journal, rate limits — for the pod that is deployed, `cmd/cairn-server`
+(published as the `cairn-store-go` image). `AGENTS.md` carries what binds an edit; this file is
+read on demand.
 
-**Referenced from `AGENTS.md`** — the repo's canonical agent-instruction file
-(`CLAUDE.md` is a one-line stub importing it, for tools that read that name).
-The phase-2 CLI wrapper it once deferred, `cairn`, SHIPPED: it syncs a
-read-through cache and drives the write path below, so an earlier revision's
-"this is not yet something a session uses" is history, kept only so the
-framing of the phases in this table still parses.
+🔴 **THE PYTHON POD THIS FILE WAS FIRST WRITTEN FOR IS RETIRED.** `server/server.py`, its
+`Dockerfile`, `build-push.sh` and `verify-byte-identity.sh` were deleted with the Python oracle
+(`claudedocs/plan-cairn-v1-event-log.md` §6.3). The Go pod was a port of everything below, and
+the HTTP contract that transferred is what `tests/conformance/` replays against it (the corpus
+is FROZEN at the retired server's answers). ⚠ Where a section below still names a Python
+function (`_handle`, `_count_failure`, `DEFAULT_PORT`, …) or the parity/dual-run gates, it is
+describing how a rule was MEASURED, and the Go equivalent is in `internal/api`,
+`internal/netid` or `cmd/cairn-server`; anything touching the FILESYSTEM, PROCESS MODEL or IMAGE
+was a claim about the Python image and has to be re-checked against the Go one rather than
+assumed.
 
-## What phase 1 is, and where it stops
+⚠ **Every repo, cluster and scope name in this document is SYNTHETIC** — this repository is
+public and was extracted from a private one. The shapes are real and are what an operator
+needs: manifests live at `<gitops-repo>/clusters/<cluster>/apps/subsystem-store/`, the local
+mirror at `~/.claude/<mirror-root>/`, the mounted credential at
+`/run/secrets/subsystem-store/token`. Substitute your own names.
 
-| in | out, until |
-|---|---|
-| the pod, seeded from the local store | — |
-| `GET` API, bearer token **SET** | — |
-| per-client rate limit + lockout, `CF-Connecting-IP` keying | — |
-| per-token identity + **scope allowlist** on every read route (phase 3, criteria 1-3) | — |
-| the WRITE path: attributed append + `If-Match` PUT (phase 3, criteria **4-7**) | the re-seed, the cache cutover and retiring the legacy credential → **criteria 8-10**, which are OPERATIONS, not code |
-| cluster-internal `ClusterIP` | 🔴 IngressRoute + DNS → **an UNMERGED PR** |
-| byte-identity verified against local | the CLI wrapper + read-through cache → **phase 2, SHIPPED**: `cairn` syncs a stamped cache and runs the unmodified reader against it |
-
-🔴 **Phase 1.5 landed the hardening and NOT the exposure.** The store is still
-unreachable from the internet: the IngressRoute and DNS Ingress live in a
-gamma-infra PR that is deliberately open and unmerged, because merging to
-`trunk` there IS deploying and that merge is the go/no-go.
-
-The local store at `~/.claude/<mirror-root>/` stays **authoritative and
-untouched**. Rollback is `kubectl delete ns subsystem-store`.
-
-🔴 **No git remote is involved, anywhere.** The store's README forbids one and
-three tests in `scripts/tests/test_analyze_service_index_commit.py` enforce it.
-Replication happens over this API; those tests are untouched.
+🔴 **No git remote is involved, anywhere.** Replication happens over this API.
 
 ## Files
 
 | file | what |
 |---|---|
-| `server.py` | the HTTP layer. Imports `subsystem_recall`, returns `render_text`/`render_search` verbatim |
-| `Dockerfile` | image, built from the **repo root** as context (the modules live in `lib/`) |
-| `build-push.sh` | build + push to a registry the operator names. Refuses to push if `/data` in the image is non-empty. The CI publish (`.github/workflows/publish-image.yml`) is the other route — see *Where the image comes from* |
-| `seed.sh` | `rsync` the local store into a stage, optionally `tar`-push it into the pod. Never writes to the source |
-| `verify-byte-identity.sh` | the phase-1 acceptance comparator, per scope: the `mode=list` render (index rows as a **sorted set**), the entry **set** by `comm`, then **each entry's** own single-ref render |
+| `seed.sh` | `rsync` the local store into a stage, optionally `tar`-push it into the pod. Never writes to the source. Tested as a script by `tests/test_seed.py` |
+| `README.md` | this file |
 
-Manifests: `gamma-cluster` → `clusters/gamma/apps/subsystem-store/`.
-
-⚠ **Every repo, cluster and scope name in this document is SYNTHETIC** — this
-repository is public and was extracted from a private one. The shapes are real
-and are what an operator needs: manifests live at
-`<gitops-repo>/clusters/<cluster>/apps/subsystem-store/`, the local mirror at
-`~/.claude/<mirror-root>/`, the mounted credential at
-`/run/secrets/subsystem-store/token`. Substitute your own names.
-
-🔴 **THERE IS NOW A SECOND IMPLEMENTATION, `server.py` IS THE ORACLE, AND ⚠ THE GO PORT IS
-WHAT IS DEPLOYED.** `cmd/cairn-server` (Go, stdlib only) is a port of **everything in this
-document**. This line read *"it is not deployed by anything and nothing in this runbook
-targets it"* until the cutover; both halves are now false, and the cluster pulls
-`cairn-store-go`. Its purpose is still to be MEASURED against this file, by two instruments
-that make different claims:
-
-- `tests/conformance/` — the HTTP contract below, recorded as generated golden fixtures and
-  replayed against both servers. Green for both.
-- `tests/dualrun/` — **both servers over ONE store**, every route, scope, entry and
-  principal, with the snapshot's *uncompressed* tar compared byte for byte. Also green, and
-  it found a divergence the corpus structurally could not see (the audit record's timestamp
-  spelling).
-
-⚠ **`verify-byte-identity.sh` IS NEITHER OF THOSE, AND AN EARLIER VERSION OF THIS PARAGRAPH
-SAID IT WAS.** It compared "until `verify-byte-identity.sh` has compared the two over one
-store" — that script compares **the pod against this host's local CLI**, which is ONE reader
-over TWO stores. `tests/dualrun/` is TWO servers over ONE store. The two scripts share a
-method (per-scope render, then entry set, then each entry's own single-ref render) and answer
-different questions; neither substitutes for the other.
-
-🔴 **MOST PROCEDURES BELOW ARE WRITTEN AGAINST `server.py`, AND `server.py` IS NOT WHAT
-RUNS.** This line read *"Every procedure below is still about `server.py`, which is what is
-deployed"* — the second half was false and an operator who believed it ran procedures
-against the wrong artefact. The pod is `cairn-store-go`.
-
-⚠ **"EVERY" WOULD ALSO BE WRONG, AND AN EARLIER DRAFT OF THIS WARNING SAID IT.** The
-control-journal section below is written for the **Go** server explicitly (*"Only the Go
-server reads this"*). 🔴 **But this paragraph used to call its `kubectl exec … cairn-server
--create-user` procedures "correct as written", and that holds only where the store pod itself
-mounts the journal**: where only `cairn-ui` does, `kubectl exec` into a running pod reaches no
-journal — the store pod has none and the UI image carries no `cairn-server`. Which pod to use
-in each case is ONE section, [*Running an operator mode against a deployed journal*](#running-an-operator-mode-against-a-deployed-journal).
-A warning wider than the hazard tells a reader to distrust a correct procedure; a warning
-narrower than it hands them a broken one. Both are the same defect as a false claim.
-
-**So: check each procedure, do not assume either way.** The HTTP contract transfers by
-construction (`tests/conformance/`, `tests/dualrun/`); anything touching the *filesystem,
-process model or image* — `exec`ing a shell, naming an interpreter, expecting `python3` or
-`lib/` inside the container — is a claim about the PYTHON image and does not. ⚠ Re-verifying
-each procedure against the deployed pod is NOT done; this notice is a warning, not a
-migration. See `AGENTS.md` → "TWO SERVERS ARE ALIVE", and `tests/dualrun/README.md` for what
-the byte-identity gate cannot see.
+The server itself is `cmd/cairn-server` (`internal/api` holds the handler); its image is
+`flake.nix`'s `packages.server-image-go`.
 
 ## Endpoints
 
@@ -107,22 +43,21 @@ GET  /api/v1/recall/{scope}[?mode=&ref=&limit=&page=]
 GET  /api/v1/search/{scope}?q=…[&threshold=&max_hits=&context=&all_scopes=]
 GET  /api/v1/snapshot[?scope=]             gzipped tar of the entry files
 GET  /api/v1/sessions/{scope}              which sessions wrote attributed bullets, with
-                                           coverage — GO POD ONLY (`cmd/cairn-server`);
-                                           this server does not serve it
+                                           coverage
 GET  /api/v1/arcs/{scope}[?check=1&all_scopes=1]
                                            registered arcs that touched the scope,
                                            declared or inferred; `check=1` is the arc
-                                           orphan check (exit on doctor's 0/9/10) — GO POD ONLY
-GET  /api/v1/arc/{home}/{slug}             one registered arc — GO POD ONLY
+                                           orphan check (exit on doctor's 0/9/10)
+GET  /api/v1/arc/{home}/{slug}             one registered arc
 PUT  /api/v1/arc/{home}/{slug}             register/update an arc; needs `-arc-journal`
-                                           (a file OUTSIDE the store root, or the Go pod
-                                           refuses to start) — GO POD ONLY
+                                           (a file OUTSIDE the store root, or the pod
+                                           refuses to start)
 GET  /api/v1/sources/{scope}               the scope's declared code sources, read from
                                            $CAIRN_SOURCE_JOURNAL (env only, OUTSIDE the
-                                           store root, never written by the pod) — GO POD ONLY
+                                           store root, never written by the pod)
 GET  /api/v1/whoami                        the caller's OWN authority, as JSON: principal,
                                            federation status, the split of ITS claimed
-                                           groups, the scope names it reads — GO POD ONLY
+                                           groups, the scope names it reads
 POST /api/v1/entry/{scope}/{ref}/bullets   append ONE attributed bullet
 PUT  /api/v1/entry/{scope}/{ref}           whole-file replace, `If-Match` REQUIRED
                                            …or CREATE, with `If-None-Match: *`
@@ -439,509 +374,82 @@ oversight: it is CLI-only and nothing in `server.py` imports `subsystem_touch`.
 
 ## Where the image comes from
 
-There are two ways to get one, and they answer different questions.
+`.github/workflows/publish-image.yml` builds `packages.server-image-go` with `nix build` on every
+push to `main` and on every tag, pushes it to `ghcr.io/<owner>/cairn-store-go` under
+`sha-<40-hex commit sha>` (plus a bare semver on a tag push), and proves the pushed tag pullable
+with NO credentials before the run is green. The cluster pulls that package. (The retired Python
+pod was published to `cairn-store`; that leg was deleted with it, and its existing tags were left
+in ghcr untouched.)
 
-| | `server/build-push.sh` | `.github/workflows/publish-image.yml` |
-|---|---|---|
-| runs | by hand, on an operator's machine | on every push to `main`, and on every tag |
-| builds | `server/Dockerfile` via `docker build` | `packages.server-image` via `nix build` |
-| pushes to | whatever `$CAIRN_REGISTRY` names — no default | `ghcr.io/<owner>/cairn-store`, public |
-| tag | an argument you supply | `sha-<40-hex commit sha>`; plus a bare semver on a tag push |
-| who can pull it | whoever can reach that registry | anyone, with no credential |
+The image's runtime contract — env, uid, port, exposed port — is DERIVED from
+`flake.nix`'s `serverEnv`/`serverUid`/`serverPort`, and `tests/test_flake_go_image_runtime_contract.py`
+keeps it derived; the code defaults a Deployment relies on are pinned by
+`tests/test_server_deployment_defaults.py`. 🔴 **Both read SOURCE and are blind to layer
+contents — before swapping the deployed image, diff it for what they cannot read.**
 
-🔴 **The two builds are pinned against each other** by
-`tests/test_flake_image_matches_dockerfile.py` — env, port, uid and entrypoint
-are stated in both files and neither can move alone. Do not add a third
-STATEMENT of the runtime contract: it would be outside that pin, and it would be
-the one that actually ships.
+### The image's tool surface — measured
 
-**The interpreter pin's history** (moved here from `AGENTS.md`, which keeps the rule: `flake.nix`'s
-`pkgs.python312`, the Dockerfile's `python:3.12-slim` and CI's `python-version: "3.12"` move together
-or not at all). A bare `pkgs.python3` followed nixpkgs to 3.14 and shipped an interpreter nothing in
-this repository had ever run the suite under. And the leak gate's coverage sentence in `AGENTS.md` was
-wrong both ways once — it claimed all five classes were gated when three were, then omitted
-`reachable-hostname`; `tests/leakscan.py`'s docstring says why.
+The pod is operated through `kubectl exec`: `seed.sh` pushes the store with `… -- tar -xf -` and
+runs its containment guard through `sh -c`, and credential revocation is
+`kubectl exec … -- sh -c 'kill -HUP 1'` (the server installs a `SIGHUP` handler). So the image
+carries busybox (`serverTools`) at `/bin` with `PATH=/bin`, plus `pkgs.cacert` — needed because
+`internal/identity/jwks.go` fetches a JWKS over https.
 
-⚠ **THE RETRACTED WORDING, KEPT HERE SO NOBODY RE-DERIVES IT.** `AGENTS.md` read
-*"`server/Dockerfile` is what is deployed today"* from before the Go cutover
-until well after it, while three other claims in the SAME file said the Go pod is
-deployed. `#78` moved three of those sites and missed one more **in the very file
-it was editing** — nothing greps prose, so a sweep is the only thing that finds
-the copy you were not looking at.
+🔴 **THE BUSYBOX APPLET SET INCLUDES NETWORK SERVERS AND CLIENTS — notably `ssl_client` — in a pod
+that mounts a credential.** This paragraph deliberately gives NO COUNT: four successive drafts
+gave one and all four undercounted. **Enumerate: `busybox --list` on the built image, and count
+for the question you are actually asking.** Against that: the pod runs as uid 65532, no applet is
+setuid, and the image it replaced (Debian-slim, with CPython and Perl) carried setuid binaries and
+two interpreters, against zero of either here — a narrowing on both axes, measured and recorded in
+`claudedocs/handoff-cairn-control-plane-archive.md`, and DECIDED there; do not re-run its probes.
+Trimming busybox would mean rebuilding it from source with no cache hit, and the applets are not
+reachable without execution an attacker would already need.
 
-✅ **THE RETRACTION WAS INCOMPLETE AND THE SWEEP IS NOW DONE.** This block used to
-say the other sites were *"NOT swept, on purpose"* — that this repo holds no
-manifest, so nothing in it could establish which pod a cluster pulls, and a sweep
-would therefore *"propagate an unverified claim to every site it touched"*. That
-was the right call **while the fact was unverified**. The operator has since
-settled it — the cluster pulls `cairn-store-go` — and the sweep ran on that
-authority. ⚠ **A draft of this sentence LISTED the swept sites — a few lines
-above the instruction below that forbids exactly that — and the list was already
-wrong about one of them.** Run the sweep; do not read a list here.
+🔴 **`/etc/ssl/certs` — NOT THE `SSL_CERT_FILE` THE IMAGE ALSO DECLARES — IS WHAT MAKES THE CA
+ROOTS REACHABLE.** Measured on the built image at uid 65532 with an `x509.SystemCertPool()`
+probe: **121 roots** with the variable as shipped, **121** with it unset, **121** with it pointing
+at a nonexistent path — against **0** for the same binary in an image carrying no CA roots. The
+variable is kept as a route that does not depend on Go's directory list; `flake.nix` says so
+beside `goServerCaBundle`.
 
-⚠ **AND THE "NOT SWEPT" NOTICE ITSELF SURVIVED THE SWEEP THAT DISCHARGED IT,
-WHICH IS THE FAILURE THIS PARAGRAPH NOW RECORDS.** `AGENTS.md` — paid by every
-session — points here for *"the retraction"*, so a stale notice at this address
-tells every future agent the tree is knowingly inconsistent pending a decision
-that has already been taken. **A notice that licenses work is itself work: retire
-it in the commit that does the work.**
-
-**Do not enumerate the sites here — run the sweep.** A list in prose goes stale
-and reads as complete; three were written into this paragraph and each was wrong.
-
-🔴 **AND DO NOT WRITE A LINE DISTANCE EITHER — "N lines above/below" — WHICH IS
-THE SAME DEFECT WITH A SHORTER SHELF LIFE.** Five were written into this file
-during one review: three were wrong when written, and the other two were *made*
-wrong by the edits that corrected the first three. **Any edit above a distance
-claim invalidates it — including the edit fixing a different distance claim.**
-Write "above", "below", or "in the same block": a reader can still find it, and
-the sentence cannot rot.
-
-```bash
-git ls-files -z | xargs -0 grep -nE 'is what is deployed|deployed today'
-git ls-files -z | xargs -0 grep -nE 'deployed by nothing|not deployed by'
-```
-
-🔴 **BOTH PATTERNS ARE LINE-ANCHORED AND THEREFORE INCOMPLETE — a demonstration,
-not a remedy.** Before this sweep ran,
-`tests/test_flake_image_matches_dockerfile.py`'s own `WHY THIS FILE EXISTS`
-docstring wrapped the claim as *"…is the build that is deployed"* / *"today."*,
-and **neither command found it**. ⚠ **The FIRST command finds it today — the
-second never can, its pattern is for a different claim — and that is not a fix:
-editing the docstring simply moved the wrap.** The claim was
-invisible to a line-anchored sweep for as long as it mattered, and the next
-wrapped claim will be too. Normalise before sweeping, or read the file. ⚠ And the matches are not all stale — but the list of exceptions
-here has been wrong TWICE, which is the lesson rather than the list. 🔴 **It first said "and
-the Go image" alongside `cairn-ui`; that was false when written, and the sweep that fixed the
-rest of this file is what caught it** — the Go image is the deployed pod. 🔴 **It then said
-matches naming `cairn-ui` "genuinely is deployed by nothing", and that has now gone stale
-too**: the UI image is published by `publish-image.yml` and deployed from the operator's
-GitOps repository. **An exception list inside a warning about exception lists went stale on
-the same axis, twice.** There is no surviving exception to name. **Read the matches; do not count them, and do not trust a list of
-exceptions either.**
-
-🔴 **THE PIN IS TWO GUARDS AND ONLY ONE PREMISE DIED.** Neither Python image is
-deployed, so the Dockerfile↔flake agreement half stands on a contract
-`packages.server-image` and `server/Dockerfile` state — **not** `packages.cairn`,
-which is the Python CLIENT and ships no pod contract, so retiring it retires
-nothing here. But
-`test_both_implementations_resolve_the_deployment_contract_with_no_env` reads
-`cmd/cairn-server/main.go` — the **Go** pod — and pins its defaults against what a
-Deployment assumes. **That half is LIVE. P8 SPLITS this file; it does not delete
-it.**
-
-⚠ Two things bind an edit here. **Cite quoted strings, never `:NN`** — three line
-numbers in this paragraph drifted onto blank lines inside a single review. And
-**the guard's own message overstates**: it says *"the only place the contract is
-written down"*, when the contract is also written in this file, in `flake.nix` and
-in `server/Dockerfile`. What is unique to the guard is that it ASSERTS it. Narrow
-the message there, or it stays wider than what is true.
-
-The module set is deliberately *not* duplicated: the Dockerfile enumerates its
-`COPY`s (kept honest by `test_the_image_copies_every_module_it_needs`) while the
-flake copies all of `lib/`, so there is nothing there for the two to disagree
-about.
-
-⚠ **The "do not add a third STATEMENT of the runtime contract" sentence above
-used to read "do not add a third WAY to produce this pod", and there is now a
-third build.** `packages.server-image-go` wraps the Go server.
-The hazard the sentence names is a COPY, and that image is not one: its uid,
-port, exposed port and every environment variable are derived from the same
-`serverUid`/`serverPort`/`serverEnv` bindings this pin reads — minus a named
-`serverEnvPythonOnly` set (CPython's two knobs, and a `HOME` that exists because
-`lib/subsystem_read_store.py` resolves `Path.home()` at import time; `go list
--deps ./cmd/cairn-server` reaches no package that reads `$HOME`).
-`tests/test_flake_go_image_runtime_contract.py` is what keeps it derived, because
-"it is derived" is a property of today's source and a copy is one edit away.
-🔴 **IT IS PUBLISHED AND IT IS DEPLOYED.** This paragraph read *"It is published, and
-deployed by nothing — two separate claims"* and *"No manifest references the Go one;
-pointing a pod at it is a separate decision"*. That decision has been taken: the cluster
-pulls `cairn-store-go`. `publish-image.yml` pushes both pods — `packages.server-image` to
-the `cairn-store` ghcr package and `packages.server-image-go` to `cairn-store-go`, under one
-`sha-<40-hex>` tag scheme so a revision names one artefact in each — and **the second is the
-one that runs**, which makes `packages.server-image` a build nothing consumes.
-⚠ **THAT PARAGRAPH USED TO PREDICT A RED FIRST RUN, AND THE PREDICTION WAS
-WRONG.** It said a ghcr package is PRIVATE on first publish, so the Go package's
-first run was EXPECTED to fail at the anonymous-pull proof. Measured on the run
-that first reached it: `cairn-store-go` was created **public**, the proof passed,
-and an unauthenticated `skopeo inspect` answered 200 — against a negative control
-(an absent tag) that was refused. Scope: one package, created BY ACTIONS, in a
-PUBLIC repo; it says nothing about a private repo or a hand-pushed package.
-
-⚠ **They are not interchangeable in one respect.** The Dockerfile image is
-`python:3.12-slim` and has `python3` on its `PATH`; the flake image's `PATH` is
-`/bin` and holds busybox alone, with the interpreter named as an absolute store
-path in `Cmd`. So `docker run <image> python3 …` works against one and not the
-other. Read the interpreter out of the image when you need it:
-`docker inspect -f '{{index .Config.Cmd 0}}' <image>`.
-
-⚠ **x86_64 only.** The workflow publishes `packages.x86_64-linux.server-image`
-and `packages.x86_64-linux.server-image-go`.
-The flake also builds `aarch64-linux`, but cross-building it on the runner would
-need emulation, so an arm64 node cannot pull the published tag today.
-
-### What the agreement test cannot read — the measured differences
-
-🔴 **THIS SECTION IS THE EVIDENCE BEHIND ONE LINE IN `AGENTS.md`: "before swapping
-the deployed image, diff the two for what the test cannot read."** It moved here
-because it is a record of measurements, and `AGENTS.md` is paid by every session
-whether or not it is relevant. What binds an edit stays there; the numbers are
-here. Measured on the built images (26 layers, 209,252,641 bytes for the flake
-one):
-
-| | `server/Dockerfile` | `packages.server-image` |
-|---|---|---|
-| `/etc`, `/usr` | present | **absent** |
-| `WorkingDir` | `/` | `/app` |
-| shell / `tar` / `find` / `cut` | from `python:3.12-slim` | busybox 1.37.0 |
-| `python3` on `PATH` | **present** | **absent** — `Cmd` names it by store path |
-| `bash`, `apt-get` | **present** | absent |
-| `wget`, `nc`, `httpd`, `telnetd` | **absent** | **present** (busybox applets) |
-| size | smaller | larger |
-
-🔴 **NEITHER IMAGE'S TOOL SURFACE IS A SUBSET OF THE OTHER'S, and the row that
-matters is the `wget`/`nc`/`httpd`/`telnetd` one** — not the size row. busybox
-ships its applets at `/bin` (with `/sbin` a SYMLINK to it, so one directory, not
-two), and that set includes network **servers**, network **clients**, and
-notably **`ssl_client`**, in a pod that mounts a credential at
-`/run/secrets/subsystem-store/token`.
-
-⚠ **THAT SENTENCE USED TO END "— none of which the deployed image has", WHICH THE
-CUTOVER MADE FALSE**: the deployed pod is now `cairn-store-go` and it carries this
-applet set, so the surface beside the mounted credential is what RUNS rather than
-a hypothetical.
-
-🔴 **BUT DO NOT READ THAT AS THE CUTOVER WIDENING THE SURFACE — IT NARROWED IT, AND
-THAT IS MEASURED.** A first draft of this very paragraph said the comparison had
-"inverted … the direction that reads as reassurance", which asserted a risk
-increase nobody had measured. The measurement already existed, in
-`claudedocs/handoff-cairn-control-plane-archive.md`, in the CLOSED block whose
-heading begins "RANK 1'S REMAINDER: the DEPLOY decision": `busybox --list` on **both** nix images is **402 applets, zero difference in
-either direction** — the Python image CI already published carried the identical
-set — while the image actually replaced (Debian-slim) had **11 setuid/setgid
-binaries** (`su`, `passwd`, `mount`, …) and **two** interpreters — CPython 3.12
-and Perl; a draft of this sentence said "a CPython interpreter", undercounting by
-one **in the same breath as the paragraph recording four successive
-undercounts** — against **zero
-setuid and zero interpreters** on the Go one. **A narrowing on both axes.**
-⚠ Busybox stays load-bearing — seeding needs `tar`, revocation needs
-`sh -c 'kill -HUP 1'` — which is why a distroless variant was not pursued.
-
-🔴 **THIS PARAGRAPH DELIBERATELY DOES NOT SAY HOW MANY, AND THE ABSENCE IS THE
-RECORD. FOUR SUCCESSIVE DRAFTS GAVE A COUNT AND ALL FOUR WERE UNDERCOUNTS**, each
-one in the direction of the previous fix: "two egress clients", then "an HTTP
-server, a telnet server", then "four network servers" (`httpd`, `telnetd`,
-`ftpd`, `tftpd`), then "six" (adding `dnsd` and `inetd`) — which still omitted
-`fakeidentd`, `udhcpd`, `lpd`, `dhcprelay`, and `tcpsvd`/`udpsvd`, the last two
-of which bind an arbitrary port and exec anything. The last two drafts were wrong
-*while telling the reader to enumerate*, which is the whole reason the number is
-gone rather than corrected a fifth time: a count in prose is read INSTEAD of the
-enumeration it asks for, and "servers" has no crisp boundary anyway (`ntpd`,
-`rdate` and `zcip` sit on it).
-
-**So: enumerate. `busybox --list` on the applet set the built image ships, and
-count for the question you are actually asking.** Do not write a fifth number
-here. A reader told to "revisit the trade with the threat model in front of you"
-needs the real set, and `ssl_client` is the one that matters for a token.
-
-Against that: the pod runs as uid 65532, no applet is setuid, and the **Dockerfile**
-image ships `bash`, `apt-get` and **8 setuid binaries including `su` and
-`passwd`** — so neither is meaningfully "hardened" relative to the other. ⚠ That
-clause read *"the deployed image ships…"*, which named the right image only while
-the Python pod ran; it is now the image that does **not** run, so the sentence is
-re-anchored to the build rather than to deployment status. **This
-is recorded rather than fixed, deliberately** — trimming means
-`pkgs.busybox.override { extraConfig = "CONFIG_HTTPD n\n…"; }`, which rebuilds
-busybox from source with no cache hit, and the applets are not reachable without
-execution the attacker would already need.
-
-✅ **THIS PARAGRAPH USED TO DEFER ON "IF THIS IMAGE IS EVER ACTUALLY DEPLOYED,
-REVISIT THAT TRADE THEN". THE CONDITION FIRED, THE REVISIT HAPPENED, AND THE
-OPERATOR DECIDED — recorded in
-`claudedocs/handoff-cairn-control-plane-archive.md`.** The deferral is DISCHARGED,
-not open: both images measured at 402 applets, the replaced image carried 11
-setuid binaries and **two** interpreters, the Go one carries neither. ⚠ This said
-"an interpreter" — the same undercount the paragraph above corrects, both
-inside the block this review was already editing.
-**Do not re-run its probes.**
-
-⚠ **AND AN EARLIER DRAFT OF THIS SWEEP FILED IT AS OPEN RANKED WORK WITH A NEW
-CLOSING CONDITION, WHICH WOULD HAVE RE-OPENED A SETTLED DECISION AND SENT THE NEXT
-READER TO RE-DERIVE AN ANSWER THE ARCHIVE ALREADY HELD.** It also claimed to have
-"FILED" it while filing it nowhere. **Before recording a deferral as spent, search
-the archive for its discharge** — a closed block moved out of the live handoff is
-invisible to a sweep that only reads the tree's current prose.
-
-⚠ **`packages.server-image-go` INHERITS THE BUSYBOX ROW AND ADDS ONE.** It
-carries the same `serverTools` plus `pkgs.cacert`, so it has an `/etc/ssl/certs`
-where the Python flake image has no `/etc` at all — needed because
-`internal/identity/jwks.go` fetches a JWKS over https and Go's `crypto/x509` has
-no roots otherwise. The same trade applies to its applets and it has not been
-re-argued here.
-
-⚠ **A DRAFT OF THIS SWEEP PUT A SECOND BLOCK HERE SAYING THE DEFERRAL WAS "FILED
-AS RANKED WORK, WITH A CLOSING CONDITION" — a short scroll below the block that
-declares it DISCHARGED, in the same commit.** It asked the operator to read
-`busybox --list` against a threat model and record the trade as ACCEPTED, which
-the archive shows was already done. Deleted rather than reworded. 🔴 **The
-shape is worth more than the fix: a correction applied at ONE of TWO sites reads
-as complete at whichever site you land on, and the two disagree.** ⚠ Every
-round of this review found more of that shape than the round before, so **any
-total written here is an undercount by construction** — three drafts of this
-sentence proved it. Count them in the PR's rounds, not here.
-
-⚠ **This is what a condition-triggered deferral costs when nothing watches the
-condition.** The sentence was honest, dated and correct when written, and silently
-became a decision. **A deferral whose trigger is a state nothing asserts on is a
-decision with a delay on it** — the only reason this one was caught is that an
-unrelated sweep read the paragraph.
-
-🔴 **AND `/etc/ssl/certs` — NOT THE `SSL_CERT_FILE` THE IMAGE ALSO DECLARES — IS
-WHAT MAKES THOSE ROOTS REACHABLE.** `crypto/x509` walks its `certDirectories`
-*in addition to* whatever `$SSL_CERT_FILE` names, and that directory is on the
-list. Measured on the built image at uid 65532 with an `x509.SystemCertPool()`
-probe: **121 roots** with the variable as shipped, **121** with it unset, **121**
-with it pointing at a nonexistent path — against **0** for the same binary in an
-image carrying no CA roots, which is what makes the 121 a measurement rather than
-a number a probe prints. So a wrong `SSL_CERT_FILE` here is behaviourally
-invisible; the variable is kept as a route that does not depend on Go's
-directory list, and `flake.nix` says so beside `goServerCaBundle` rather than
-claiming it is the mechanism.
+⚠ **x86_64 only.** The workflow publishes `packages.x86_64-linux.server-image-go`; the flake also
+builds `aarch64-linux`, but cross-building it on the runner would need emulation.
 
 ### Pulling it from a second cluster
 
 ```bash
 # the published reference — the tag is the commit, so it cannot move
-skopeo inspect --no-creds docker://ghcr.io/<owner>/cairn-store:sha-<40-hex sha>
+skopeo inspect --no-creds docker://ghcr.io/<owner>/cairn-store-go:sha-<40-hex sha>
 ```
 
-🔴 **A PACKAGE THAT IS NOT ANONYMOUSLY PULLABLE FAILS THE RUN LOUDLY, WHICH IS
-THE POINT — but do NOT read that as "the first publish is always private".** That
-was asserted here and measured false: an Actions-created package in this public
-repo came out public. The guard stays because it is cheap and it is the only
-thing that would catch the case where that inheritance does not happen. The
-workflow's last step is an anonymous `skopeo inspect --no-creds` against the tag
-it just pushed, so a private package fails the run instead of surfacing as
-`ImagePullBackOff` in somebody else's cluster hours later. If it ever does fire,
-the fix is a **one-time manual step, per package**:
+🔴 **A PACKAGE THAT IS NOT ANONYMOUSLY PULLABLE FAILS THE PUBLISH RUN LOUDLY.** Measured: an
+Actions-created package in this public repo came out public. The guard stays because it is cheap
+and it is the only thing that would catch the case where that inheritance does not happen. If it
+ever fires, the fix is a one-time manual step per package:
+`https://github.com/users/<owner>/packages/container/cairn-store-go/settings` → Change visibility
+→ Public.
 
-> `https://github.com/users/<owner>/packages/container/cairn-store/settings`
-> → Danger Zone → Change visibility → Public
-
-After that every later publish inherits the package's visibility and the step
-stays green on its own.
-
-🔴 **There is no `latest` and there will not be one.** `build-push.sh` states the
-reason in its own header — *"a `:latest` default is how a mutable tag gets
-clobbered by a concurrent build and a pod silently restarts on somebody else's
-code"* — and a consumer asked to pin "the same tag" as another cluster needs one
-whose contents cannot change underneath it.
+🔴 **There is no `latest` and there will not be one** — a mutable tag gets clobbered by a
+concurrent build and a pod silently restarts on somebody else's code.
 
 ## Operating it
 
 ```bash
-# build + push to a registry YOU name (immutable tag, no default)
-server/build-push.sh 0.1.0
-
 # seed the pod from the local store (source is read-only)
 server/seed.sh \
     --store ~/.claude/<mirror-root> \
     --stage /tmp/store-stage \
     --push subsystem-store/subsystem-store-api
 
-# reach it — phase 1 has no ingress, by design
+# reach it — no ingress by default
 kubectl -n subsystem-store port-forward svc/subsystem-store-api 18102:8102
-
-# the acceptance check, every scope
-server/verify-byte-identity.sh \
-    --store ~/.claude/<mirror-root> \
-    --url http://127.0.0.1:18102 \
-    --token-file <(kubectl -n subsystem-store get secret subsystem-store-token \
-                     -o jsonpath='{.data.token}' | base64 -d)
 ```
 
-The verifier sends `CF-Connecting-IP: 127.0.0.1` (override with `$CLIENT_IP`).
-⚠ **Over a port-forward that header is INERT** — the peer is `127.0.0.1`, which
-is not a trusted proxy, so the server ignores it and buckets the request under
-the peer. It is sent so the same invocation also works when `--url` points at
-the nebula gateway, where the peer *is* trusted and the header becomes the
-client identity. See "Rate limit, lockout and the client address" below.
-
-⚠ `verify-byte-identity.sh` prints a `diff` on failure, and that diff is store
-content. Redirect it to a file on a shared terminal.
-
-## Why byte-identity is asserted "modulo FOUR named differences"
-
-`render_text` prints `  store: <root>`, and the pod's root is `/data` while the
-workbench's is `~/.claude/<mirror-root>`. The streams therefore cannot be
-byte-identical, and a verifier that said they were would be lying.
-
-There are **four** such differences, not one, and the second and fourth are the
-two that each made this script permanently red in turn:
-
-| difference | why it is legitimate | how it is canonicalised |
-|---|---|---|
-| `  store: <root>` | the pod serves a copy at a different path | rewritten to a fixed token **on both sides** |
-| `  host: <id>` | `store_host_line()` names the machine whose disk was read — the store is reached through a PER-HOST CACHE that is only as fresh as its last sync, and saying so is the entire point of the line | rewritten to a fixed token **on both sides** |
-| the `🔴 SNAPSHOT` block | a transport annotation the server prepends and the local CLI correctly does not emit | removed from the **remote** only |
-| the INDEX row **order** | the index is newest-first by entry-file **mtime**, and the transport (`rsync` to a stage, `tar` into the pod) does not carry mtime | index rows compared as a **sorted set** on both sides; everything else in the stream compared verbatim, in order |
-
-🔴 **The fourth is why it no longer compares the whole-scope digest at all.**
-The digest also picks its one featured BODY by mtime (`select_featured`'s
-most-recent fallback), so on a multi-entry scope two byte-identical stores
-render a different index order *and* a different featured entry. Measured
-against the live pod: `scopes=5 pass=1 fail=4`, and the `cli`
-scope's entire unaccounted difference being one row's POSITION. Instead, per
-scope:
-
-1. the **`mode=list` render** — no body, so no mtime-selected featured entry —
-   with the index rows sorted and the rest compared verbatim;
-2. the **entry SET**, by `comm` over the refs the two index blocks list. A ref
-   on one side only FAILS and names it;
-3. **each entry's own bytes**, as its `--ref` / `?ref=` render — a narrowing
-   that prints no index, so it carries no order. There is no route serving raw
-   entry bytes; the API only ever returns renders. 🔴 That render must report
-   `status=recalled` **on both sides**, or the scope is REFUSED — see below.
-
-🔴 **That run was read wrong twice, and the corrected reading is this.** This
-paragraph used to add "the lone PASS being the only two-entry scope", and
-`verify-byte-identity.sh` concluded from it that the comparator "could not pass
-for any scope with more than two entries". Re-measured on the
-workbench, same store, counting entries as `subsystem_recall` **indexes** them:
-`cli`=5, `alpha-toolkit`=26, `beta-cluster`=49, `gamma-infra`=0,
-`widget-registry`=1. `widget-registry/` holds `catalog.md` plus a
-`README.md`, and a README in a scope is correctly not indexed — so it is a
-**one**-entry scope, and **no two-entry scope appears in that run at all**. The
-boundary that holds is arithmetic rather than measured: a one-entry index has
-exactly one possible order and cannot diverge; **two or more** is where order
-can differ. `gamma-infra` was also not an ordering failure — 0 indexed
-entries means its local render is `status=scope-empty` with no INDEX block, so
-its 102 unaccounted lines cannot be ordering; that FAIL was a **set**
-difference. Three of the four FAILs were ordering.
-
-⚠ **A scope whose index PAGINATES is refused, not partly compared.** Past
-`LISTING_PAGE_SIZE` both the page membership and the ref column's width are
-mtime-derived, and the refs past page 1 are never read — so page 1 is not
-comparable and a PASS over it would be a partial check reported as a clean one.
-
-🔴 **The headroom, because that is the number that says when to act — and it
-must come from the BINDING side.** This arm greps *both* renders, so whichever
-store is **larger** is the one that trips it, and that is the **pod**. This
-paragraph used to say **51 entries of headroom**, taken from the *local* count,
-while correctly noting in the same breath that the pod was larger and
-unmeasured — i.e. it quoted the non-binding side, and the error ran in the
-unsafe direction.
-
-Measured on both sides over the live store ingress, counting entries
-as `subsystem_recall` **indexes** them. `LISTING_PAGE_SIZE` is **100**:
-
-| scope | local | pod |
-|---|---:|---:|
-| **`beta-cluster`** | 49 | **51** ← the binding scope |
-| `gamma-cluster` | 24 | 30 |
-| `alpha-toolkit` | 26 | 29 |
-| `delta-app` | 23 | 24 |
-| `gamma-infra` | 0 | 4 |
-| **TOTAL** | **141** | **189** |
-
-(154 vs 201 `.md` files; 16 vs 23 scopes.)
-
-So the headroom is **100 − 51 = 49 entries**, not 51. When it crosses, this
-refusal exits 1, `cairn-cutover.py::_acceptance` returns `RC_ACCEPTANCE`, and
-the cutover refuses with the store left **unfrozen** — the permanently-red-gate
-shape this comparator was rewritten to remove, relocated rather than
-eliminated. The store is append-mostly and pruning is manual, so the number
-only shrinks. The two ways out are unchanged: raise the reader's page cap, or
-teach this script to walk every page and normalise the padding.
-
-🔴 **The sweep is ONE-DIRECTIONAL, and the verdict line now says so.** Scopes
-are enumerated from the **local** store, so a scope the pod holds and this host
-does not is never requested, never compared and never counted — and no arm can
-see one, because every arm starts from that list (the set arm compares entries
-*within* a shared scope). From the table above: 7 pod-only scopes
-(`epsilon-loop`, `delta-gpu-fleet`, `zeta-ai`, `eta-svc`, `eta-api`, `eta-app`,
-`eta-infra`) holding **48 entries — 25% of the served store** — are outside
-every run's reach.
-
-It is not fixable by looking harder: the API exposes **no scope-enumeration
-route**, by design. So the remedy is honesty rather than coverage. `verify:
-scopes=16 pass=16 fail=0 entries-compared=141` is a true sentence that reads as
-"the two stores agree", so every run now prints a second line naming which side
-was enumerated and stating that the served copy may hold scopes it never saw —
-the same rule the script enforces one notch down, where a zero-scope run exits
-4 instead of passing trivially, and the same rule `drift-check.sh` follows by
-printing links EXAMINED beside links dangling.
-
-🔴 **A per-entry render that is not `recalled` is REFUSED, not compared.** A
-`--ref` run that resolves to no single entry still prints a well-formed report
-— a notice where the body should be — and `subsystem_recall._exit_for` returns
-**0** for it (only `*-unreadable` is non-zero), so an exit-code check cannot
-see it. The two notices are then byte-identical whenever the stores index the
-same refs, so `cmp` accepts them and `entries=` counts a body that was never
-rendered. Reachable by a supported convention, not only by a defect: a bare ref
-resolves on `e.slug` alone, so a scope holding `alpha.md` **and**
-`alpha.process.md` indexes the refs `alpha` and `alpha.process` while `--ref
-alpha` is ambiguous. The FAIL names the scope, the ref and both sides' status.
-Refusing rather than merely not counting: a silently uncounted entry inside a
-PASS is the same coverage-in-name-only shape one level down. No live scope uses
-that shape today; the remedy when one does is a store fix (`prune-index`).
-
-⚠ **The set arm is an acceptance check for the moment right after a push.**
-Post-cutover the pod is canonical and each host's store is a read-through cache
-that may legitimately lag — measured, scope `alpha-toolkit` at 26 entries
-locally against 29 on the pod, with nothing wrong. `cairn-cutover.py` runs this
-at P4, immediately after the push, which is where a set difference means the
-push was lossy. It is deliberately not weakened for the lagging-cache case: a
-check that shrugged at a missing entry could not detect a half-copied seed.
-
-⚠ **It is now N+1 requests per scope**, not 1 — a 50-entry scope issues 51.
-
-🔴 **`host:` was added late and nothing stripped it**, so every comparison
-between a workbench and a pod failed by construction — `verify: scopes=16 pass=0
-fail=16` on a store whose content was identical. `claude/RULES.md`: a
-permanently-red gate is worse than no gate. **That rule alone closes it**:
-measured on scope `gadget-mesh`, workbench versus the live pod, using the script's
-own expressions — `store:` + banner canonicalised gives **2** differing lines,
-adding `host:` gives **0**.
-
-⚠ **The snapshot block's LENGTH is measured rather than assumed — hardening for
-a version skew that has NOT been observed.** The previous anchored two-line rule
-was *not* broken: it deletes the banner and its blank separator, which is exactly
-what this tree's `server.py` emits. Two structural reasons to measure anyway,
-neither needing a failure to have happened: the deployed image's arrangement is
-not this checkout's to assume, and a fixed-size delete removes lines that never
-enter the accounting below, so **deleted** could not be reconciled against
-**counted**. The block is now the run of lines at the head of the remote stream
-that are the banner or are blank; it is stripped only if that run **contains**
-the banner, and a server that emits no banner (pre-0.3.0) has nothing removed.
-
-Beside the verdict the script prints how many lines differ **with no
-canonicalisation at all**, decomposed into the four causes and summed as
-`accounted-for`:
-
-```
-raw-diff-lines == store-root-lines + host-lines + snapshot-block-lines + index-order-lines
-```
-
-🔴 **The counts are SUMS over every stream compared for the scope** — one
-scope-level `mode=list` render plus one single-ref render per entry — so
-against a pod-shaped remote `store-root-lines` reads `2 * (1 + entries)`, not a
-flat 2. `entries=` is printed for exactly that reason and one more: a scope
-that compared no bodies must be readable as one, the same rule `drift-check.sh`
-follows by printing links EXAMINED beside links dangling.
-
-`index-order-lines` is **measured, not assumed** — it is the diff reduction the
-row sort actually bought (differing lines after the `store:`/`host:`/snapshot
-canonicalisation, minus what still differs once the rows are sorted). A rule
-that erased a difference without a matching count would widen the blind spot
-rather than the gate, which is why it joined the sum in the same commit as the
-sort. The three-line block in
-`test_a_POD_SHAPED_remote_PASSES_when_only_the_THREE_permitted_lines_differ` is
-a SYNTHESISED skew, not a shape any deployed image has been seen to emit.
-
-Those numbers are EVIDENCE, not a second gate: gating on them would be an
-unreachable guard counted as coverage. But every canonicalisation rule **must**
-appear in that sum.
+⚠ The phase-1 acceptance comparator (`verify-byte-identity.sh`, the pod against this host's local
+reader, scope by scope) was deleted with the Python client whose reader it drove. To spot-check a
+seeded pod, compare `cairn recall <scope>` (the client reads a synced cache) with
+`curl -H "Authorization: Bearer …" http://127.0.0.1:18102/api/v1/recall/<scope>` — both render
+through `internal/report`, so they should agree apart from the `store:` and host lines.
 
 ## The token is a SET, and rotation is by overlap
 
@@ -1744,7 +1252,7 @@ layers' job; this layer is the only one that can see a wrong credential.
   steps across a SOPS file and a `kubectl` signal. Stated here rather than
   claimed as done.
 
-## Byte-identity: why the gate is scoped to the UNCOMPRESSED tar
+## History: why the (retired) dual-run gate's byte-identity was scoped to the UNCOMPRESSED tar
 
 Moved out of `AGENTS.md` during a headroom eviction (the ceiling lives in
 `tests/test_agent_instructions_weight.py`), because it is WHY a rule is what it is rather

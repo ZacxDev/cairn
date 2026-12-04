@@ -8,24 +8,21 @@ import (
 	"testing"
 )
 
-// The citation-id seam, replayed against the PYTHON implementation's answers.
+// The citation id, replayed against a FROZEN CONTRACT.
 //
-// WHAT IT MEASURES. `JournalBullet.CitationID` exists twice — here and in
-// `lib/subsystem_resolver.py` — because `packages.cairn` installs the Python client and
-// its `lib/` under `libexec` and nothing else, so `lib/` CANNOT import `internal/`.
-// That is packaging, not a choice anyone may undo here, and it is the shape `AGENTS.md`
-// already blesses for `server/Dockerfile` against `flake.nix`'s `serverEnv`.
-//
-// Two independent implementations of a hash must agree FOREVER or the id stops being a
-// shared name for a bullet and silently becomes two. Nothing about that agreement is
-// checked by a compiler, and it cannot be checked by reading either source: the only
-// instrument is running both over the same bodies and comparing strings.
-//
-// 🔴 THE FIXTURE IS THE ORACLE'S OUTPUT, NOT A SNAPSHOT OF THIS PACKAGE. It records what
-// CPython answers, so nothing here can agree with itself. `tests/citation_ids.py` writes
-// it and `tests/test_citation_ids.py` REGENERATES it from the live Python
-// implementation on every pytest run, so the fixture cannot drift away from the code it
-// claims to record — the same two-sided arrangement `markersweep_test.go` uses.
+// 🔴 OPTION (a) OF THE RETIREMENT LEDGER WAS TAKEN: KEEP THE FIXTURE, RELABEL IT. The fixture
+// `testdata/citation_ids.json` was generated from the PYTHON implementation of `citation_id`
+// (`lib/subsystem_resolver.py`, by `tests/citation_ids.py`) while that twin existed — the
+// retired Python client could not import `internal/` — and this test was the differential
+// that kept the two equal. The Python client and its generator are retired. The fixture is
+// therefore NOT a snapshot of this package and NOT an oracle any more: it is a FROZEN
+// CONTRACT, recorded by CPython and frozen at ec1b756b15ea37469124c635d0d82f6e10d57899 (the
+// last commit that had the generator; the file was last regenerated at d7e1fec). Every id
+// ever printed into a report (` [cb:<id>]`) is a name an agent may hand back later; if the
+// derivation moves, those names stop resolving, and this test is what makes that red.
+// `tests/test_citation_ids.py` pins the fixture's bytes, so it cannot be "fixed" by
+// regenerating it from this package — that would be (c), a self-snapshot, and was declined;
+// (b), deleting it, was declined because then only a consumer printing an id would notice.
 //
 // 🔴 AND IT COMPARES THE DECODE, NOT ONLY THE HASH. Each case carries the entry BYTES as
 // hex beside their `errors="replace"` decode, and this side decodes the hex with
@@ -35,15 +32,9 @@ import (
 // CPython emits one per maximal SUBPART, so one entry file produced two citation ids.
 //
 // ⚠ WHAT IT CANNOT SEE. The bodies are hand-written, so this says nothing about the LIVE
-// corpus, and nothing about RENDERING. ⚠ THE SECOND HALF OF THAT SENTENCE USED TO READ "no
-// surface prints an id yet", AND THAT IS NO LONGER TRUE: both text renderers now append
-// ` [cb:<id>]` to every surfaced section line that opens a bullet, so a rendered byte
-// depends on this function. What measures that is still not here —
-// `internal/report/testdata/reader_fixtures.json` compares the two renderers' bytes (138
-// of its lines carry a token), `internal/report/citationtoken_test.go` pins the POSITION
-// and the verbatim body, and `tests/parity/harness.py` compares the two real clients. Said
-// here rather than left to be discovered, because a reader who took this file for full
-// coverage would stop looking.
+// corpus, and nothing about RENDERING: `internal/report/citationtoken_test.go` pins the
+// POSITION and the verbatim body, and the frozen `internal/report/testdata/
+// reader_fixtures.json` holds rendered bytes carrying tokens.
 
 type citationCase struct {
 	Name string `json:"name"`
@@ -96,7 +87,7 @@ func loadCitationFixture(t *testing.T) citationFixture {
 	return fx
 }
 
-func TestTheCitationIDAgreesWithThePythonOracle(t *testing.T) {
+func TestTheCitationIDAgreesWithTheFrozenPythonContract(t *testing.T) {
 	fx := loadCitationFixture(t)
 	compared := 0
 	decoded := 0

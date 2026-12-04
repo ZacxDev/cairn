@@ -30,8 +30,9 @@ import (
 // go through `BulletContent`.
 //
 // Every test below was watched RED against the pre-fix source and the matrix is in
-// the commit message. `tests/test_bullet_trailer_strip.py` is the Python twin;
-// `tests/parity/` is what compares the two.
+// the commit message. `tests/test_bullet_trailer_strip.py` was the Python twin (deleted
+// with the oracle); what tied the two together was `trailerdigest_test.go`'s digest, not
+// `tests/parity/` — see `revision.go`.
 
 const (
 	trailerProse = "the drill head overheats above 40C"

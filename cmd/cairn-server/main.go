@@ -1,4 +1,4 @@
-// Command cairn-server is the Go port of `server/server.py`: the pod that serves
+// Command cairn-server is the Go port of the retired `server/server.py`: the pod that serves
 // scoped, per-token-authorised entries.
 //
 // 🔴 IT IS THE DEPLOYED POD. ⚠ This read "IT IS NOT DEPLOYED BY THIS COMMIT, AND
@@ -585,9 +585,11 @@ func main() {
 	// `Staleness` DID. `control.Cache.Staleness()` is a renderable value with no caller
 	// outside the tests — this program does not print it, `internal/doctor` does not read
 	// it, and no route carries it — so the window, and a `degraded`/`stale` authority
-	// with it, is bounded and SILENT. The surface is deferred because the one place to
-	// print it is the startup banner below, which `tests/dualrun/harness.py` compares
-	// between the two servers; the closing condition is in `tokenfile`'s package doc.
+	// with it, is bounded and SILENT. The surface was deferred because the one place to
+	// print it is the startup banner below, which the retired `tests/dualrun/harness.py`
+	// compared between the two servers; that gate went with the Python oracle, so the reason
+	// is gone and the surface is simply unbuilt — the closing condition is in `tokenfile`'s
+	// package doc.
 	//
 	// ⚠ SIGHUP IS DELIBERATELY NOT ONE OF THESE TRIGGERS. The reload path above already
 	// re-materializes as part of publishing the new table, and a second registration

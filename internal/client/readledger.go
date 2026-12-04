@@ -34,8 +34,8 @@ import (
 //
 // 🔴 INVISIBLE TO THE CLIENT'S CONTRACT. Every error here — no state directory, a read-only one, a
 // symlink where the file should be, a full disk — is SWALLOWED: nothing on stdout or stderr, no
-// change to the exit code. That is what keeps `tests/parity/` (which diffs stdout, stderr and the
-// exit code byte for byte) unchanged by this file, and what keeps a broken ledger from breaking the
+// change to the exit code. That is what kept the retired `tests/parity/` (which diffed stdout,
+// stderr and the exit code byte for byte) unchanged by this file, and what keeps a broken ledger from breaking the
 // tool an agent is using. The cost is stated in threat T3: a write that fails leaves the ledger
 // SHORT, and the pod's F1 fallback covers it only when the ledger is entirely empty.
 //
@@ -58,8 +58,9 @@ const (
 )
 
 // LedgerClass is what one verb's served call records (#266's audit, round 0): the Go verb table
-// carries one per verb, the Python oracle mirrors the table (`lib/read_ledger.py`'s `VERB_CLASS`),
-// and `tests/test_read_ledger.py` holds the two equal.
+// carries one per verb. The Python oracle mirrored the table (`lib/read_ledger.py`'s `VERB_CLASS`)
+// and `tests/test_read_ledger.py` held the two equal; both are deleted with the oracle, so
+// nothing compares this table against a second one any more.
 type LedgerClass string
 
 const (
@@ -82,8 +83,8 @@ const LedgerSchema = 1
 const LedgerAllScopes = "*"
 
 // LedgerRecord is one line of the ledger. The field ORDER is the wire order, and the Python oracle
-// (`lib/read_ledger.py`) writes the same keys in the same order; `tests/parity/` compares the two
-// clients' files with `at`, `client` and `client_version` normalised.
+// (`lib/read_ledger.py`) wrote the same keys in the same order; the retired `tests/parity/`
+// compared the two clients' files with `at`, `client` and `client_version` normalised.
 type LedgerRecord struct {
 	Schema        int    `json:"schema"`
 	Session       string `json:"session"`

@@ -20,7 +20,7 @@ import (
 
 // THE `log` VERB — L2 search over the stored session transcripts (Phase 1 of
 // `claudedocs/plan-cairn-v1-event-log.md`), Go-only and declared (the `log` row of
-// `tests/testlib/capability_ledger.LEDGER`, `flake.nix`'s `want-go-only-verbs.txt`).
+// `tests/testlib/capability_ledger.LEDGER`, `flake.nix`'s `want-all-verbs.txt`).
 //
 //	cairn log list   [--since DATE] [--until DATE] [--cwd PREFIX | --all-repos] [--limit N] [--session ID]
 //	cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX | --all-repos] [--session ID] [--limit N]

@@ -205,12 +205,13 @@ def test_the_scan_actually_reads_files():
     """POSITIVE CONTROL. Every assertion below is "the finding list is empty",
     and an empty list is what a scanner wired to nothing also returns. This
     refuses that zero first: the enumeration must be non-empty and must include
-    the two modules the defect lived in.
+    the operator-facing documents. (The two modules the defect lived in were the
+    retired Python client's, and were required here until they were deleted.)
     """
     scanned, _ = partition_tracked_files()
     assert scanned, "partition_tracked_files() enumerated NOTHING — every assertion below would pass vacuously"
     names = {p.name for p in scanned}
-    for required in ("subsystem_recall.py", "cairn"):
+    for required in ("README.md", "AGENTS.md", "verbs.go"):
         assert required in names, (
             f"{required!r} is not in the scanned set ({len(scanned)} files) — the "
             f"file this regression is about is not being read, so a green result "
@@ -302,26 +303,20 @@ def test_no_tracked_file_puts_the_scrub_phrase_where_an_identifier_belongs():
 _CITED_VERB = re.compile(r"`cairn ([a-z][a-z-]*)")
 
 
-def registered_verbs(go_only: "frozenset[str] | None" = None) -> set[str]:
-    """Every verb SOME shipped client registers: the PYTHON CLI's `add_parser` calls
-    UNION the DECLARED Go-only verbs.
+def registered_verbs(ledger: "dict[str, bool] | None" = None) -> set[str]:
+    """Every verb the client registers, as the capability ledger declares it.
 
-    🔴 THE GO-ONLY HALF IS IMPORTED FROM THE ONE DECLARATION, NEVER COPIED. Decision 3
-    of the arcs/sessions plan puts new verbs in the Go client only, so they will never
-    appear in the Python parser — and this guard read ONLY that parser, which would hold
-    every doc citing a Go-only verb red forever. `capability_ledger.GO_ONLY_VERBS` is
-    derived from the `go_only` rows, and `tests/test_go_client_ledgers.py` refuses any
-    of them the Go binary does not actually register — so an entry there is a verb that
-    exists, not a licence to cite one that does not. `go_only` is injectable so the
-    widening can be shown RED/GREEN on a synthetic verb.
+    🔴 THE LEDGER, NEVER A COPY: `testlib/capability_ledger.LEDGER` is asserted equal to
+    `cairn -verbs` — read out of the RUNNING Go client — by `tests/test_go_client_ledgers.py`,
+    so a verb here is one that exists. (Until the Python client was retired this read that
+    client's `add_parser` calls and unioned the declared Go-only verbs.) `ledger` is injectable
+    so the check can be shown RED/GREEN on a synthetic verb.
     """
-    from testlib.capability_ledger import GO_ONLY_VERBS
+    from testlib.capability_ledger import ledger_verbs
 
-    root = Path(__file__).resolve().parent.parent
-    cli = (root / "cairn").read_text(encoding="utf-8")
-    python = set(re.findall(r'sub\.add_parser\(\s*"([a-z-]+)"', cli))
-    assert python, "no subcommands parsed out of the CLI — this check is vacuous"
-    return python | set(GO_ONLY_VERBS if go_only is None else go_only)
+    verbs = set(ledger_verbs() if ledger is None else ledger)
+    assert verbs, "the capability ledger names no verb — this check is vacuous"
+    return verbs
 
 
 def unregistered_citations(
@@ -368,7 +363,8 @@ def test_only_claudedocs_is_left_out_of_the_verb_citation_check():
                     "claudedocs/handoff-cairn-arcs-sessions.md",
                     "claudedocs/archive/old.md"):
         assert is_planning_doc(planned), planned
-    for operator_facing in ("README.md", "AGENTS.md", "cairn", "lib/subsystem_recall.py",
+    for operator_facing in ("README.md", "AGENTS.md", "cmd/cairn/main.go",
+                            "internal/client/verbs.go",
                             "internal/claudedocs/x.md", "claudedocs.md", "docs/claudedocs"):
         assert not is_planning_doc(operator_facing), operator_facing
 
@@ -381,8 +377,7 @@ def test_the_malformed_remedy_names_a_verb_THIS_PACKAGE_REGISTERS():
     which is the defect that shipped: `--validate <path>` was a real flag, of a
     program that is not here. So this pins the RELATIONSHIP instead: every
     ``cairn <verb>`` an operator-facing string tells someone to run must be a
-    verb a shipped client registers — the Python CLI's, or a DECLARED Go-only one
-    (see `registered_verbs`). Planning docs under `claudedocs/` are left out (see
+    verb the client registers (see `registered_verbs`). Planning docs under `claudedocs/` are left out (see
     `PLANNING_DOCS_DIR`); everything else tracked is read.
     """
     registered = registered_verbs()
@@ -419,37 +414,31 @@ def test_the_malformed_remedy_names_a_verb_THIS_PACKAGE_REGISTERS():
         f"text tells someone to run a `cairn <verb>` the CLI does not register: "
         f"{unknown}. Registered: {sorted(registered)}. A remedy naming a verb that "
         f"does not exist sends the reader hunting for a flag instead of telling "
-        f"them where the check lives. A verb ONLY the Go client has must be declared "
-        f"by a `go_only` row in `tests/testlib/capability_ledger.LEDGER`."
+        f"them where the check lives. A new verb needs a row in "
+        f"`tests/testlib/capability_ledger.LEDGER`."
     )
 
 
-def test_a_GO_ONLY_verb_may_be_cited_IFF_it_is_declared():
-    """The widening, shown on a SYNTHETIC verb (no Go-only verb exists yet): cited
-    while undeclared it is refused; declared, it is accepted; and a verb that is
-    neither Python's nor declared is still refused beside it."""
+def test_a_verb_may_be_cited_IFF_the_ledger_declares_it():
+    """Shown on a SYNTHETIC verb: cited while undeclared it is refused; declared, it is
+    accepted; and a verb that is declared nowhere is still refused beside it."""
     # 🔴 THE BACKTICK IS SPLICED IN, NOT WRITTEN, because the real guard scans THIS
     # file too: spelled literally, these two synthetic citations turned it red — measured,
     # and a fair positive control on the scanner, but not a state to commit.
     tick = "`"
     texts = {
-        "doc.md": f"run {tick}cairn synthetic-go-only --scope x{tick} to list them; "
+        "doc.md": f"run {tick}cairn synthetic-verb --scope x{tick} to list them; "
                   f"{tick}cairn recall{tick} reads the digest",
         "other.md": f"or {tick}cairn no-such-verb{tick} which exists nowhere",
     }
-    undeclared = unregistered_citations(registered_verbs(go_only=frozenset()), texts)
-    assert set(undeclared) == {"synthetic-go-only", "no-such-verb"}
-
-    declared = unregistered_citations(
-        registered_verbs(go_only=frozenset({"synthetic-go-only"})), texts
-    )
+    base = {"recall": False}
+    undeclared = unregistered_citations(registered_verbs(base), texts)
+    assert set(undeclared) == {"synthetic-verb", "no-such-verb"}
+    declared = unregistered_citations(registered_verbs({**base, "synthetic-verb": False}), texts)
     assert set(declared) == {"no-such-verb"}
-    # The control: a real Python verb is accepted either way, so the reds above are the
+    # The control: the real registry carries a real verb, so the reds above are the
     # declaration and not a broken registry.
-    assert "recall" in registered_verbs(go_only=frozenset())
-    # …and the real registry is exactly Python's plus the real declaration.
-    from testlib.capability_ledger import GO_ONLY_VERBS
-    assert registered_verbs() == registered_verbs(go_only=frozenset()) | GO_ONLY_VERBS
+    assert "recall" in registered_verbs()
 
 
 def test_the_citation_check_REFUSES_an_empty_citation_set():
