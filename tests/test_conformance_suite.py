@@ -279,16 +279,16 @@ class TestTheOracleSpecificMark:
     def test_skipped_on_is_exactly_the_marked_set(self, corpus):
         assert suite.skipped_on(corpus) == {c.id for c in corpus.cases if c.oracle_only}
 
-    def test_the_marked_set_is_exactly_the_four_rows_that_carry_a_reason(self, corpus):
-        """An INVARIANT GUARD on today's set, spelled by hand: four rows carry the
-        mark, and the list is written out so a fifth cannot appear unreviewed."""
+    def test_NO_shipped_row_carries_the_mark(self, corpus):
+        """An INVARIANT GUARD on today's set, spelled by hand: EMPTY. The four rows that
+        carried it (`raw-malformed-request-line`, `raw-malformed-absolute-target`,
+        `post-bullets-not-json`, `post-bullets-deeply-nested-json`) were compared on no
+        run and skipped on every one, so they were deleted with their frozen goldens
+        (#327 audit, D1). The mechanism stays, with its guards below, so a future
+        frozen record is still explicit — but a new row's golden is recorded FROM the
+        Go server and cannot differ from it, so nothing should need it."""
         marked = {c.id for c in corpus.cases if c.oracle_only}
-        assert marked == {
-            "raw-malformed-request-line",
-            "raw-malformed-absolute-target",
-            "post-bullets-not-json",
-            "post-bullets-deeply-nested-json",
-        }
+        assert marked == set()
         for case in corpus.cases:
             assert case.oracle_only == bool(case.oracle_only_why.strip())
 
@@ -742,10 +742,10 @@ class TestTheFrozenCorpus:
             suite.FROZEN_ORACLE_GOLDENS, suite.FROZEN_ORACLE_DIGEST
         )
 
-    def test_the_frozen_count_is_the_literal_128(self):
+    def test_the_frozen_count_is_the_literal_124(self):
         """The constant spelled by hand once more, so an edit to it is a visible diff
         here as well as in `suite.py`."""
-        assert suite.FROZEN_ORACLE_GOLDENS == 128
+        assert suite.FROZEN_ORACLE_GOLDENS == 124
 
     def test_exactly_the_go_recorded_rows_are_stamped(self, corpus):
         stamped = []
@@ -776,7 +776,7 @@ class TestTheFrozenCorpus:
         golden = self._copy(tmp_path)
         (golden / "recall-authorized.json").unlink()
         problems = suite.check_frozen_corpus(golden)
-        assert len(problems) == 1 and "127 unstamped golden(s)" in problems[0]
+        assert len(problems) == 1 and "123 unstamped golden(s)" in problems[0]
 
     def test_RED_a_NEW_unstamped_golden_is_refused(self, tmp_path):
         """A golden added without a stamp would claim the reference implementation
@@ -787,7 +787,7 @@ class TestTheFrozenCorpus:
         rec["case"] = "synthetic-new-row"
         (golden / "synthetic-new-row.json").write_text(wire.dumps(rec), "utf-8")
         problems = suite.check_frozen_corpus(golden)
-        assert len(problems) == 1 and "129 unstamped golden(s)" in problems[0]
+        assert len(problems) == 1 and "125 unstamped golden(s)" in problems[0]
 
     def test_a_stamped_golden_moves_neither_number(self, tmp_path):
         """The control on the three REDs: a Go-recorded golden is outside the freeze, so
@@ -815,9 +815,15 @@ class TestTheFrozenCorpus:
         assert "never re-recorded" in str(exc.value)
 
     def test_record_REFUSES_an_oracle_only_row(self, tmp_path):
+        raw = _raw_corpus()
+        for row in raw["cases"]:
+            if row["id"] == "health-unauthenticated":
+                row["oracle_only"] = True
+                row["oracle_only_why"] = "a synthetic mark, used only to reach the refusal"
+        corpus = _corpus_from(raw, tmp_path)
         with pytest.raises(suite.SuiteError) as exc:
             suite.record("http://127.0.0.1:9", tmp_path / "tokens",
-                         ["post-bullets-not-json"], tmp_path / "empty")
+                         ["health-unauthenticated"], tmp_path / "empty", corpus=corpus)
         assert "marked oracle_only" in str(exc.value)
 
     def test_record_REFUSES_an_empty_request(self, tmp_path):

@@ -623,8 +623,11 @@ RECORDED_FROM_GO = "cmd/cairn-server"
 #: digest is sha256 over each unstamped golden's `<filename>\0<bytes>\0`, in sorted
 #: filename order. A NEW unstamped golden moves both numbers, an edited one moves the
 #: digest, and a deleted one moves both — each is refused by `check_frozen_corpus`.
-FROZEN_ORACLE_GOLDENS = 128
-FROZEN_ORACLE_DIGEST = "f6489e42fe8b3508a06bc5208169c1d44914384de50359b2af1fdfcfe339b88d"
+#: ⚠ 128 -> 124 (#327 audit, D1): the four `oracle_only` rows and their goldens were deleted —
+#: compared on no run, skipped on every one. Re-derived with `frozen_corpus_digest()` over the
+#: remaining files, not by arithmetic.
+FROZEN_ORACLE_GOLDENS = 124
+FROZEN_ORACLE_DIGEST = "e6f4fe59f08b736d42b18fbfab9cf9e500dd91130f38bfad158b032365e4c436"
 
 
 def frozen_corpus_digest(golden_dir: Path = GOLDEN_DIR) -> tuple[int, str]:

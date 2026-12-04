@@ -24,7 +24,8 @@ job runs the replay itself, with a positive and a negative control.
 **The goldens with no `recorded_from` field are a FIXED corpus, recorded from the retired
 Python oracle (`server/server.py`) — the reference implementation the Go server was ported
 from — and frozen as they stood at `ec1b756b15ea37469124c635d0d82f6e10d57899`, the last commit that had the oracle.** There are
-128 of them (124 replayed, 4 kept as `oracle_only` records — see below). They are CONTRACT
+124 of them, every one replayed. (128 were frozen; the four `oracle_only` records — compared on
+no run, skipped on every one — were deleted with their rows in the #327 audit, D1.) They are CONTRACT
 WITNESSES: each says what the server must answer, and it was recorded from an implementation
 other than the one it now tests.
 
@@ -152,31 +153,19 @@ route no row addresses or a row addresses a route the server does not declare. `
 passes the binary it built. The same relation is checked in-process by `internal/api`'s
 `TestTheRouteLedgerMatchesTheConformanceCorpus`.
 
-## Four FROZEN rows are never compared (`oracle_only`)
+## The `oracle_only` mark — no row carries it
 
-🔴 **Some recorded behaviour was CPython or `http.server` ARTIFACT, not designed contract**,
-and the corpus has to be able to say which. A row marked `oracle_only` holds a frozen golden
-of the oracle's own shape; with the oracle retired it is **skipped on every run — by id, with
-its reason, counted in the summary**. It is kept as the RECORD of what the reference server
-said, not deleted. `cases.py` refuses a mark with no reason, and refuses a reason with no mark;
-`record` refuses to record one. No new row may carry it: a new golden is recorded from the Go
-server, so it cannot differ from it.
-
-⚠ **IT WAS THE LAST RESORT AND NOT THE FIRST.** A response differing in ONE FIELD
-belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned.
-
-| row | the artifact | where the contract half is covered |
-|---|---|---|
-| `raw-malformed-request-line` | HTTP/0.9: `parse_request` never established a version, so `send_response_only` suppresses the status line and every header | nowhere else — the property is "it does not crash", and the Go server's framed 400 satisfies it |
-| `raw-malformed-absolute-target` | the request line never reaches a handler in a server whose framework parses it first; Go's `net/http` answers its own 400 in `readRequest` | **nowhere** — the answer comes from the framework's parser before any server code runs, so there is nothing to test; the security property holds because a framed 400 names no scope |
-| `post-bullets-not-json` | the body quotes CPython's `json` diagnostic (`Expecting property name enclosed in double quotes: line 1 column 2 (char 1)`) | `write.TestDecodeBulletBodyRefusesRatherThanCrashing` and `api.TestAMalformedBodyIsAnsweredAndNotDropped` pin the 400, the `X-Store-Status`, the message prefix, and that the connection survives |
-| `post-bullets-deeply-nested-json` | the same, plus a defect (`RecursionError` out of `json.loads`) that a parser returning an error instead of unwinding the stack cannot reproduce | the same two Go tests |
-
-Both raw rows were ALREADY excluded from the uniform-401 relation for the first row's
-reason ("it reveals nothing about the store, so this is recorded rather than called a
-defect"); the second carries the same reasoning. When a member of a relation is
-skipped the runner says so on its own line and names how many members are left, and a
-relation left with NO members is a **failure** rather than a pass.
+A row could be marked `oracle_only` to keep a FROZEN golden of the retired oracle's own
+shape (an `http.server` or CPython artifact rather than a designed contract) as a record,
+SKIPPED on every run by id with its reason. Four rows did — `raw-malformed-request-line`,
+`raw-malformed-absolute-target`, `post-bullets-not-json`, `post-bullets-deeply-nested-json` —
+and since they were compared on no run they were **deleted with their goldens** (#327 audit,
+D1). Where their contract half is covered: the two `post-bullets-*` rows by
+`write.TestDecodeBulletBodyRefusesRatherThanCrashing` and the `api` malformed-body tests; the
+two raw rows' only property was "it does not crash", which Go's `net/http` answers with its own
+400 before any handler. The mechanism and its guards stay (`cases.py` refuses a mark with no
+reason and a reason with no mark; `record` refuses a marked row; a relation left with no
+members FAILS), and `test_conformance_suite.py` pins that NO shipped row carries it.
 
 ## The journals: the arc and code-sources rows
 

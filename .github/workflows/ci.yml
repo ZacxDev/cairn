@@ -1145,7 +1145,11 @@ jobs:
           # Measured on the tree that retired the oracle: 211 PASS lines (cases, relations and
           # the canary), 0 failing cases, 0 failing normalizations, 0 failing relations, 5 SKIP
           # lines (4 frozen oracle-specific cases plus the one uniform-401 member that belongs
-          # to one of them). At P1b it was 116 PASS (the Go-recorded rows came later), and at
+          # to one of them). ⚠ 5 -> 0 SKIP lines (#327 audit, D1): those four rows were compared
+          # on no run, so they were deleted with their goldens; re-measured by RUNNING
+          # `run_go.sh` on that tree — `SUMMARY requests=173 assertions=929 failures=0
+          # skipped=0`, 211 PASS / 0 FAIL / 0 SKIP (the PASS count is unchanged: a skipped row
+          # never printed a PASS). At P1b it was 116 PASS (the Go-recorded rows came later), and at
           # P1a 94 / 22 / 44 / 0 / 5 — the 22 were every `/recall` and `/search` RENDERING case
           # and the 44 were their two report-body normalizations, which cannot fire on a 501.
           #
@@ -1165,12 +1169,11 @@ jobs:
             exit 1
           fi
           # 🔴 AND THE SKIP SET IS PINNED BY SIZE, BECAUSE A SKIP NOBODY COUNTS IS
-          # INDISTINGUISHABLE FROM A PASS. Four rows are `oracle_only` plus the one
-          # uniform-401 member belonging to one of them; the mechanism is the one thing
-          # in this corpus that is ALLOWED to stop comparing a case, so a fifth
-          # oracle-specific row appearing has to be a decision somebody made.
-          if [ "$skips" -ne 5 ]; then
-            echo "REFUSING: $skips SKIP lines, and 5 were measured — a row stopped being compared"
+          # INDISTINGUISHABLE FROM A PASS. No row is `oracle_only` any more; the mechanism
+          # is the one thing in this corpus that is ALLOWED to stop comparing a case, so a
+          # row starting to skip has to be a decision somebody made.
+          if [ "$skips" -ne 0 ]; then
+            echo "REFUSING: $skips SKIP lines, and 0 were measured — a row stopped being compared"
             grep '^SKIP ' /tmp/conformance.txt
             exit 1
           fi

@@ -73,10 +73,12 @@ type Config struct {
 //
 // ⚠ IT IS nil UNTIL `Run` SETS IT, WHICH MEANS A TEST CALLING `LoadConfigFor` DIRECTLY SEES
 // NO WARNING. That is deliberate — a library call should not write to a stream its caller
-// did not name — and it is why `tests/parity/harness.py`, which ran the real binary, was
-// what measured the emission rather than a unit test asserting on a captured writer. That
-// harness is deleted with the Python oracle and no test in this package replaced it, so the
-// emission is no longer measured end to end here.
+// did not name — so the emission is measured through `Run`, the CLI's own entry point,
+// which wires the sink: `TestAnEnvironmentAliasIsAnnouncedOnStderrByTheCLI` (stderr, once,
+// never stdout). That replaced `tests/parity/harness.py`'s run of the real binary when the
+// Python oracle was deleted. ⚠ That test covers the ENVIRONMENT half only: the FILE-key
+// half's text is pinned in `internal/envalias` (`FileWarning`), but its emission through
+// `LoadConfigFor` and this sink is measured by no test — stated, not closed.
 var deprecationSink func(string)
 
 // SetDeprecationSink names where alias deprecation warnings go. `Run` calls it.
