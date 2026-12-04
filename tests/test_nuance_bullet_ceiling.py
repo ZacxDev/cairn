@@ -1,40 +1,19 @@
-"""The nuance-ceiling badge, pinned ACROSS THE TWO RENDERERS.
+"""The nuance-ceiling badge on the index row, pinned against LITERALS.
 
-🔴 WHY TWO SPELLINGS OF ONE NUMBER EXIST, AND WHY A GATE IS THE ANSWER RATHER THAN A FIX.
-`packages.cairn` installs the Python client and `lib/` under `libexec` and nothing else, so
-`lib/subsystem_recall.py` CANNOT import `internal/report`. That is packaging, not a design
-choice anybody may undo here — the identical constraint `tests/test_env_aliases.py` exists
-under, and it names `tests/test_flake_image_matches_dockerfile.py` as the house precedent
-for the shape. This file is that instrument for the index row's size badge.
+🔴 THIS FILE USED TO PIN TWO RENDERERS AGAINST EACH OTHER. The retired Python client could not
+import `internal/report`, so it carried its own ceiling and badge, and a ceiling that moved on
+one side only would not error, drop an entry or change an exit code — it would change ONE badge
+on SOME rows, which reads as a stale cache. With one renderer left a cross-renderer comparison
+is `x == x`, so the expectations below are the literals a reader of the index sees.
 
-## The hazard it closes, stated as a mechanism
-
-Pod and CLI run ONE renderer (`internal/report`); `packages.cairn` runs the OTHER
-(`lib/subsystem_recall.py`), and `AGENTS.md` requires the two to agree BYTE-FOR-BYTE until
-the oracle is deleted at P8. A ceiling that moved on one side only does not error, does not
-drop an entry and does not change an exit code — it changes ONE badge on SOME rows, which
-reads as a stale cache. That is the exact drift `tests/parity/` was built for, and this file
-is the cheaper, earlier half of it: parity needs a live pod and a store that happens to hold
-an oversized entry, where this needs neither.
-
-## What it pins, and what it structurally cannot see
-
-It pins the two CONSTANTS equal, the two rendered BADGE STRINGS equal as whole normalised
-strings, and the PREDICATE's exact boundary on the Python side (at the ceiling → silent, one
-over → loud).
-
-⚠ IT READS THE GO SIDE AS TEXT, so it cannot see a Go-side wiring mistake that still
-produces a well-formed badge — the emitter moved to a different branch, say, or compared
-against the wrong field. Two other things close that and neither is here:
-`internal/report`'s own fixture replay compares the Go renderer's BYTES against the oracle's
-over a world holding both sides of the boundary, and `tests/parity/harness.py` runs both
-real clients over one cache root. Said plainly rather than left to be discovered, because a
-reader who took this file for full coverage would stop looking.
+⚠ IT READS THE GO SIDE AS TEXT, so it cannot see a wiring mistake that still produces a
+well-formed badge — the emitter moved to a different branch, or compared against the wrong
+field. `internal/report`'s own tests (the frozen reader fixture holds entries on both sides of
+the boundary) are what render it.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import re
 import sys
 from pathlib import Path
@@ -44,9 +23,9 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 GO_SOURCE = REPO / "internal" / "report" / "text.go"
 
-sys.path.insert(0, str(REPO / "lib"))
-
-import subsystem_recall as rc  # noqa: E402
+#: 🔴 SPELLED BY HAND. The ceiling, and the badge an entry over it renders — the whole string.
+CEILING = 30
+BADGE = "⚠ OVER 30 nuance — prune or split"
 
 
 # --- reading the GO spelling -------------------------------------------------
@@ -143,125 +122,24 @@ class TestTheExtractorsAreInstruments:
 # --- the pin itself ----------------------------------------------------------
 
 
-class TestTheTwoRenderersAgree:
-    def test_the_ceiling_is_identical(self, go_source: str) -> None:
-        assert _go_ceiling(go_source) == rc.NUANCE_BULLET_CEILING, (
-            "the nuance-bullet ceiling disagrees between the two renderers. They render the "
-            "same index row for the same entry and must agree byte-for-byte until P8 "
-            "retires `packages.cairn`; move both or neither."
+class TestTheBadgeIsPinned:
+    def test_the_ceiling_is_the_literal(self, go_source: str) -> None:
+        assert _go_ceiling(go_source) == CEILING, (
+            "the nuance-bullet ceiling moved. Every index row over it renders the badge, so "
+            "this is a visible contract change — move this literal deliberately."
         )
 
-    def test_the_rendered_badge_is_byte_identical(self, go_source: str) -> None:
-        """🔴 THE WHOLE NORMALISED STRING, NOT A KEYWORD.
+    def test_the_rendered_badge_is_the_whole_string(self, go_source: str) -> None:
+        """🔴 THE WHOLE NORMALISED STRING, NOT A KEYWORD: a guard on words is walkable by
+        rewording. A cosmetic reword therefore fails this test, and that cost is paid on
+        purpose."""
+        assert _go_badge(go_source) == BADGE, f"the rendered badge is {_go_badge(go_source)!r}"
 
-        When the artifact under test is prose, a guard on words is walkable by rewording —
-        and a reworded badge on one side only IS the drift. A cosmetic reword therefore
-        fails this test, and that cost is paid on purpose for a machine-readable claim.
-        """
-        py = _py_badge()
-        assert _go_badge(go_source) == py, (
-            f"the rendered badge differs: Go {_go_badge(go_source)!r} vs Python {py!r}"
-        )
-
-    def test_both_sides_are_STRICTLY_over(self, go_source: str) -> None:
-        """`OVER` is a word, and `>=` would make it false at exactly one count.
-
-        Pinned on the Go side by reading the operator, and on the Python side
-        behaviourally by `TestThePythonBoundary` below.
-        """
+    def test_the_predicate_is_STRICTLY_over(self, go_source: str) -> None:
+        """`OVER` is a word, and `>=` would make it false at exactly one count."""
         m = _PREDICATE.search(go_source)
         assert m is not None, "no `if entry.BulletCount <op> NuanceBulletCeiling` found"
         assert m.group(1) == ">", (
             "the Go predicate is not strictly greater-than, so an entry AT the ceiling "
             "renders a badge reading `OVER <ceiling>` about itself"
         )
-
-
-def _py_badge() -> str:
-    """The oracle's badge, taken from its RENDERED OUTPUT rather than retyped here.
-
-    🔴 A LITERAL IN THIS FILE WOULD BE A THIRD SPELLING, and a third spelling is a third
-    thing that can drift — it would agree with both renderers on the day it is typed and
-    nothing would assert it still does. So it is rendered out of `listing_line` and the
-    badge is sliced off the end.
-    """
-    line = rc.listing_line(_entry(rc.NUANCE_BULLET_CEILING + 1), width=4)
-    # The badge separator is three spaces and this entry carries no OTHER badge, so
-    # everything after the last three-space run is the badge and nothing else.
-    badge = line.rsplit("   ", 1)[-1]
-    assert badge != line, "the row did not render a badge at all, so there is nothing to pin"
-    return badge
-
-
-def _entry(bullet_count: int) -> rc.RecalledEntry:
-    """A minimal entry whose ONLY interesting property is its bullet count.
-
-    ⚠ EVERY OTHER POPULATION IS ZERO ON PURPOSE. A fixture that also declared an open
-    bullet would produce a two-badge run, and a slice taking "the last badge" could then
-    pass while reading the wrong one.
-    """
-    return rc.RecalledEntry(
-        ref="r",
-        filename="r.md",
-        sensitivity="public",
-        declared_sensitivity=None,
-        sections={},
-        bullet_count=bullet_count,
-        open_count=0,
-        near_miss_count=0,
-        unverifiable_count=0,
-        requirements_open=0,
-        requirements_met=0,
-        mtime=0.0,
-        missing_sections=(),
-        tasks=(),
-        tags=(),
-    )
-
-
-class TestThePythonBoundary:
-    """The oracle's predicate, measured at BOTH sides of its edge.
-
-    🔴 THE SILENT HALF IS THE LOAD-BEARING ONE. A test that only asserts the badge can
-    appear passes for a predicate that fires one count too early, which is the mutation
-    this pair exists to kill — and `OVER <ceiling>` printed about an entry that is not
-    over it is a comment the implementation contradicts.
-    """
-
-    def test_one_under_the_ceiling_is_silent(self) -> None:
-        assert "OVER" not in rc.listing_line(_entry(rc.NUANCE_BULLET_CEILING - 1), width=4)
-
-    def test_AT_the_ceiling_is_silent(self) -> None:
-        assert "OVER" not in rc.listing_line(_entry(rc.NUANCE_BULLET_CEILING), width=4)
-
-    def test_one_OVER_the_ceiling_fires(self) -> None:
-        assert "OVER" in rc.listing_line(_entry(rc.NUANCE_BULLET_CEILING + 1), width=4)
-
-    def test_the_badge_names_the_CEILING_and_not_the_count(self) -> None:
-        """🔴 ASSERT THE STATE, NOT A WORD ANOTHER FEATURE CAN SPELL.
-
-        The row already carries the entry's own count three columns to the left, so a
-        badge echoing it would be redundant — and a guard grepping for the count would
-        be satisfied by that leftmost column rather than by the badge. The number in the
-        badge must be the CEILING, and at a count of ceiling+1 the two differ, which is
-        what makes the distinction observable at all.
-        """
-        count = rc.NUANCE_BULLET_CEILING + 1
-        badge = rc.listing_line(_entry(count), width=4).rsplit("   ", 1)[-1]
-        assert str(rc.NUANCE_BULLET_CEILING) in badge
-        assert str(count) not in badge, (
-            "the badge echoes the entry's own bullet count, which the row already prints"
-        )
-
-    def test_the_badge_is_LAST_in_a_multi_badge_run(self) -> None:
-        """Position, pinned against a row carrying every other badge.
-
-        ⚠ It is advisory, where the badges to its left report unfinished business, so a
-        `🔴` must not be pushed right by it.
-        """
-        entry = _entry(rc.NUANCE_BULLET_CEILING + 1)
-        entry = dataclasses.replace(entry, open_count=2, tasks=("github:example-org/x#1",))
-        line = rc.listing_line(entry, width=4)
-        assert line.rsplit("   ", 1)[-1].startswith("⚠ OVER ")
-        assert line.index("OPEN") < line.index("OVER")
-        assert line.index("ref") < line.index("OVER")

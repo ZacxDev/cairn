@@ -3,22 +3,24 @@
 // renames: `SUBSYSTEM_STORE_*` → `CAIRN_*`, and `CAIRN_SUPABASE_*` → `CAIRN_OIDC_*` for
 // the JWT verifier's settings (see the section on it below).
 //
-// 🔴 THERE ARE TWO SPELLINGS OF THIS LEDGER AND THAT IS PACKAGING, NOT DUPLICATION.
-// `packages.cairn` installs the Python client script and `lib/` under `libexec` and
-// nothing else, so the Python side CANNOT import a file under `internal/`. The second
-// spelling is `lib/env_aliases.py`, and `tests/test_env_aliases.py` pins the two against
-// each other — failing when the pair set GROWS *or* SHRINKS, and comparing the rendered
-// warnings as WHOLE NORMALISED STRINGS rather than by keyword, because a guard on words
-// is walkable by rewording. That two-spellings-plus-a-gate shape is the precedent
-// `AGENTS.md` already blesses for `server/Dockerfile` against `flake.nix`'s `serverEnv`.
+// 🔴 THIS IS THE ONLY SPELLING OF THE LEDGER NOW. Until the Python client was retired it
+// had a twin, `lib/env_aliases.py` (that client could not import `internal/`), pinned
+// against this file by `tests/test_env_aliases.py`. The twin went with the client; that
+// test now pins THIS file's pair set, anchor and warning texts against literals.
 //
 // # What the window is anchored to
 //
-// The old names keep working until the PYTHON CLIENT (`packages.cairn`) is retired —
-// the arc's P8 milestone. That is an anchor a reader can CHECK: `packages.cairn` either
-// exists in `flake.nix` or it does not. A date could not be checked, there is no semver
-// here to hang it on (`flake.nix`: `version = self.shortRev`), and `tests/leakscan.py`
-// refuses a dated stamp in this tree anyway.
+// 🔴 THE FIRST ANCHOR IS MET, AND THE OLD NAMES STILL WORK — DELIBERATELY. The window was
+// "until the Python client (`packages.cairn`) is retired", the arc's P8 milestone, and the
+// change that retired that client did NOT also remove the aliases: removing them is a
+// BREAKING change for every deployment still exporting a `SUBSYSTEM_STORE_*` or
+// `CAIRN_SUPABASE_*` name, and it gets its own change, announced in `CHANGELOG.md`, so an
+// operator can read it before it lands. So the anchor moved to that announcement — still a
+// thing a reader can CHECK (the entry exists or it does not), never a date: there is no
+// semver here to hang one on (`flake.nix`: `version = self.shortRev`), and
+// `tests/leakscan.py` refuses a dated stamp in this tree anyway. The next step is that
+// change: delete every `Pair` here, the `Deprecations`/`WarnOnce` call sites, and this
+// package's warning texts, together, with the CHANGELOG row.
 //
 // # 🔴 TWO PAIRS ARE NOT THE MECHANICAL PREFIX SWAP, AND ONE OF THEM WAS A LIVE COLLISION
 //
@@ -63,11 +65,11 @@
 // that refusal into a working alias.
 //
 // 🔴 ONE `RemovalAnchor` FOR THE WHOLE LEDGER, WHICH IS A WIDER PROMISE THAN THE OIDC PAIRS
-// NEED AND IS NOT A CLAIM THAT THE PYTHON CLIENT READS THEM. The anchor is a single
-// constant, so those pairs inherit "until `packages.cairn` is retired" — a milestone that
-// has nothing to do with a pod-side verifier. Per-pair anchors were the honest alternative
-// and were DECLINED: they would change `Pair`, both warning formats, the Python twin and the
-// cross-language gate, in order to SHORTEN a deprecation window nobody has asked to shorten.
+// NEED. The anchor is a single constant, so those pairs inherit the same one. Per-pair
+// anchors were the honest alternative and were DECLINED (when the anchor was still the
+// Python client's retirement, a milestone unrelated to a pod-side verifier): they would
+// change `Pair`, both warning formats and their pinning test, in order to SHORTEN a
+// deprecation window nobody has asked to shorten.
 // The cost is a warning that names a milestone some readers will find unrelated; what it buys
 // is one window, one sentence, and no mechanism change.
 //
@@ -110,7 +112,7 @@
 // decides between them — and the image half is a DEFAULT that is present whether or not the
 // manifest mentions it. An image setting `CAIRN_STORE_ROOT` would therefore outrank a
 // Deployment that explicitly sets `SUBSYSTEM_STORE_ROOT`, and for those variables the old
-// name would stop working the day the image shipped rather than at P8.
+// name would stop working the day the image shipped rather than at the announced removal.
 //
 // The images used to answer that by staying on `SUBSYSTEM_STORE_*`. They now answer it by
 // setting NEITHER spelling: the three values they baked were byte-identical to the code
@@ -118,8 +120,8 @@
 // lines per pod start that no manifest could clear — rule 2 sweeps the whole environment and
 // does not care who put a variable there. With no image default there is nothing to
 // outrank a manifest in either direction, which closes this consequence at the root rather
-// than deferring it to P8. `flake.nix`'s `serverEnv`, `server/Dockerfile` and
-// `tests/test_flake_image_matches_dockerfile.py` carry the measurement; this note exists so
+// than deferring it. `flake.nix`'s `serverEnv` and `tests/test_server_deployment_defaults.py`
+// carry the measurement; this note exists so
 // a reader who arrives at rule 1 first does not "restore" an image default here.
 //
 // 🔴 ONE BEHAVIOUR CHANGE, AND IT IS AN AUTHORISED EXCEPTION TO "DO NOT CHANGE THE
@@ -185,8 +187,9 @@ var Ledger = []Pair{
 }
 
 // RemovalAnchor is WHEN the old names stop being read, in the only terms this repo can
-// state it: a milestone a reader can check, never a date.
-const RemovalAnchor = "the Python client (packages.cairn) is retired"
+// state it: a milestone a reader can check, never a date. (It read "the Python client
+// (packages.cairn) is retired" until that happened; see the package doc.)
+const RemovalAnchor = "a release whose CHANGELOG.md entry announces their removal"
 
 // envWarningFormat and fileWarningFormat are the two pinned warning texts.
 //
@@ -219,9 +222,9 @@ const RemovalAnchor = "the Python client (packages.cairn) is retired"
 // double the ways the two spellings can drift.
 //
 // 🔴 `tests/test_env_aliases.py` EXTRACTS THESE TWO CONSTANTS FROM THIS FILE BY TEXT and
-// compares the rendered result against `lib/env_aliases.py`'s. Editing one of them alone
-// is a red test, which is the whole reason they are named constants rather than inline
-// format strings at the two call sites below.
+// compares the rendered result against WHOLE LITERAL SENTENCES. Editing one is a red test,
+// which is the point: they are printed to operators. (Until the Python client was retired
+// the comparison was against `lib/env_aliases.py`'s rendering instead.)
 const (
 	envWarningFormat = "$%s is a deprecated alias for $%s. Where both are set in the " +
 		"environment, $%s is the one that is read. Both are accepted until " + RemovalAnchor + "."
@@ -264,9 +267,8 @@ var news = func() map[string]string {
 // down. See the seam paragraph in the package doc for why that package keeps its own
 // predicate rather than taking this one's.
 //
-// `lib/env_aliases.py`'s `old_name` was public throughout: Python has no unexport, and the
-// cross-language gate pins the LEDGER, the anchor and the warning text, not the function
-// set, so the two spellings never had to match here.
+// (The retired Python twin's `old_name` was public too; the gate that pinned the two
+// spellings compared the LEDGER, the anchor and the warning text, not the function set.)
 func OldName(newName string) string { return news[newName] }
 
 // Value is the resolved value of `newName` over `env`: the new name if it is present and
@@ -305,8 +307,8 @@ func ValueFrom(get func(string) string, newName string) string {
 // spellings.
 //
 // 🔴 IT IS A NAMED FUNCTION BECAUSE THE TWO HALVES OF THE RULE DISAGREED WHILE BOTH WERE
-// SPELLED INLINE, AND THE DISAGREEMENT WAS INVISIBLE TO THE PARITY GATE BECAUSE
-// `lib/env_aliases.py` HAD THE SAME ONE. `Deprecations` tested `TrimSpace(env[old]) != ""`;
+// SPELLED INLINE, AND THE DISAGREEMENT WAS INVISIBLE TO THE (since retired) PARITY GATE
+// BECAUSE THE PYTHON TWIN HAD THE SAME ONE. `Deprecations` tested `TrimSpace(env[old]) != ""`;
 // `ValueFrom` returned the old name's value raw. So `SUBSYSTEM_STORE_ROOT="  "` resolved to
 // `"  "` — a pod would have taken a whitespace store root — and warned about nothing, while
 // the package doc said a blank value "changes no resolution, so it is not a deprecation".

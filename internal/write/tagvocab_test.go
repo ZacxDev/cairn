@@ -40,7 +40,7 @@ func taggedEntry(tagsFlow string) string {
 // 🔴 A LITERAL, BECAUSE AN EXPECTATION DERIVED FROM THE IMPLEMENTATION ASSERTS NOTHING.
 // Interpolating `strings.Join(tagVocabulary, "|")` here would make this test pass under
 // a mutant that reorders the vocabulary, drops a term, or changes the separator — the
-// exact three edits the conformance corpus would then catch on the oracle instead, one
+// exact three edits the conformance corpus would then catch against its frozen goldens, one
 // gate and several minutes later.
 const wantRefusal = "tag 'marketing' is not one of infra|product|tooling — " +
 	"the tag vocabulary is CLOSED on the WRITE path, so widening it is a code change. " +
@@ -293,12 +293,10 @@ func TestAppendingToAnEntryCarryingAnOffVocabularyTagStillWorks(t *testing.T) {
 // TestTheVocabularyIsExactlyTheDeclaredThreeTerms pins the set and its ORDER.
 //
 // 🔴 THE ORDER IS PART OF THE WIRE CONTRACT, NOT TIDINESS. The refusal joins this slice
-// with `|`, the oracle joins its own tuple the same way, and `tests/conformance/`
-// compares the two servers' bytes.
+// with `|`, and `tests/conformance/` replays it against a frozen golden.
 //
 // ⚠ AN INVARIANT GUARD, NOT REGRESSION COVERAGE: no defect ever reordered this slice.
-// It is here so a term added on one side alone is red in this package rather than three
-// gates away.
+// It is here so a term added is red in this package rather than three gates away.
 //
 // 🔴 IT DELIBERATELY DOES **NOT** ALSO ASSERT SORTEDNESS AND UNIQUENESS, AND DELETING
 // THOSE TWO ASSERTIONS IS THE POINT RATHER THAN A TRIM. They stood here for one round
@@ -315,8 +313,8 @@ func TestTheVocabularyIsExactlyTheDeclaredThreeTerms(t *testing.T) {
 	want := []string{"infra", "product", "tooling"}
 	if !slices.Equal(tagVocabulary, want) {
 		t.Fatalf("tagVocabulary=%q, want %q — if a term was added or removed on purpose, "+
-			"move `lib/entry_shape.py`'s TAG_VOCABULARY in the same commit, regenerate the "+
-			"`tests/conformance/` goldens, and move the other hand-typed expectations "+
+			"argue the contract change against the frozen `tests/conformance/` goldens, and "+
+			"move the other hand-typed expectations "+
 			"`README.md` enumerates — this literal is only one of them", tagVocabulary, want)
 	}
 }

@@ -2,14 +2,21 @@
 surfaces.
 
 🔴 WHY A LEDGER AT ALL. `claudedocs/plan-cairn-control-plane.md` §I commits to a
-UI and a Go rewrite with the requirement that the CLI cover every feature.
-"Somebody will remember to add the verb" is not a mechanism: it is a promise, and
-a promise cannot go red. So the capability set is DECLARED here, once, and
-`tests/test_capability_ledger.py` asserts the CLI verb table and the HTTP route
-table against it in BOTH directions — a surface that GROWS without a row fails,
-and a surface that SHRINKS while its row stays fails. An asserted ledger that
-only catches growth is half a ledger: it cannot tell you the feature you were
-promised parity on was deleted.
+UI with the requirement that the CLI cover every feature. "Somebody will remember
+to add the verb" is not a mechanism: it is a promise, and a promise cannot go red.
+So the capability set is DECLARED here, once, and asserted against the CLI verb
+table (`cairn -verbs`) and the HTTP route table (`cairn-server -routes`) — both
+read out of the RUNNING Go binaries — in BOTH directions: a surface that GROWS
+without a row fails, and a surface that SHRINKS while its row stays fails. An
+asserted ledger that only catches growth is half a ledger: it cannot tell you the
+feature you were promised parity on was deleted.
+
+🔴 RE-POINTED, NOT DELETED, WHEN THE PYTHON CLIENT WAS RETIRED. Until then this
+ledger was asserted against the Python client's argparse parser and the Python
+server's dispatch tables, with the Go binaries checked only for the rows marked
+Go-only. With one implementation left, the binaries' own printed tables are the
+discovered operand for EVERY row, and the Go-only mark was folded away: it said
+"this surface has no Python twin", which carries nothing now.
 
 🔴 WHAT A ROW CLAIMS, AND WHAT IT DOES NOT. A row says this capability is
 REACHABLE on that surface. It does NOT say the CLI verb is a client of the route,
@@ -31,49 +38,44 @@ and `Capability` refuses a row that leaves one unexplained:
   * `/healthz` has no verb — it is the kubelet's probe, and `doctor` is the
     operator-facing reachability answer;
   * ONE route carries TWO capabilities: `PUT …/entry/<scope>/<ref>` replaces
-    behind `If-Match` and CREATES behind `If-None-Match: *`. `server.py`'s
-    `WRITE_ROUTES` comment is explicit that this is one route on purpose (two
-    rows would mean two URLs for one noun), so the ledger mirrors it — and any
-    route named by more than one row must say what discriminates them.
+    behind `If-Match` and CREATES behind `If-None-Match: *`. It is one route on
+    purpose (two rows would mean two URLs for one noun), so the ledger mirrors it
+    — and any route named by more than one row must say what discriminates them;
+  * the `memo-*` and `transcript` verbs are clients of `cairn-ui`'s CLIENT
+    LISTENER, not of the pod, so they name no route in the pod's ledger.
 
-🔴 A ROW MAY BE `go_only` — every surface it names exists in the GO
-implementation only, by decision (decision 3 of
-`claudedocs/plan-cairn-arcs-sessions.md`). Such a row is left out of the
-comparison against the Python parser and `server.py`, where it must be ABSENT,
-and is compared against the Go binaries instead. See `Capability.go_only` and
-the checkers at the bottom of this file.
+⚠ WHAT THE ROUTE COMPARISON CANNOT SEE: `cairn-server -routes` prints
+`<METHOD> <head>` only, so a ledger path's later components (`{scope}/{ref}`,
+a `/bullets` tail) are documentation, not checked. (The retired Python server's
+tables carried an arity, which let an earlier version of this module derive and
+compare the whole path; the binary does not print one.) The conformance corpus
+requests each route at its real arity, which is where a wrong arity goes red.
 
 ⚠ THE UI COLUMN DOES NOT EXIST YET, deliberately. §I names three surfaces; the
 third has no code (plan P5), and a field with nothing to assert against is a
 column that drifts unchecked. It arrives with the UI, in the same commit as the
 guard that reads it.
 
-⚠ AND THIS IS A PYTHON TABLE, WHICH BOUNDS WHO CAN READ IT. The conformance
-fixtures (plan P0/§H) are language-agnostic because a Go implementation has to run
-against them; this ledger is asserted only by the Python suite today. If the Go
-side must read it, it becomes a data file — and that is a one-file change
+⚠ AND THIS IS A PYTHON TABLE, WHICH BOUNDS WHO CAN READ IT. It is asserted by
+the Python suite (against the binaries, in the `go` job) and by `flake.nix`'s two
+`*-declares-its-*` checks (against the same binaries, in the nix sandbox). If the
+Go side must read it, it becomes a data file — and that is a one-file change
 precisely because nothing outside this module knows the shape.
 """
 
 from __future__ import annotations
 
-import argparse
-import importlib.machinery
-import importlib.util
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
-
-from testlib import cairn_source
 
 #: The two values of the read/write axis. It is about THE SERVED STORE, not about
 #: local disk: `sync` WRITES the local cache and is still a `READS` capability,
 #: because nothing it does changes what another reader sees. Getting this axis
-#: backwards for a write verb is not cosmetic — `cairn`'s own subparsers carry
-#: `writes=True` so an unreachable store exits 7 ("the record was NOT made")
-#: rather than 3 ("nothing was shown"), and the test file asserts this column
-#: against that flag.
+#: backwards for a write verb is not cosmetic — the client's verb table marks
+#: write verbs so an unreachable store exits 7 ("the record was NOT made")
+#: rather than 3 ("nothing was shown"), and `cairn -verbs` prints that flag, which
+#: the ledger tests assert this column against.
 READS = "reads"
 WRITES = "writes"
 
@@ -103,32 +105,7 @@ class Capability:
     #: What distinguishes this row from another row sharing its route. Mandatory
     #: in that case, unused otherwise.
     note: str = ""
-    #: 🔴 EVERY SURFACE THIS ROW NAMES EXISTS IN THE GO IMPLEMENTATION ONLY — decision
-    #: 3 of `claudedocs/plan-cairn-arcs-sessions.md`: new verbs and routes go into
-    #: `cmd/cairn`/`cmd/cairn-server`, and the Python oracle is NOT extended. Such a
-    #: row is compared against `cairn -verbs` / `cairn-server -routes` (in the `go`
-    #: job, `tests/test_go_client_ledgers.py`) and is EXCLUDED from the comparison
-    #: against the Python parser and `server.py`'s tables — where it must be ABSENT,
-    #: or the declaration is stale. `go_only_why` is mandatory with the mark and
-    #: refused without it, the same rule `requests.json`'s `go_only` follows.
-    go_only: bool = False
-    go_only_why: str = ""
-
     def __post_init__(self) -> None:
-        if self.go_only != bool(self.go_only_why.strip()):
-            raise ValueError(
-                f"{self.name}: a go_only row must say why only Go has it, and a row "
-                f"that is not go_only must not (go_only={self.go_only!r}, "
-                f"go_only_why={self.go_only_why!r})"
-            )
-        if self.go_only and self.route is not None and not self.route[1].startswith(
-            "/api/v1/"
-        ):
-            raise ValueError(
-                f"{self.name}: a go_only route must be an /api/v1/ route — the Go "
-                f"server's route ledger (`cairn-server -routes`) names nothing else, "
-                f"so {self.route!r} could be checked against nothing"
-            )
         if self.effect not in (READS, WRITES):
             raise ValueError(f"{self.name}: effect {self.effect!r} is not reads/writes")
         if (self.cli is None) != bool(self.no_cli_because):
@@ -187,10 +164,6 @@ LEDGER: tuple[Capability, ...] = (
              "requests the route — but both call ONE Go renderer "
              "(`report.Sessions`), so the two answers share every report byte "
              "rather than being two implementations of it",
-        go_only=True,
-        go_only_why="decision 3 of the arcs/sessions plan: the sessions surface "
-                    "is added to `cmd/cairn-server` and `cmd/cairn` only, and the "
-                    "Python oracle is not extended",
     ),
     Capability(
         name="scope-arcs",
@@ -200,10 +173,6 @@ LEDGER: tuple[Capability, ...] = (
         note="the verb IS a client of the route: registrations live only in the "
              "pod's journal, never in the cache, so `cairn arcs` prints the pod's "
              "body verbatim and there is one renderer (`report.Arcs`)",
-        go_only=True,
-        go_only_why="decision 3 of the arcs/sessions plan: the arc registry (S3) is "
-                    "added to `cmd/cairn-server` and `cmd/cairn` only, and the Python "
-                    "oracle is not extended",
     ),
     Capability(
         name="arc-show",
@@ -211,9 +180,6 @@ LEDGER: tuple[Capability, ...] = (
         cli="arc-show",
         route=("GET", "/api/v1/arc/{home}/{slug}"),
         note="a client of the route, like `scope-arcs`: the pod's body verbatim",
-        go_only=True,
-        go_only_why="decision 3 of the arcs/sessions plan: the arc registry (S3) is "
-                    "Go-only",
     ),
     Capability(
         name="arc-register",
@@ -222,9 +188,6 @@ LEDGER: tuple[Capability, ...] = (
         route=("PUT", "/api/v1/arc/{home}/{slug}"),
         note="appends one record to the pod's arc journal, which lives OUTSIDE the "
              "store tree; it changes what a reader of the declared scopes sees",
-        go_only=True,
-        go_only_why="decision 3 of the arcs/sessions plan: the arc registry (S3) is "
-                    "Go-only",
     ),
     # Scope mail's four verbs (S3 of `claudedocs/plan-cairn-scope-mail.md`, decision 8). Each
     # is a client of `cairn-ui`'s CLIENT LISTENER (`internal/clientapi`, `-client-api-addr`),
@@ -240,9 +203,6 @@ LEDGER: tuple[Capability, ...] = (
                          "the pod; that listener's routes are `clientapi.ClientRoutes()`",
         note="the delivery hook's verb: one fenced preview block of the memos this session has "
              "not seen, with a `memo-status=` token as its first stderr line",
-        go_only=True,
-        go_only_why="decision 8 of the scope-mail plan: the memo verbs are Go-only and the "
-                    "Python oracle is not extended — P8 retires it",
     ),
     Capability(
         name="memo-read",
@@ -252,8 +212,6 @@ LEDGER: tuple[Capability, ...] = (
         no_route_because="reads `GET /client/v1/memo` and `/client/v1/memos` on `cairn-ui`'s "
                          "client listener, never the pod",
         note="full bodies through the same fenced renderer as the preview",
-        go_only=True,
-        go_only_why="decision 8 of the scope-mail plan: Go-only",
     ),
     Capability(
         name="memo-send",
@@ -263,8 +221,6 @@ LEDGER: tuple[Capability, ...] = (
         no_route_because="writes `POST /client/v1/memos` on `cairn-ui`'s client listener; a "
                          "memo lives in `cairn-ui`'s database, never in the store tree",
         note="WRITES a memo row and its `sent` event, which other sessions then read",
-        go_only=True,
-        go_only_why="decision 8 of the scope-mail plan: Go-only",
     ),
     Capability(
         name="memo-retract",
@@ -273,8 +229,6 @@ LEDGER: tuple[Capability, ...] = (
         route=None,
         no_route_because="writes `POST /client/v1/memo/retract` on `cairn-ui`'s client listener",
         note="NULLs the memo's text and appends a `retracted` event",
-        go_only=True,
-        go_only_why="decision 8 of the scope-mail plan: Go-only",
     ),
     Capability(
         name="scope-sources",
@@ -285,10 +239,6 @@ LEDGER: tuple[Capability, ...] = (
              "in the sources journal outside the store tree, never in the cache, so `cairn "
              "sources` prints the pod's body verbatim and there is one renderer "
              "(`report.Sources`). Read-only: the browser surface is the journal's ONLY writer",
-        go_only=True,
-        go_only_why="decision 10 of the scope-refs plan: the sources read is added to "
-                    "`cmd/cairn-server` only, on the arcs precedent, and the Python oracle is "
-                    "not extended",
     ),
     Capability(
         name="whoami",
@@ -301,10 +251,6 @@ LEDGER: tuple[Capability, ...] = (
         note="the caller's OWN authority as JSON: its principal, the federation status and the "
              "split of the groups ITS token claimed, and the scope names it may read. A self-view, "
              "never an enumeration of the group map or of other principals",
-        go_only=True,
-        go_only_why="on the arcs/sources precedent: it reports the control plane's federation "
-                    "report and read set, which the Python oracle does not have, so the oracle "
-                    "is not extended",
     ),
     Capability(
         name="audit-refs",
@@ -317,9 +263,6 @@ LEDGER: tuple[Capability, ...] = (
         note="S5 of the scope-refs plan: checks entries' paths, symbols, RESOLVED shas and PR refs "
              "against the scope's code sources, exiting on doctor's 0/9/10. Writes only its own "
              "mirror cache",
-        go_only=True,
-        go_only_why="decision 8 of the scope-refs plan: the auditor is a Go-only verb over "
-                    "`internal/refaudit`, and the Python oracle is not extended",
     ),
     # The transcripts plan's agent read API client (S8, decision 17; Q15 adopted under O13). Like
     # the memo verbs it is a client of `cairn-ui`'s CLIENT LISTENER (`CAIRN_UI_URL`), never of the
@@ -336,9 +279,6 @@ LEDGER: tuple[Capability, ...] = (
                          "transcript archive, outside the store tree",
         note="one verb, three actions (`skeleton`, `records`, `tool`) as its positional; prints the "
              "listener's JSON verbatim and records `*` in the read ledger",
-        go_only=True,
-        go_only_why="decision 17 of the transcripts plan (Q15 adopted under O13): the agent read verb is "
-                    "Go-only and the Python oracle is not extended — P8 retires it",
     ),
     # L2 SEARCH over the stored transcripts (Phase 1 of the v1 event-log plan). Like `transcript` it is a
     # client of `cairn-ui`'s CLIENT LISTENER, never of the pod: its routes are `clientapi.ClientRoutes()`
@@ -353,9 +293,6 @@ LEDGER: tuple[Capability, ...] = (
                          "`cairn-ui`'s client listener, never the pod; the index lives in `cairn-ui`'s database",
         note="one verb, three actions (`list`, `search QUERY`, `read SESSION`) as its positional; renders "
              "the listener's answers as bounded lines and records `*` in the read ledger",
-        go_only=True,
-        go_only_why="Phase 1 of the v1 event-log plan: L2 search is Go-only and the Python oracle is not "
-                    "extended — P8 retires it",
     ),
     # PATH -> ENTRY association over the local cache (Phase 5 of the v1 event-log plan): which entries
     # of a scope a list of repo-relative paths names, through `store.AssociatePaths` — the matcher
@@ -369,9 +306,6 @@ LEDGER: tuple[Capability, ...] = (
                          "asks the pod anything the cache does not already hold",
         note="`--paths-from FILE|-`, `--min-paths N`, `--json` (the versioned `associate` document); "
              "records the resolved scope in the read ledger",
-        go_only=True,
-        go_only_why="Phase 5 of the v1 event-log plan retires the Python client, so a verb added now "
-                    "is Go-only by construction",
     ),
     Capability(
         name="cache-validate",
@@ -447,324 +381,118 @@ def normalise_path(path: str) -> str:
 
     ⚠ SO THE PLACEHOLDER NAMES ARE NOT CHECKED BY ANYTHING — only how many
     components there are and where they sit. `{scope}` naming a ref would read
-    wrong to a human and pass here. Named rather than assumed away: the guard
-    that would close it is the conformance suite requesting the route, not a
-    string comparison.
+    wrong to a human and pass here.
     """
     return re.sub(r"\{[^{}]*\}", "{}", path)
 
 
-def _load_cairn_cli():
-    """`cairn` as an executed module — it has no `.py` extension.
-
-    ⚠ THE THIRD COPY OF THIS LOADER IN `tests/` (`test_cairn_doctor.py` and
-    `test_cairn_write.py` each hold one). It is here rather than folded into one
-    home because consolidating would mean editing both of those files while other
-    sessions hold them open; the duplication is recorded so the next person to
-    touch all three does it once. `testlib/cairn_source.py` is NOT that home: its
-    header is explicit that it answers by AST and not by `exec`.
-    """
-    for extra in (REPO / "lib", REPO / "server"):
-        if str(extra) not in sys.path:
-            sys.path.insert(0, str(extra))
-    loader = importlib.machinery.SourceFileLoader(
-        "cairn_cli_ledger", str(cairn_source.CAIRN_CLI)
-    )
-    spec = importlib.util.spec_from_loader("cairn_cli_ledger", loader)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    # Registered BEFORE execution: a module missing from `sys.modules` while it
-    # runs breaks the first `@dataclass` under `from __future__ import
-    # annotations`. Same idiom, same reason, as every other loader in `tests/`.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def cli_verbs_from_parser() -> dict[str, bool]:
-    """Every subcommand the BUILT parser dispatches -> whether it writes the store.
-
-    🔴 THE AUTHORITATIVE HALF OF THE DISCOVERY, and the complement to
-    `cairn_source.subcommand_names`. This one asks argparse what it will actually
-    accept, so a verb registered by any mechanism at all is here; it cannot see a
-    verb the source names but never registers. The AST half is blind to the
-    mechanism and sees the source. A ledger that matched only one of them would
-    be a claim about that mechanism, so the test file requires both to agree.
-
-    The `writes` flag is read with `get_default`, i.e. from the parser argparse
-    built, not from the text of a `set_defaults` call.
-
-    ⚠ `_SubParsersAction` AND `_actions` ARE PRIVATE, and measured on the pinned
-    3.12 interpreter only. There is no public way to ask a parser what subcommands
-    it has, so the choice is this or parsing `--help` output — which would make the
-    help text's FORMAT a dependency of the parity gate. A rename upstream fails
-    loudly here (no subparsers action found) rather than quietly reporting an empty
-    set — see the raise below, and the test that exercises it.
-    """
-    parser = _load_cairn_cli().build_parser()
-    actions = [
-        a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
-    ]
-    if len(actions) != 1:
-        raise AssertionError(
-            f"expected exactly one subparsers action on `cairn`'s parser, found "
-            f"{len(actions)}. Either the CLI grew a second subcommand level — in "
-            f"which case this discovery and the ledger both need widening on "
-            f"purpose — or `argparse` moved the private API this reads, in which "
-            f"case every verb assertion built on it is vacuous."
-        )
-    return {
-        verb: bool(sub.get_default("writes"))
-        for verb, sub in actions[0].choices.items()
-    }
-
-
-def http_routes(tables: object | None = None) -> dict[tuple[str, str], str]:
-    """`(METHOD, normalised path)` -> `READS`/`WRITES`, from the server's own tables.
-
-    🔴 READ FROM THE DISPATCHER, NOT FROM THE SOURCE TEXT. `server.py` says it
-    out loud: `API_ROUTES` IS the read dispatcher and `WRITE_ROUTES` IS the write
-    dispatcher, after two earlier guards that parsed the router — a regex, then an
-    AST walk — were each defeated by an ordinary re-spelling. A table the code
-    dispatches from cannot be out of date with the code.
-
-    The PATH is derived, not copied: the tables carry an arity (path components
-    including the head) and, for writes, a fixed tail, so the full template is
-    reconstructed here. That makes the ledger's path column a check on those
-    numbers too — adding a component to a route moves the derived path and fails
-    the comparison.
-
-    ⚠ THIS IS BLIND TO A BOUND METHOD THAT CARRIES NO ROUTE. `do_PATCH` and
-    `do_DELETE` are bound and answer 405 by reaching the write door and finding no
-    row; `do_HEAD` shares the read dispatcher with `do_GET`. None of them appear
-    here, and a NEW `do_OPTIONS` would not either. That claim belongs to
-    `tests/test_subsystem_store_api.py::TestPhaseOneScope::
-    test_the_verb_ledger_is_the_whole_bound_verb_surface`, which pins the whole
-    `do_*` surface and what each verb resolves to. Two ledgers, two claims, named
-    so neither is read as covering the other.
-
-    ⚠ AND IT IS BLIND TO WHETHER `/healthz` IS DISPATCHED. `HEALTH_PATH` is a
-    constant; that it is answered before auth is a branch in `_handle`, which no
-    table declares. The behavioural owner of that claim is
-    `test_subsystem_store_api.py::TestHealthSaysNothing::
-    test_it_answers_without_a_token`.
-
-    `tables` is for the INSTRUMENT CONTROL: anything carrying `HEALTH_PATH`,
-    `API_PREFIX`, `API_ROUTES` and `WRITE_ROUTES` can be fed in, so a caller can
-    hand over a synthetic table and watch a route it invented appear — which is
-    the only way to tell a derivation that works from one that happens to agree
-    with a hand-written path. Omitted, it reads the real server.
-    """
-    if tables is None:
-        import server  # `server/` is on `sys.path` via the repo's conftest
-
-        tables = server
-    api = tables
-
-    routes: dict[tuple[str, str], str] = {("GET", api.HEALTH_PATH): READS}
-
-    prefix = api.API_PREFIX.rstrip("/")
-    for head, (_handler, arity) in api.API_ROUTES.items():
-        # arity counts the head itself, so `arity - 1` components follow it.
-        path = "/".join([prefix, head, *["{}"] * (arity - 1)])
-        routes[("GET", path)] = READS
-
-    for (method, head), (_handler, arity, tail) in api.WRITE_ROUTES.items():
-        middles = arity - 1 - len(tail)
-        if middles < 0:
-            raise AssertionError(
-                f"`WRITE_ROUTES[{(method, head)!r}]` declares arity {arity} with a "
-                f"{len(tail)}-component tail, which leaves no room for the head. "
-                f"The derived path below would be nonsense, so this refuses "
-                f"instead of comparing one."
-            )
-        path = "/".join([prefix, head, *["{}"] * middles, *tail])
-        routes[(method, path)] = WRITES
-
-    return routes
-
-
-def ledger_routes(ledger: tuple[Capability, ...] = LEDGER) -> dict[tuple[str, str], str]:
-    """The ledger's own `(METHOD, normalised path)` -> effect, rows collapsed —
-    over the rows the ORACLE serves, i.e. every row not marked `go_only`.
-
-    Two rows may name one route (`put` and `create`); they must agree on the
-    effect, and a disagreement raises here rather than silently keeping whichever
-    row came last.
-    """
-    out: dict[tuple[str, str], str] = {}
-    for row in ledger:
-        if row.route is None or row.go_only:
-            continue
-        method, path = row.route
-        key = (method, normalise_path(path))
-        if key in out and out[key] != row.effect:
-            raise AssertionError(
-                f"rows sharing {key} disagree on effect: {out[key]} vs "
-                f"{row.effect} ({row.name})"
-            )
-        out[key] = row.effect
-    return out
+#: The prefix every route `cairn-server -routes` names lives under. A ledger route
+#: outside it (`/healthz`) is not in that vocabulary.
+API_PREFIX = "/api/v1/"
 
 
 # ---------------------------------------------------------------------------
-# The Go-only surfaces: DECLARED here, checked against both implementations.
+# The ledger, projected into the vocabulary the Go binaries print.
 # ---------------------------------------------------------------------------
 #
-# 🔴 THE DECLARATION IS THE `go_only` ROWS ABOVE AND NOTHING ELSE. `GO_ONLY_VERBS` and
-# `go_only_route_names` are DERIVED from them, never restated, so there is one place a
-# Go-only verb or route is declared and every checker below reads it. The checkers are
-# pure functions of plain sets so each can be fed a SYNTHETIC Go-only surface — none
-# exists yet — and watched to go red and green; the real operands are discovered by
-# the callers (`tests/test_capability_ledger.py` for the Python side, which needs no
-# compiler; `tests/test_go_client_ledgers.py` for the Go side, which does).
+# 🔴 PURE FUNCTIONS OF PLAIN VALUES, so each comparison can be fed a SYNTHETIC
+# surface and watched to go red and green without a compiler
+# (`tests/test_capability_ledger.py`); the real operands are read out of the RUNNING
+# binaries by `tests/test_go_client_ledgers.py`, in the `go` job, which has one.
 
 
-def go_only_verbs(ledger: tuple[Capability, ...] = LEDGER) -> frozenset[str]:
-    """Every CLI verb a `go_only` row names."""
-    return frozenset(row.cli for row in ledger if row.go_only and row.cli is not None)
+def ledger_verbs(ledger: tuple[Capability, ...] = LEDGER) -> dict[str, bool]:
+    """Every CLI verb a row names -> whether it WRITES the store.
+
+    Two rows naming one verb is refused at the test layer
+    (`test_no_cli_verb_is_claimed_by_two_rows`); here the last row would win.
+    """
+    return {row.cli: row.effect == WRITES for row in ledger if row.cli is not None}
 
 
-#: The declared Go-only verb set, derived from the `go_only` rows above.
-GO_ONLY_VERBS: frozenset[str] = go_only_verbs()
-
-
-def go_only_route_names(ledger: tuple[Capability, ...] = LEDGER) -> frozenset[str]:
-    """Every `<METHOD> <head>` a `go_only` row's route is dispatched as.
+def ledger_route_names(ledger: tuple[Capability, ...] = LEDGER) -> frozenset[str]:
+    """Every `<METHOD> <head>` the ledger's `/api/v1/` routes are dispatched as.
 
     That is the vocabulary `cairn-server -routes` and `requests.json` speak, so the
     path is reduced to its head — and a GET route is ALSO a HEAD route, because the Go
     server expands every read head over both safe methods (`safeReadMethods`).
+    `/healthz` is outside that vocabulary and is not projected.
     """
     out: set[str] = set()
     for row in ledger:
-        if not row.go_only or row.route is None:
+        if row.route is None:
             continue
         method, path = row.route
-        head = path[len("/api/v1/"):].split("/", 1)[0]
+        if not path.startswith(API_PREFIX):
+            continue
+        head = path[len(API_PREFIX):].split("/", 1)[0]
         out.add(f"{method} {head}")
         if method == "GET":
             out.add(f"HEAD {head}")
     return frozenset(out)
 
 
-def oracle_side_go_only_problems(
-    ledger: tuple[Capability, ...],
-    python_verbs: set[str],
-    python_routes: set[tuple[str, str]],
-) -> list[str]:
-    """The STALE-declaration direction the Python side can see: a `go_only` row whose
-    verb the Python parser HAS, or whose route `server.py` DISPATCHES. Either means the
-    oracle grew the surface and the mark now hides a comparison.
+def parse_verbs_table(lines: list[str]) -> dict[str, bool]:
+    """`cairn -verbs` output (`<verb> reads|writes` per line) -> verb -> writes.
 
-    `python_routes` is `http_routes()`'s key set — `(METHOD, normalised path)`.
+    Refuses an unparseable row rather than skipping it: a skipped row is a verb the
+    comparison silently never sees.
+    """
+    out: dict[str, bool] = {}
+    for row in lines:
+        name, _, effect = row.strip().partition(" ")
+        if effect not in (READS, WRITES) or not name:
+            raise AssertionError(f"unparseable `cairn -verbs` row {row!r}")
+        out[name] = effect == WRITES
+    return out
+
+
+def verb_problems(declared: dict[str, bool], go_verbs: dict[str, bool]) -> list[str]:
+    """`cairn -verbs` against the ledger, BOTH directions, plus the write flag.
+
+    Each way it can fail has its own sentence:
+
+      * a verb the client has and no row names — an UNDECLARED capability;
+      * a row naming a verb the client does not have — a STALE row (a capability the
+        ledger still promises was deleted);
+      * a verb whose read/write flag disagrees with its row — the flag decides whether
+        an unreachable store exits 7 or 3.
     """
     problems: list[str] = []
-    for row in ledger:
-        if not row.go_only:
-            continue
-        if row.cli is not None and row.cli in python_verbs:
-            problems.append(
-                f"{row.name}: marked go_only, and the PYTHON client has the verb "
-                f"{row.cli!r}. The declaration is stale — drop the mark (and add the "
-                f"verb to the shared set), or the oracle grew a verb by mistake."
-            )
-        if row.route is not None:
-            key = (row.route[0], normalise_path(row.route[1]))
-            if key in python_routes:
-                problems.append(
-                    f"{row.name}: marked go_only, and `server.py` DISPATCHES {key!r}. "
-                    f"The declaration is stale — the oracle serves the route, so it "
-                    f"must be compared, not excused."
-                )
-    return problems
-
-
-def go_side_verb_problems(
-    declared_go_only: frozenset[str],
-    python_verbs: set[str],
-    go_verbs: set[str],
-) -> list[str]:
-    """`cairn -verbs` against the Python parser and the declaration, BOTH directions.
-
-    🔴 THE EQUATION: Go's verbs minus Python's == the declared Go-only set, and
-    Python's minus Go's == nothing. Each way it can fail has its own sentence:
-
-      * a Go verb Python lacks and nothing declares — an UNDECLARED Go-only verb;
-      * a declared Go-only verb the Go client does not have — a STALE declaration;
-      * a declared Go-only verb Python DOES have — stale the other way (the oracle
-        grew it), caught here too so the `go` job alone cannot be green over it;
-      * a Python verb Go lacks — a verb the cutover would DROP.
-    """
-    problems: list[str] = []
-    undeclared = sorted(go_verbs - python_verbs - declared_go_only)
+    undeclared = sorted(set(go_verbs) - set(declared))
     if undeclared:
         problems.append(
-            f"UNDECLARED Go-only verb(s) {undeclared}: the Go client has them and the "
-            f"Python client does not. A Go-only verb is a DECLARED divergence — add a "
-            f"`go_only` row for it to `testlib/capability_ledger.LEDGER` (decision 3), "
-            f"never a silent one."
+            f"UNDECLARED verb(s) {undeclared}: the Go client has them and no row in "
+            f"`testlib/capability_ledger.LEDGER` names them. Add a row in the same change."
         )
-    missing = sorted(declared_go_only - go_verbs)
-    if missing:
+    stale = sorted(set(declared) - set(go_verbs))
+    if stale:
         problems.append(
-            f"STALE Go-only declaration {missing}: declared go_only and the Go client "
-            f"does not have the verb, so the row describes nothing."
+            f"STALE row(s) for verb(s) {stale}: the ledger names them and the Go client "
+            f"does not have them, so a promised capability was deleted."
         )
-    grown = sorted(declared_go_only & python_verbs)
-    if grown:
+    flipped = sorted(v for v in set(declared) & set(go_verbs) if declared[v] != go_verbs[v])
+    if flipped:
         problems.append(
-            f"STALE Go-only declaration {grown}: declared go_only and the PYTHON client "
-            f"HAS the verb, so the mark excuses a comparison that can be made."
-        )
-    dropped = sorted(python_verbs - go_verbs)
-    if dropped:
-        problems.append(
-            f"Python-only verb(s) {dropped}: the Go client lacks them, so the cutover "
-            f"would DROP them."
+            f"verb(s) {flipped} disagree with their row about whether they WRITE. That flag "
+            f"decides whether an unreachable store exits 7 (the record was NOT made) or 3."
         )
     return problems
 
 
-def go_side_route_problems(
-    go_routes: set[str],
-    oracle_routes: set[str],
-    corpus_go_only: set[str],
-    ledger_go_only: frozenset[str],
-) -> list[str]:
-    """`cairn-server -routes` against the oracle's tables and BOTH Go-only declarations.
-
-    All four operands are `<METHOD> <head>`. 🔴 THE EQUATION: Go's routes minus the
-    oracle's == the routes `go_only` corpus rows address == the routes `go_only`
-    capability rows name; and the oracle's minus Go's == nothing. The two validators
-    each hold one edge of this (`cases.validate_corpus` refuses a `go_only` row for a
-    route the oracle declares; `checkRouteLedger` refuses one for a route Go does not
-    dispatch); this is the only place the whole triangle is read at once, out of the
-    running binary.
-    """
+def route_problems(declared: frozenset[str], go_routes: set[str]) -> list[str]:
+    """`cairn-server -routes` against the ledger's routes, BOTH directions."""
     problems: list[str] = []
-    divergent = go_routes - oracle_routes
-    for label, declared in (
-        ("tests/conformance/requests.json `go_only` rows", corpus_go_only),
-        ("testlib/capability_ledger `go_only` rows", ledger_go_only),
-    ):
-        undeclared = sorted(divergent - declared)
-        if undeclared:
-            problems.append(
-                f"UNDECLARED Go-only route(s) {undeclared}: the Go server dispatches "
-                f"them, the oracle does not, and {label} do not declare them."
-            )
-        stale = sorted(declared - divergent)
-        if stale:
-            problems.append(
-                f"STALE Go-only declaration {stale} in {label}: either the Go server "
-                f"does not dispatch it or the oracle ALSO does, so it is not a Go-only "
-                f"route."
-            )
-    dropped = sorted(oracle_routes - go_routes)
-    if dropped:
+    undeclared = sorted(go_routes - declared)
+    if undeclared:
         problems.append(
-            f"oracle-only route(s) {dropped}: the Go server — the DEPLOYED pod — does "
-            f"not dispatch them."
+            f"UNDECLARED route(s) {undeclared}: the Go server dispatches them and no row "
+            f"names them. Adding a dispatch-table row is adding a public endpoint."
+        )
+    stale = sorted(declared - go_routes)
+    if stale:
+        problems.append(
+            f"STALE route(s) {stale}: a row names them and the Go server — the DEPLOYED "
+            f"pod — does not dispatch them."
         )
     return problems

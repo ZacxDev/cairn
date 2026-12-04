@@ -34,9 +34,9 @@ compares BYTES, which makes the pair two-sided:
   * CPython moves without regenerating ⇒ THIS goes red;
   * both move together ⇒ the regeneration shows as a reviewable diff.
 
-Same shape as `tests/test_citation_ids.py`'s drift guard and
-`tests/test_reader_fixtures.py`, and named here so nobody takes either half for the
-whole.
+Same shape as the drift guards the reader and citation fixtures had before the Python
+reader was retired (both are FROZEN now, because what they recorded no longer exists),
+and named here so nobody takes either half for the whole.
 
 ⚠ WHAT THIS DOES NOT SEE: it compares the generator's output against the committed
 file, so a defect in the ENUMERATION — a group that stopped yielding what it means to
