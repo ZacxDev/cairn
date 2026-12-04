@@ -151,28 +151,20 @@ func safeMemberName(name string) bool {
 // `fnmatch` reads an UNTERMINATED `[` as a literal character where `filepath.Match` refuses the
 // whole pattern. See `anchor.go` for the class.
 //
-// ⚠ AND THE PREFIX IS NOW LITERAL, WHICH IS A DECLARED DIVERGENCE RATHER THAN A SIDE EFFECT —
-// `tests/parity/README.md` residual 9. The name searched for is one this code CREATED, with
-// `os.MkdirTemp(parent, base+".new-")`, so a literal prefix is what it always meant and the
-// glob spelling was incidental on both clients. Measured, both directions: with a BALANCED
-// class in the cache's basename (`wid[ge]t`) `fnmatch` and `filepath.Match` AGREE — both read
-// `[ge]` as a character class, so both miss `wid[ge]t.old-…` and both would reap a
-// `widgt.old-…` belonging to a different cache. This client now does neither; the oracle still
-// does both. Narrow, in the safe direction, and the price of the fix above.
-//
-// ⚠ `[ge]` IS ONE MEMBER OF THE FAMILY AND NOT THE FAMILY: A `*` OR A `?` IN THE CACHE'S
-// BASENAME IS THE SAME DIVERGENCE IN THE SAME DIRECTION, and naming only the balanced class
-// read as though they were covered. MEASURED on CPython 3.12.14 over one directory holding
-// `wid*t.old-mine`, `wid?et.old-mine2`, `widget.old-sibling`, `widIt.old-sibling2` and
-// `widXet.old-other`: for a cache named `wid*t`, `Path.glob("wid*t.old-*")` and
-// `fnmatch("wid*t.old-*")` each return ALL FIVE, and for `wid?et` each returns the three whose
-// fourth character is anything at all; `strings.HasPrefix` returns exactly the one tree the
-// cache created, in both cases. So the oracle offers a SIBLING cache's staging trees for
-// removal and this client does not. ⚠ The direction is not identical to the `[ge]` case and the
-// difference is worth the clause: with a balanced class the oracle MISSES its own trees, while
-// with `*`/`?` it finds its own AND over-reaps its neighbours'. And unlike an UNTERMINATED `[`
-// there is no `ErrBadPattern` on either side to make it visible — it is the quiet arm of the
-// class `anchor.go`'s header names.
+// 🔴 THE PREFIX IS LITERAL, AND A GLOB WOULD BE WRONG IN BOTH DIRECTIONS. The name searched for
+// is one this code CREATED, with `os.MkdirTemp(parent, base+".new-")`, so a literal prefix is what
+// it always meant. The measurement that is a property of the MATCHERS (not of any client), kept
+// here because it is why a glob must not come back: with a BALANCED class in the cache's
+// basename (`wid[ge]t`) `fnmatch` and `filepath.Match` AGREE — both read `[ge]` as a character
+// class, so both MISS `wid[ge]t.old-…` and both would reap a `widgt.old-…` belonging to a
+// different cache; and with a `*` or `?` in the basename (measured on CPython 3.12.14 over one
+// directory holding `wid*t.old-mine`, `wid?et.old-mine2`, `widget.old-sibling`,
+// `widIt.old-sibling2`, `widXet.old-other`) `Path.glob("wid*t.old-*")`/`fnmatch` return ALL
+// FIVE, and for `wid?et` the three whose fourth character is anything — a glob finds its own
+// trees AND over-reaps its neighbours', with no `ErrBadPattern` to make it visible.
+// `strings.HasPrefix` returns exactly the one tree the cache created, in both cases. (This was
+// declared as a divergence from the retired Python client, which globbed; with that client gone
+// it is simply what the client does.)
 func ReapOrphans(cache string) int {
 	cutoff := time.Now().Add(-OrphanGraceSeconds * time.Second)
 	parent, name := filepath.Dir(cache), filepath.Base(cache)

@@ -81,33 +81,22 @@ REPO = Path(__file__).resolve().parents[1]
 CLAIM_SPELLINGS = (
     "one-instance host's bytes are unchanged",
     "byte-for-byte what it was",
-    "prints the SAME BYTES it always did",
     "renders exactly what this client has always rendered",
 )
+#: (A fourth, "prints the SAME BYTES it always did", was the retired Python client's spelling;
+#: it matched only sites deleted with that client, so the dead-spelling guard below retired it.)
 
 #: The files that carry the claim and its narrowing. A LEDGER, failing on
 #: GROW *or* SHRINK — GROW because a sixth site is one more place to keep true,
 #: SHRINK because a site that stopped matching has been reworded or deleted, and
 #: a reworded echo going quiet is the defect this replaces.
 EXPECTED_SITES = {
-    "cairn",
     "internal/client/instances.go",
     "internal/client/routes.go",
-    "lib/README.md",
-    "tests/parity/README.md",
-    # ⚠ THE SIXTH, AND THIS GUARD CAUGHT ITS OWN AUTHOR ADDING IT — minutes after
-    # the guard went green, in the same PR. `unchanged_output_capture.py` is the
-    # INSTRUMENT that measures the claim, and the same commit gave it a docstring
-    # section naming the claim it measures; the GROW arm fired and named the file.
-    # Admitted deliberately rather than reworded away: a reader asking "where is
-    # this claim written down" should find the harness that checks it. The episode
-    # is the argument for the ledger in one line — the count was five for about
-    # twenty minutes.
-    "tests/unchanged_output_capture.py",
-    # The two an audit found AFTER that, both phrased differently from birth and
-    # therefore invisible to the original pair of spellings. `state.go` reaches
-    # the set through the spelling it shares with `cairn`.
-    "tests/test_cairn_instances.py",
+    # Found by an audit, phrased differently from birth and therefore invisible to the original
+    # pair of spellings. (Five more sites — the Python client script, `lib/README.md`, the parity
+    # record, the byte-identity capture harness and the Python instances test — were deleted with
+    # the Python oracle; the SHRINK arm saw each go.)
     "internal/client/state.go",
 }
 
@@ -120,7 +109,7 @@ EXPECTED_SITES = {
 #: nothing — `claudedocs/` is deliberately out, being a record of rounds rather
 #: than a place the claim binds an edit.
 SEARCH_ROOTS = (
-    "cairn", "lib", "internal", "tests", "server", "cmd",
+    "internal", "tests", "server", "cmd",
     "README.md", "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "flake.nix",
 )
 

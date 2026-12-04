@@ -2,8 +2,7 @@
 """Decide whether a change is docs-only — the ONE place `ci.yml`'s path tiering lives.
 
 `.github/workflows/ci.yml` used to run every job on every event, so a commit touching only
-`claudedocs/` paid for the parity gate, the dual-run gate, every nix build and the browser
-walk. This module is the classifier the workflow's `changes` job runs; every gated job and
+`claudedocs/` paid for every gate, every nix build and the browser walk. This module is the classifier the workflow's `changes` job runs; every gated job and
 step reads its one output, `heavy`, and nothing else.
 
 🔴 TWO LANES, NOT MORE. An earlier form (PR #225 before its round-0 review) also had `nix`
@@ -24,7 +23,7 @@ a job whose `changes` dependency did not SUCCEED runs, and an output that is abs
 and `tests/test_ci_paths.py` pins both expressions as whole strings.
 
 🔴 ONLY `claudedocs/` IS DOCS. NOT `*.md`. `AGENTS.md` carries a byte budget a test
-enforces, `tests/parity/README.md` and `tests/conformance/README.md` are read by tests, and
+enforces, `tests/conformance/README.md` is read by tests, and
 README prose is pinned in several places — a `.md` suffix rule would put those changes in
 the lane that skips the gates reading them.
 
@@ -34,7 +33,7 @@ committed prose in a public repository); the pytest suite, because tests READ `c
 public-IP scan walks it); and the `go` job's `vet`/`test`, which are cheap and are the only
 Go tier left running — `internal/redact`'s live clean-damage sweep reads `claudedocs/`, though
 only behind its opt-in flag, so the default `go test` is NOT measured to read it. What it
-skips: `parity`, `dualrun`, `nix`, `uiaudit`, `uiaudit-touch`, `pgtest`, `mutants`,
+skips: `nix`, `uiaudit`, `uiaudit-touch`, `pgtest`, `mutants`,
 `mutants-aggregate`, and the `go` job's conformance and end-to-end steps.
 
 Usage (the workflow's form; the event fields arrive as environment variables):

@@ -1066,20 +1066,20 @@ jobs:
       # are the `mutants` job below, sharded, with `mutants-aggregate` checking the union. They
       # were this job's critical path; nothing in them depends on a step above.
 
-      # 🔴 THE LEDGERS THAT ARE BLIND TO A COMPILED CLIENT, AND THIS IS THE ONLY JOB THAT
-      # CAN READ THEM. `capability_ledger.cli_verbs_from_parser` asks the PYTHON argparse
-      # parser what subcommands it has, and `test_cairn_doctor.py` walks the `cairn`
-      # script's AST for its `EXIT_*` constants — neither has an equivalent for a binary.
-      # `tests/test_go_client_ledgers.py` reads both out of the RUNNING Go client, so it
-      # needs a Go toolchain and SKIPS in the `tests` job. A skip nobody counts is
-      # indistinguishable from a pass, which is why it is run explicitly here and why the
-      # step refuses on a skip rather than reading the exit code.
-      - name: the Go client's own verb and exit-code ledgers
+      # 🔴 THE PYTEST FILES THAT DRIVE A COMPILED BINARY, AND THIS IS THE ONLY JOB THAT CAN RUN
+      # THEM. `tests/test_go_client_ledgers.py` reads `cairn -verbs`/`-exit-codes` and
+      # `cairn-server -routes` out of the RUNNING binaries and compares them with the capability
+      # ledger; `tests/test_memeval_world.py`'s synthetic world answers its l0 arm with the real
+      # `cairn` client. Both need a Go toolchain and SKIP in the `tests` job. A skip nobody
+      # counts is indistinguishable from a pass, which is why they are run explicitly here and
+      # why the step refuses on a skip rather than reading the exit code. (Until the Python
+      # client was retired, the ledgers' other operand was that client's parser and AST.)
+      - name: the binaries' own ledgers, and the eval harness's synthetic world
         run: |
           set -o pipefail
           python3 -m pip install --quiet pytest
-          python3 -m pytest tests/test_go_client_ledgers.py -q -p no:randomly \
-            --junitxml=/tmp/ledgers.xml | tee /tmp/ledgers.txt
+          python3 -m pytest tests/test_go_client_ledgers.py tests/test_memeval_world.py \
+            -q -p no:randomly --junitxml=/tmp/ledgers.xml | tee /tmp/ledgers.txt
           python3 - <<'PY'
           import sys, xml.etree.ElementTree as ET
           t = ET.parse("/tmp/ledgers.xml").getroot()
@@ -1088,30 +1088,27 @@ jobs:
           skipped = sum(int(s.get("skipped", 0)) for s in suites)
           fail = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
           print(f"collected={ran} skipped={skipped} failed={fail}")
-          # 🔴 A SKIP HERE IS A REAL HOLE, NOT A DETAIL: these three tests are the ONLY
-          # thing that reads the Go client's tables, so a skipped one leaves the capability
-          # gate and the shared-exit-code ledger green over an unmeasured binary.
+          # 🔴 A SKIP HERE IS A REAL HOLE, NOT A DETAIL: these are the ONLY tests that read the
+          # binaries' tables, so a skipped one leaves the capability gate and the shared-exit-code
+          # ledger green over an unmeasured binary.
           if skipped:
-              print("REFUSING: a ledger test SKIPPED in the one job that can run it")
+              print("REFUSING: a binary-driven test SKIPPED in the one job that can run it")
               sys.exit(1)
-          # FOUR tests in that file now: the verb-set equality, the {0,9} intersection, the
-          # cross-client exit-code equality, and — added with the AGENTS.md weight work — the
-          # Go-ONLY ledger-flag set, which is the one thing that notices a third `-verbs`-shaped
-          # flag arriving. That last one is the gate over residual 7 in tests/parity/README.md, so
-          # it is exactly as load-bearing as the other three and belongs under the same floor.
-          # FIVE since the arcs/sessions S0 slice: the go-only ROUTE triangle (Go's
-          # `-routes` minus the oracle's tables == the declared go-only routes), the one
-          # place a Go-only route is checked against the running server binary.
-          if ran < 5:
-              print(f"REFUSING: collected {ran} < 5 — the ledger file narrowed")
+          # FOUR in the ledger file (the ledger-flag set, the verb set, the route triangle, the
+          # {0,9} exit-code intersection) and EIGHTEEN in the world file (seven tests over two
+          # runtimes, plus four that run once) — measured with `--collect-only`.
+          if ran < 22:
+              print(f"REFUSING: collected {ran} < 22 — a file narrowed")
               sys.exit(1)
           sys.exit(1 if fail else 0)
           PY
 
-      # 🔴 THE P1 GATE ITSELF: the conformance corpus, replayed against the Go
-      # server. At P1a it was expected to be PARTIAL — the `/recall` and `/search`
-      # rendering was P1b's — so this asserted a SPLIT. P1b landed the renderer and
-      # the split is gone, so the assertion is now zero failures of every kind.
+      # 🔴 THE CONFORMANCE GATE: the corpus — FROZEN at the retired Python oracle, plus the
+      # goldens recorded from the Go server since (`tests/conformance/README.md`) — replayed
+      # against the Go server built from this tree. At P1a it was expected to be PARTIAL, so
+      # this asserted a SPLIT; P1b landed the renderer and the assertion is zero failures of
+      # every kind. A tampered frozen golden is a `FAIL frozen-corpus` line, which counts as
+      # a failing case below.
       #
       # ⚠ THE PASS FLOOR STAYS, AND IT IS NOT REDUNDANT WITH "ZERO FAILURES". A run
       # that collected nothing has zero failures too; the floor is what tells a green
@@ -1138,25 +1135,25 @@ jobs:
           skips=$(grep -c '^SKIP ' /tmp/conformance.txt || true)
           echo "passes=$passes failing-cases=$cases failing-normalizations=$norms failing-relations=$relations skips=$skips"
 
-          # Measured at P1b: 116 PASS lines (cases and relations), 0 failing cases,
-          # 0 failing normalizations, 0 failing relations, 5 SKIP lines (4
-          # oracle-specific cases plus the one uniform-401 member that belongs to
-          # one of them). At P1a it was 94 / 22 / 44 / 0 / 5 — the 22 were every
-          # `/recall` and `/search` RENDERING case and the 44 were their two
-          # report-body normalizations, which cannot fire on a 501 body.
+          # Measured on the tree that retired the oracle: 211 PASS lines (cases, relations and
+          # the canary), 0 failing cases, 0 failing normalizations, 0 failing relations, 5 SKIP
+          # lines (4 frozen oracle-specific cases plus the one uniform-401 member that belongs
+          # to one of them). At P1b it was 116 PASS (the Go-recorded rows came later), and at
+          # P1a 94 / 22 / 44 / 0 / 5 — the 22 were every `/recall` and `/search` RENDERING case
+          # and the 44 were their two report-body normalizations, which cannot fire on a 501.
           #
           # ⚠ THE PREVIOUS VERSION OF THIS STEP ALSO CHECKED THAT EVERY FAILING LINE
           # NAMED A REPORT ROUTE, so a regression could not hide inside the expected
           # partial split. With the ceiling at zero that check is subsumed: there is no
           # allowed failure left for anything to hide among, which is why it is deleted
           # rather than kept as a second spelling of the same refusal.
-          if [ "$passes" -lt 116 ]; then
-            echo "REFUSING: $passes passes, and 116 were measured at P1b — the run got worse"
+          if [ "$passes" -lt 211 ]; then
+            echo "REFUSING: $passes passes, and 211 were measured — the run got worse"
             exit 1
           fi
           if [ "$cases" -ne 0 ] || [ "$norms" -ne 0 ] || [ "$relations" -ne 0 ]; then
             echo "REFUSING: $cases failing cases, $norms failing normalizations,"
-            echo "          $relations failing relations; P1b measured 0 of each"
+            echo "          $relations failing relations; 0 of each were measured"
             grep '^FAIL ' /tmp/conformance.txt
             exit 1
           fi
@@ -1168,6 +1165,38 @@ jobs:
           if [ "$skips" -ne 5 ]; then
             echo "REFUSING: $skips SKIP lines, and 5 were measured — a row stopped being compared"
             grep '^SKIP ' /tmp/conformance.txt
+            exit 1
+          fi
+
+      # 🔴 THE CONFORMANCE GATE'S NEGATIVE CONTROL, AGAINST THE REAL SERVER. Until the oracle was
+      # retired, `tests/test_conformance_suite.py` booted a deliberately MUTATED copy of it and
+      # required the suite to go red; there is no server left that a pytest tier without Go can
+      # boot. So this replays the corpus against the same Go server over a copy of the goldens
+      # with ONE Go-recorded golden's status changed (`sessions-authorized`: 200 -> 299), and
+      # requires EXACTLY that case to FAIL and nothing else — a comparator wired to nothing, or
+      # a run that compared nothing, cannot produce that. (A Go-recorded golden rather than a
+      # frozen one, so the frozen-corpus check does not fire instead and win the race.)
+      - name: the conformance corpus goes RED on one broken golden (negative control)
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.heavy != 'false' }}
+        run: |
+          set -o pipefail
+          broken=$(mktemp -d)
+          cp tests/conformance/golden/*.json "$broken/"
+          python3 - "$broken/sessions-authorized.json" <<'PY'
+          import json, sys
+          path = sys.argv[1]
+          rec = json.load(open(path))
+          assert rec["status"] == 200 and rec.get("recorded_from") == "cmd/cairn-server", rec["status"]
+          rec["status"] = 299
+          open(path, "w").write(json.dumps(rec, indent=2, ensure_ascii=False) + "\n")
+          PY
+          tests/conformance/run_go.sh --golden-dir "$broken" > /tmp/conformance-broken.txt 2>&1 || true
+          grep '^SUMMARY' /tmp/conformance-broken.txt
+          failing=$(grep '^FAIL ' /tmp/conformance-broken.txt | grep -vE '^FAIL (normalization|relation) ' || true)
+          echo "failing cases: ${failing:-<none>}"
+          if [ "$failing" != "FAIL sessions-authorized" ]; then
+            echo "REFUSING TO VOUCH: the broken golden did not fail exactly its own case, so a green"
+            echo "conformance run above is not evidence the comparator can go red."
             exit 1
           fi
 
@@ -1545,433 +1574,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 tests/routing_mutants.py --aggregate mutant-results --scope-from-event
 
-  # 🔴 THE P2 GATE, AND IT IS ITS OWN JOB FOR THE SAME REASON THE CORPUS IS: its verdict is
-  # readable on its own in the checks list, and a failure in either language can never mask it.
-  # It needs BOTH runtimes — the Python client is the oracle and the Go client is under test —
-  # so it is the one job that pins both pins.
-  parity:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.heavy != 'false') }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # 🔴 THE CONTROLS FIRST, AND BOTH OF THEM, BECAUSE A GREEN FROM THIS HARNESS IS
-      # INDISTINGUISHABLE FROM A HARNESS WIRED TO NOTHING UNTIL THEY HAVE BEEN WATCHED TO WORK.
-      # That is not cautionary: the first full run of this gate reported 72 PASS / 0 FAIL while
-      # every request was refused `401 status=no-client-ip`, no cache was ever written, and every
-      # report rendered `store-unreachable`. Two clients failing identically compare equal.
-      - name: prove the differ can go RED (stdout, stderr AND the exit code)
-        run: python3 tests/parity/harness.py --self-test
-
-      - name: prove the pre-flight REFUSES a pod that cannot answer
-        run: |
-          set +e
-          python3 tests/parity/harness.py --break-pod > /tmp/broken.txt 2>&1
-          rc=$?
-          set -e
-          cat /tmp/broken.txt
-          # exit 2 is "could not vouch", which is a DIFFERENT verdict from 1 ("a row differs").
-          if [ "$rc" -ne 2 ]; then
-            echo "REFUSING: a pod configured to refuse every direct request produced rc=$rc,"
-            echo "          not 2. The pre-flight is the only thing standing between this gate"
-            echo "          and a green computed over two identical failures."
-            exit 1
-          fi
-          grep -q 'REFUSING TO VOUCH' /tmp/broken.txt
-
-      - name: the parity gate
-        run: |
-          set -o pipefail
-          python3 tests/parity/harness.py | tee /tmp/parity.txt
-          passes=$(grep -c '^PASS ' /tmp/parity.txt || true)
-          fails=$(grep -c '^FAIL ' /tmp/parity.txt || true)
-          echo "passes=$passes failures=$fails"
-          # 138 PASS lines measured on this head: 134 cases plus FOUR structural checks —
-          # re-derived by RUNNING the harness on this tree and reading `grep -c '^PASS '`, never
-          # by arithmetic on the previous literal.
-          # ⚠ 136 -> 138 ON #266's AUDIT: two more `ledger-*` rows (output that LISTS other scopes
-          # records them — a scope-absent recall, a refused `validate --scope`).
-          # ⚠ 126 -> 136 WHEN S11's READ LEDGER LANDED: nine `ledger-*` rows (each also compares
-          # the two clients' ledger FILES) and a fourth structural check, `read-ledger-leak`,
-          # which counts ledger files a client wrote with a session id the harness exported into
-          # its OWN environment — `env_pin` must clear it. Its line is asserted below.
-          # ⚠ 127 -> 126 WHEN `recall-tag-repeated-is-AND` WAS DELETED: `--tag` became SCALAR on
-          # an operator decision, so the row comparing the two clients on a REPEATED flag has
-          # nothing left to measure — a repeated scalar flag is last-wins by the same
-          # construction every other value-bearing flag on both clients uses. The gap to the case
-          # count is still three, which is the check that nothing was miscounted: both numbers
-          # moved by the same one.
-          # ⚠ 117 -> 127 WHEN THE TEN `--tag` ROWS LANDED. The gap to the case count is unchanged
-          # at three, which is the check that nothing was miscounted: both numbers moved by the
-          # same ten.
-          # ⚠ 110 -> 117 WHEN THE SEVEN `--ref-to` ROWS LANDED. The gap to the case count is
-          # unchanged at three, which is the check that nothing was miscounted: both numbers
-          # moved by the same seven.
-          # ⚠ 111 -> 110 WHEN `validate-unreadable-cache-root` WAS REMOVED: ONE row, because
-          # `recall` and `search` never had one — they reach the cache-ROOT walk through
-          # `load_store`/`LoadStore` and already agreed, so rows on them would have been
-          # INVARIANT guards wearing a regression row's name. The wrap that row gated is gone
-          # with it, and the cache-root depth is declared open again in `tests/parity/README.md`
-          # row 4. FOUR rows remain in this family: a mode-000 ENTRY FILE and a mode-000 SCOPE
-          # DIRECTORY, under `validate` and under `recall`.
-          # ⚠ THIS LITERAL HAS BEEN STALE BEFORE, IN THE REASSURING DIRECTION: it sat at 106
-          # against a run producing 108, so deleting either of the two #111 rows left
-          # `passes=107 >= 106` green with no guard firing. The ledger that matters is the
-          # number, not the prose: run it and copy what it prints.
-          # ⚠ THE STALE COUNT BELOW IS KEPT AS THE RECORD OF WHAT MOVED, not as a claim about
-          # this head: the sentence "103 cases … The newest case is
-          # `validate-write-protocol-advisories`" was true two rounds ago.
-          # `cache-mtime-parity`, `orphan-reap-parity` and `nonregular-path-parity`. The
-          # last of those seeds a FIFO named `*.md` into a synced cache and runs both
-          # clients' `validate --no-sync` under a timeout: the world CANNOT carry a
-          # non-regular path (the pod tars it, and neither a fifo nor a device node
-          # survives that pipe), so no `Case` row can present the shape, and both clients
-          # wedged forever on it until the advisories were gated on the loader's own path
-          # classifier. The newest case is
-          # `validate-write-protocol-advisories`, a scope whose entries PARSE and still hold
-          # content no reader can reach — every other scope in the world parses cleanly, so
-          # both of `validate`'s advisories print their ZERO branch everywhere else and a
-          # client implementing neither would compare equal.
-          # It was 104 (102 cases) before that. 🔴 THE STRUCTURAL CHECK IS
-          # WHY THIS MOVED BY TWO WHILE ONLY ONE CASE LANDED: the reap returns a count no
-          # client prints, so it is unreachable from any stdout/stderr/exit row and has to be
-          # read off the filesystem. The one new case is
-          # `recall-focus-resolved-through-an-explicit-repo-PATH`, which hands `--repo` an
-          # ABSOLUTE path — the three focus rows beside it default it to `.`, so no world's
-          # glob metacharacter can reach the anchor through them.
-          # It was 102 (101 cases) before that, and 91 (90 cases) at `871e6ff`; the eleven rows
-          # added between those two are the
-          # `routes` verb, which the verb ledger requires a case for, `exit 11`, which the
-          # exit-code ledger requires a row to reach, TWO MULTI-INSTANCE rows that stand up
-          # a second pod — the shape every other row is blind to by construction, and the one
-          # that catches a client reading every instance from the DEFAULT instance's config —
-          # a routed `put` at a NON-DEFAULT alias (until it landed both `<MULTICFG>` rows were
-          # `routes --check`, so the routed WRITE path had no cross-client byte comparison at
-          # all), three routed READS, and a routed `validate` whose COUNT caught a defect in the
-          # ORACLE.
-          # ⚠ THE FLOOR IS NOT REDUNDANT WITH "ZERO FAILURES". A run that compared nothing has
-          # zero failures too; the floor is what tells a green gate from an absent one.
-          # 🔴 AND IT IS RAISED WITH EVERY ROW THAT LANDS. It sat at 98 for four rows after the
-          # rows were added, which is a floor that cannot see the four newest disappear.
-          if [ "$passes" -lt 138 ]; then
-            echo "REFUSING: $passes passes, and 138 were measured — the gate got smaller"
-            exit 1
-          fi
-          if [ "$fails" -ne 0 ]; then
-            echo "REFUSING: $fails failing row(s)"
-            exit 1
-          fi
-          # …and the harness's own FIVE in-run content controls, read rather than assumed —
-          # over SIX printed fields, which is not a miscount: see the next paragraph.
-          # ⚠ FOUR -> FIVE WITH THE `--tag` ROWS, AND THE "PAIR" CLAIM THAT STOOD HERE WAS
-          # BACKWARDS ABOUT ITS OWN MEASUREMENT. It read "a PAIR because one cannot do the job";
-          # the cited measurement — stripping the tags out of `tests/parity/world.py` leaves 126
-          # PASS / 0 failures, `tag-narrowing=True`, `tag-match=False`, rc 2, re-measured on this
-          # tree rather than carried forward (127 PASS when the corpus was 124 cases) — says the
-          # opposite:
-          # `tag-match` ALONE does the job and `tag-narrowing` is the half that cannot. The two
-          # are not independent either: the harness can only set `tag-match` inside the block
-          # `tag-narrowing` opens, so `tag-match ⟹ tag-narrowing` and a conjunction over both is
-          # `tag-match`. The floor term is therefore `tag-match`, and the vacuity it closes is
-          # the one the `--ref-to` rows shipped with until a fixture was planted.
-          # ⚠ `tag-narrowing` IS STILL PRINTED AND STILL NAMED IN THE ANCHOR BELOW, which is why
-          # this grep matches six fields for five controls: it separates "the line was never
-          # rendered" from "rendered at 0" for whoever reads the run, and the test named below
-          # requires every field the harness prints to be named here.
-          # 🔴 ALL SIX FIELDS ARE NAMED, AND THE ANCHOR IS WHY THAT MATTERS. A prefix match
-          # says nothing about the fields AFTER the ones it spells, so a short anchor reads as
-          # coverage of the whole line while checking only its head.
-          # 🔴 IT HAS GONE STALE THAT WAY TWICE, WHICH IS WHY A TEST NOW OWNS THE AGREEMENT
-          # RATHER THAN THIS COMMENT: `tests/test_parity_harness.py::test_the_CI_content_floor_
-          # grep_names_EVERY_field_the_harness_prints` derives the field names from the
-          # harness's own `CONTENT-FLOOR` f-string and fails in BOTH directions — a field the
-          # harness prints and this grep does not name, AND a field named here the harness no
-          # longer prints. That second direction is what forced this line to shrink when the
-          # `unreadable-cache-root` sentinel was deleted with its row. Re-derive rather than
-          # trusting this comment: `grep -n 'CONTENT-FLOOR' tests/parity/harness.py`.
-          # ⚠ IN BOTH STALE ROUNDS THE MISSING SENTINELS WERE STILL ENFORCED — the harness
-          # refuses to vouch and exits 2, which `set -o pipefail` above turns into a failed
-          # step — so each was a coverage-WORDING gap rather than a hole. Widened anyway: a
-          # check whose comment overstates it is what stops the next reader looking.
-          # ⚠ THE TRAILING `mtime-files=…` FIELDS ARE DELIBERATELY NOT MATCHED: they carry a
-          # measured number, not a verdict, so spelling them here would make this line red on
-          # every corpus change.
-          grep -q '^CONTENT-FLOOR live-banner=True rendered-digest=True unreadable-entry=True unreadable-scope-dir=True tag-narrowing=True tag-match=True req-open=True' /tmp/parity.txt
-          grep -q 'dead-normalizations=0' /tmp/parity.txt
-          # 🔴 THE READ LEDGER (S11): all eleven `ledger-*` rows ran, the oracle wrote at least ONE
-          # record across them (a TOTAL, not per row — two clients that both write nothing agree on
-          # every ledger row, and this is the floor against that; a single row writing nothing is
-          # seen only by its own comparison, e.g. `ledger-sync-records-nothing` is MEANT to), and NO
-          # client wrote a ledger with the session id exported into the harness's environment.
-          grep -Eq '^READ-LEDGER rows=11 oracle-records=[1-9][0-9]* leak-files=0$' /tmp/parity.txt
-
-  # 🔴 P1's LAST STEP, AND IT IS ITS OWN JOB FOR THE SAME REASON THE CORPUS AND THE PARITY
-  # GATE ARE: its verdict is readable on its own in the checks list, and a failure in either
-  # language can never mask it. It needs BOTH runtimes — the Python server is the oracle and
-  # the Go one is under test — so it pins both pins.
-  #
-  # 🔴 IT RUNS MODE 2 ONLY, AND THAT IS NOT A SHORTCUT. Mode 1 is pointed at an operator's
-  # real store, and this repository is PUBLIC: mode 1's per-target lines name that
-  # operator's scopes, so its output belongs nowhere near a CI log. Mode 2's generated store
-  # is synthetic by construction. `tests/dualrun/README.md` states what mode 2 can and
-  # cannot stand in for; CI can only ever run the synthetic one.
-  dualrun:
-    runs-on: ubuntu-latest
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.heavy != 'false') }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      # 🔴 THE CONTROLS FIRST, ALL THREE, BECAUSE TWO SERVERS FAILING IDENTICALLY COMPARE
-      # EQUAL AND THIS GATE'S WHOLE OUTPUT IS AN EQUALITY. The P2 parity gate's first full
-      # run reported 72 PASS / 0 FAIL while every request was refused; there is no reason
-      # this shape would be safer.
-      - name: prove every ARM can go RED (each mutant on the comparison it names)
-        run: python3 tests/dualrun/harness.py --self-test
-
-      - name: prove the PRE-FLIGHT refuses two servers that both answer nothing
-        run: |
-          set +e
-          python3 tests/dualrun/harness.py --break-both > /tmp/dualrun-broken.txt 2>&1
-          rc=$?
-          set -e
-          cat /tmp/dualrun-broken.txt
-          # exit 2 is "could not vouch", which is a DIFFERENT verdict from 1 ("a target
-          # differs"). A 1 here would mean the gate had reported a comparison result over a
-          # run in which nothing was comparable.
-          if [ "$rc" -ne 2 ]; then
-            echo "REFUSING: two servers configured to refuse every direct request produced"
-            echo "          rc=$rc, not 2. The pre-flight is the only thing standing between"
-            echo "          this gate and a green computed over two identical failures."
-            exit 1
-          fi
-          grep -q 'REFUSING TO VOUCH' /tmp/dualrun-broken.txt
-
-      # 🔴 THE POSITIVE CONTROL, AND IT IS A DIFFERENT CLAIM FROM THE OTHER TWO. They prove
-      # the gate can go red; this proves the COUNT is counting the store. A harness
-      # enumerating a hardcoded list would print the same reassuring number over an empty one.
-      - name: prove the comparison count MOVES when the store grows
-        run: python3 tests/dualrun/harness.py --positive-control
-
-      - name: the dual-run gate
-        run: |
-          # 🔴 `set -euo pipefail` EXPLICITLY, AND NOT BECAUSE OF A STYLE PREFERENCE. The
-          # runner's default shell already carries `-e`, so a step can look correct while
-          # depending on it — and a block whose verdict depends on the RUNNER's flags is one
-          # whose verdict cannot be reproduced by running the same lines locally. MEASURED:
-          # this block was first written with its `python3 - <<'PY'` check in the MIDDLE,
-          # where the heredoc's `sys.exit(1)` is swallowed by the commands after it, and
-          # under `bash -c` (no `-e`) it printed `REFUSING: 1 difference(s)` and exited 0.
-          # Every assertion is now ordered so the exit status cannot be lost, and the
-          # deciding check is LAST.
-          set -euo pipefail
-          python3 tests/dualrun/harness.py | tee /tmp/dualrun.txt
-          passes=$(grep -c '^PASS ' /tmp/dualrun.txt || true)
-          fails=$(grep -c '^FAIL ' /tmp/dualrun.txt || true)
-          echo "passes=$passes failures=$fails"
-          # ⚠ 478 -> 467 WHEN THE ELEVEN `tag-repeated` TARGETS WENT WITH THE REPEATABILITY:
-          # `?tag=` became SCALAR on an operator decision, so the one target per scope that sent
-          # it twice is gone — ONE per scope over nine wide scopes and two narrow ones. The gap
-          # to the target count is still two, which is the check that nothing was miscounted:
-          # both numbers moved by the same eleven.
-          # ⚠ 412 -> 478 WITH THE SIXTY-SIX `?tag=` TARGETS, and the gap to the target count is
-          # unchanged at two — which is the check that nothing was miscounted: both numbers moved
-          # by the same sixty-six.
-          # 467 PASS lines measured on this branch: 465 targets plus the audit-stream and
-          # process-stream arms. ⚠ THE FLOOR IS NOT REDUNDANT WITH "ZERO FAILURES" — a run
-          # that compared nothing has zero failures too, which is the whole reason the
-          # summary reports a PAIR.
-          if [ "$passes" -lt 467 ]; then
-            echo "REFUSING: $passes passes, and 467 were measured — the gate got smaller"
-            exit 1
-          fi
-          if [ "$fails" -ne 0 ]; then
-            echo "REFUSING: $fails differing target(s)"
-            grep '^FAIL ' /tmp/dualrun.txt
-            exit 1
-          fi
-          # Every declared licence to differ must have FIRED. One that matched nothing is
-          # either dead, or a difference that has been closed, or a pattern that stopped
-          # matching and is now hiding a real difference.
-          for name in date-header snapshot-gzip-envelope json-decoder-diagnostic \
-                      audit-timestamp-instant listen-port; do
-            grep -q "^DIFFERENCE $name " /tmp/dualrun.txt || {
-              echo "REFUSING: the declared licence '$name' did not fire"; exit 1; }
-          done
-          # …and the two arms no other gate in this repository reads at all. PRESENCE here;
-          # their COUNTS are floored in the block below, where a refusal can name a number.
-          grep -q '^PASS audit-stream' /tmp/dualrun.txt
-          grep -q '^PASS process-stream' /tmp/dualrun.txt
-          # 🔴 LAST, SO ITS EXIT STATUS IS THE STEP'S. The in-run numbers, read rather than
-          # assumed — the comparison floor is what makes `differences=0` mean something.
-          python3 - <<'PY'
-          import re, sys
-          text = open("/tmp/dualrun.txt").read()
-          m = re.search(r"^SUMMARY targets=(\d+) comparisons=(\d+) differences=(\d+) "
-                        r"entries=(\d+)$", text, re.M)
-          if not m:
-              print("REFUSING: no SUMMARY line — the run did not finish")
-              sys.exit(1)
-          targets, comparisons, differences, entries = (int(g) for g in m.groups())
-          # 🔴 THE TWO ARMS THAT PRINT THEIR OWN COUNT, READ AS NUMBERS AND NOT ONLY AS
-          # PRESENCE. `comparisons` above is a SUM over four arms and only these two publish a
-          # subtotal, so without these the total is the only floor and a move in it cannot be
-          # attributed to an arm — see the paragraph before `problems` for what that costs and
-          # what it still cannot buy. A FAIL arm prints no PASS line at all, so an absent match
-          # is a refusal rather than a zero.
-          arms = {}
-          for arm in ("audit-stream", "process-stream"):
-              a = re.search(rf"^PASS {arm} \((\d+) lines compared", text, re.M)
-              if not a:
-                  print(f"REFUSING: no `PASS {arm} (<n> lines compared` line — that arm "
-                        f"either failed or stopped reporting its own count")
-                  sys.exit(1)
-              arms[arm] = int(a.group(1))
-          print(f"targets={targets} comparisons={comparisons} "
-                f"differences={differences} entries={entries} "
-                f"audit-stream={arms['audit-stream']} "
-                f"process-stream={arms['process-stream']}")
-          # Measured on this branch: 465 / 1913 / 0 / 119. Floors rather than equalities, so
-          # ADDING a target is not a red gate; a NARROWING is.
-          #
-          # ⚠ 476 -> 465 AND 1958 -> 1913 WHEN `tag-repeated` WAS DELETED, and every part of the
-          # comparisons move is attributed by the same arithmetic the paragraph below demands,
-          # against the numbers the run PRINTS: 11 targets x 3 compared fields = 33, the audit
-          # stream -11 (491 -> 480, one line per target), and the process stream -1 (28 -> 27).
-          # 33 + 11 + 1 = 45, and 1958 - 45 = 1913. `entries` is unchanged at 119 because the tag
-          # arm adds no per-entry comparison.
-          #
-          # 🔴 THE PROCESS-STREAM -1 IS THE ORDERING PROOF READ BACKWARDS, AND IT IS WHY THIS IS
-          # -1 RATHER THAN -11. `_exit_for` writes its stderr sentence only for an UNREADABLE
-          # status, so the tag arm's process-stream lines were the FIVE non-malformed tag targets
-          # on `epsilon-rubble` — the scope whose every file is malformed — and deleting one
-          # target removes one of those five. Every `tag-repeated` target on any OTHER scope
-          # contributed nothing to that stream.
-          #
-          # ⚠ 410 -> 476 WHEN THE `?tag=` SWEEP LANDED: SIX targets per scope over nine wide
-          # scopes and two narrow ones, so SIXTY-SIX — counted as `PASS tag…` / `PASS search-tag…`
-          # lines in the run, not inferred. FIVE per scope now, and the paragraph above is the
-          # head this step's literals are set from. `entries` is unchanged at 119 because the tag
-          # arm adds no per-entry comparison, exactly as the ref-to arm did not.
-          #
-          # 🔴 AND EVERY PART OF THE COMPARISONS MOVE IS ATTRIBUTED BY MEASUREMENT, WHICH IS THE
-          # DISCIPLINE THE PARAGRAPH BELOW EXISTS FOR. 1689 -> 1958 is +269, and it closes
-          # exactly: 66 new targets x 3 compared fields = 198, the audit stream +66 (one line per
-          # new target, 425 -> 491), the process stream +5 (23 -> 28), and the per-scope ref-set
-          # arm unchanged at 11. 198 + 66 + 5 = 269.
-          #
-          # 🔴 THE PROCESS-STREAM +5 IS THE ONE THAT NEEDED MEASURING RATHER THAN ARITHMETIC, AND
-          # ITS MECHANISM IS ITSELF THE ORDERING PROOF. `_exit_for` writes its stderr sentence
-          # only for an UNREADABLE status, so the five lines are the five non-malformed tag
-          # targets on `epsilon-rubble` — the scope whose every file is malformed. They answer
-          # `scope-unreadable`/`search-unreadable` BECAUSE that discriminator runs BEFORE the tag
-          # filter, which is the placement the whole feature is built on; `tag-malformed` on the
-          # same scope adds NOTHING, because a 400 is answered before any report exists.
-          # Measured with `--only`: `tag-hit:wide-writer:epsilon-rubble` prints a 4-line process
-          # stream against a 3-line baseline, `tag-malformed` on the same scope prints 3, and
-          # `search-tag` on every other scope answers `search-no-match` and prints 3.
-          #
-          # ⚠ 366 -> 410 WHEN THE `?ref-to=` SWEEP LANDED: FOUR targets per scope over nine
-          # wide scopes and two narrow ones, so FORTY-FOUR — counted as `PASS ref-to…` /
-          # `PASS search-ref-to…` lines in the run, not inferred. Comparisons 1510 -> 1690 at
-          # that point, 1689 now — the paragraph after next says why, and it is not a loss;
-          # `entries` is unchanged at 119 because the ref-to arm adds no per-entry comparison.
-          #
-          # 🔴 AND THE LITERALS THIS REPLACED WERE ALREADY STALE BEFORE THAT SWEEP, WHICH IS
-          # WHY THE ARITHMETIC DOES NOT CLOSE ON THE OLD NUMBERS. They read 361 / 1489 / 363
-          # against a tree that measured 366 / 1510 / 368 — five targets, twenty-one
-          # comparisons and five PASS lines of drift already present, MEASURED by running this
-          # harness at `021be7a` rather than derived. A difference computed against a stale
-          # floor attributes that drift to whatever change happens to be in flight (here it
-          # read as "the sweep added 49"), which is how a floor silently loosens twice over.
-          # Re-derive a floor by RUNNING the harness, never by subtracting from the literal
-          # above it.
-          #
-          # 🔴 1690 -> 1689 IS A STATUS CHANGE, NOT A NARROWING, AND THE *ARM* IS WHAT SAYS SO.
-          # This total is the sum of FOUR arms and exactly one of them moved. Measured by
-          # instrumenting `compare`, `compare_audit` and `compare_process_stream` at both heads
-          # over the same generated store (seed and scale unchanged), not derived:
-          #
-          #   arm                                     parent   head
-          #   per-target status + headers + body        1230    1230   (410 targets x 3, all)
-          #   one ref-set comparison per scope            11      11
-          #   audit stream, line for line                425     425
-          #   process stream — the servers' STDERR        24      23   <- the entire delta
-          #
-          # What left the process stream is a diagnostic that was FALSE, and BOTH servers
-          # stopped writing it: `subsystem-recall: search-unreadable: all 2 entry files under
-          # `delta-mixed/` are MALFORMED — nothing could be read …`, written for the target
-          # `search-ref-to:wide-writer:delta-mixed`. `genstore.py` gives that scope TWO READABLE
-          # entries beside two malformed ones, so "nothing could be read" was a lie about it —
-          # the `?ref-to=` filter had skipped the readable pair upstream of the counter the
-          # status was selected on. A filter-driven zero now answers `search-no-match`, and
-          # `_exit_for` writes a stderr line only for an UNREADABLE status, so there is one
-          # fewer line IN EXISTENCE to compare. Isolated with
-          # `--only search-ref-to:wide-writer:delta-mixed`: process stream 4 lines at the
-          # parent and 3 at the head, that target's own three comparisons unchanged, PASS on
-          # both. Its status, headers and body are all still compared, so nothing about the
-          # response went unmeasured — and the exit code the status carries (3 -> 0) is one of
-          # the header fields being compared, not a field that disappeared.
-          #
-          # 🔴 HENCE WHAT THIS NUMBER IS AND IS NOT, AND THE FIRST DRAFT OF THIS PARAGRAPH WAS
-          # WRONG IN THE REASSURING DIRECTION. It aggregates a count of the two servers' STDERR
-          # LINES alongside the per-response field sets, so removing an operator diagnostic
-          # lowers it while every response is compared exactly as before. It said a response
-          # that lost a compared field "would lower it by the same 1", making the two
-          # "indistinguishable in the TOTAL". 🔴 MEASURED FALSE, AND WORSE THAN
-          # INDISTINGUISHABLE — INVISIBLE: `comparisons` is incremented at exactly THREE sites
-          # in `compare()` (status, the WHOLE header tuple, body), each unconditional before
-          # every return, so the count does not depend on how many header FIELDS the header
-          # comparison covers. Dropping `X-Store-Exit` from the compared set leaves
-          # comparisons=1689, 412 passes and differences=0 all UNCHANGED and this block exits
-          # 0. (The field IS compared today: forcing the Go server to emit `Exit + 7` yields
-          # `FAIL … header X-Store-Exit: '0' vs '7'`.) So no number here can refuse a narrowing
-          # INSIDE the header tuple — what refuses one is the per-field `FAIL header <name>`
-          # line and `internal/api`'s own tests, and ⚠ do NOT close the gap by counting
-          # per-field in `compare()`: that re-bases every floor above.
-          #
-          # 🔴 WHAT THE TWO ARM FLOORS BELOW DO BUY IS ATTRIBUTION, WHICH IS THE PART THAT WAS
-          # PROSE. "Attribute any move by measuring the ARMS" was an instruction to a human; the
-          # audit and process streams are the only arms that publish their own subtotal, so
-          # flooring those two makes a -1 in either one refuse under its OWN name, and a -1 that
-          # trips the total while both arms hold is thereby located in the per-target or ref-set
-          # arms. Measured on this branch: 480 and 27, the same run the 1913 came from. It does
-          # NOT close the invisible case above, and it does not floor the two arms that print no
-          # count — a floor re-derived without running the harness is a floor whose reason is a
-          # guess.
-          problems = []
-          if targets < 465:
-              problems.append(f"targets {targets} < 465")
-          if comparisons < 1913:
-              problems.append(f"comparisons {comparisons} < 1913")
-          if arms["audit-stream"] < 480:
-              problems.append(f"audit-stream arm {arms['audit-stream']} < 480")
-          if arms["process-stream"] < 27:
-              problems.append(f"process-stream arm {arms['process-stream']} < 27")
-          if entries < 119:
-              problems.append(f"per-entry comparisons {entries} < 119")
-          if differences:
-              problems.append(f"{differences} difference(s)")
-          if problems:
-              print("REFUSING: " + "; ".join(problems))
-              sys.exit(1)
-          PY
-
   # 🔴 A FLAKE NOBODY BUILDS IS DECORATION, AND ITS ROT IS SILENT. `flake.nix`
   # is what a consumer pins — alpha-toolkit is the first — so a break here does not
   # surface in this repo at all: it surfaces in someone else's `home-manager
@@ -1980,10 +1582,10 @@ jobs:
   # rather than a claim.
   #
   # Its own verdict is trustworthy for the same reason the suite's is: the
-  # things being built REFUSE rather than warn. `packages.cairn` runs an
-  # `installCheckPhase` that dies if the packaged client cannot import its own
-  # `lib/`, and `checks.client-resolves-its-lib` runs a real subcommand and
-  # fails on an ImportError. Neither can pass by doing nothing.
+  # things being built REFUSE rather than warn — every Go package depends on its
+  # module's test run, and every `checks.*` below asserts a non-empty answer.
+  # (The retired Python client's package and its `client-resolves-its-lib`
+  # check were built here until that client was deleted.)
   nix:
     runs-on: ubuntu-latest
     needs: changes
@@ -2000,20 +1602,6 @@ jobs:
       # can report a failure that a sequential run of the SAME tree does not
       # reproduce. Separate steps also mean the checks list says WHICH output
       # broke instead of "the nix job is red".
-      - name: the client package builds, and can import its own lib/
-        run: nix build .#packages.x86_64-linux.cairn --no-link --print-build-logs
-
-      - name: the packaged client runs a real subcommand from /nix/store
-        run: nix build .#checks.x86_64-linux.client-resolves-its-lib --no-link --print-build-logs
-
-      # The image is built because it is what a deployment consumes, and
-      # because a break in it is otherwise found only by whoever next tries to
-      # ship the pod — which may be months later and someone else's problem.
-      # This asserts it BUILDS; that it RUNS is not asserted here, and saying
-      # so is the point: a green here is not a claim about a working pod.
-      - name: the server image builds
-        run: nix build .#packages.x86_64-linux.server-image --no-link --print-build-logs
-
       # 🔴 EACH GO MODULE'S SUITE RUNS ONCE IN THIS JOB, HERE, UNDER THE PINNED TOOLCHAIN — a
       # second, independent reading of the `go` job's verdict (the `setup-go` toolchain, no
       # sandbox). Every Go package below DEPENDS on its module's entry, so none of them can build
@@ -2025,8 +1613,9 @@ jobs:
       - name: the plugins module's suite passes under the pinned toolchain (once, for both plugins)
         run: nix build .#checks.x86_64-linux.plugins-module-tests --no-link --print-build-logs
 
-      # 🔴 THE GO POD'S IMAGE IS BUILT HERE FOR THE REASON THE PYTHON ONE ABOVE IS, AND
-      # ONE MORE. `tests/test_flake_go_image_runtime_contract.py` is a STRUCTURAL check on
+      # 🔴 THE POD'S IMAGE IS BUILT HERE because it is what a deployment consumes, and a break
+      # in it is otherwise found only by whoever next tries to ship the pod — AND because
+      # `tests/test_flake_go_image_runtime_contract.py` is a STRUCTURAL check on
       # `flake.nix` — it reads the declaration and is blind to layer contents by
       # construction — so nothing in the `tests` job can tell a declaration that builds
       # from one that does not. This step is that half. It asserts it BUILDS; that it
