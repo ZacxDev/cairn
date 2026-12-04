@@ -3,7 +3,7 @@
 An ARM is a set of memory tools handed to the answering model:
 
   l0      the curated store: `cairn recall | search | ls-entries`, read offline (`--no-sync`)
-  l2      the raw event log through cairn: its `log` verbs (list | search | read)
+  l2      the raw event log through cairn: its `log` verbs (list | search | read | query)
   both    l0 + l2
   memlog  an EXTERNAL raw-log reader (`memlog list | search | read | query`), kept as the
           baseline the l2 arm is compared against; not part of cairn
@@ -32,7 +32,7 @@ ARMS = ("l0", "l2", "both", "memlog", "none")
 
 #: arm -> {tool: verbs}. `log` is the l2 surface, reached as cairn's `log <verb>`.
 L0_VERBS = ("recall", "search", "ls-entries")
-LOG_VERBS = ("list", "search", "read")
+LOG_VERBS = ("list", "search", "read", "query")
 MEMLOG_VERBS = ("list", "search", "read", "query")
 
 #: The arms that show the model raw transcript text.
@@ -68,7 +68,15 @@ LOG_TOOL = (
     "sessions; \"cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX] [--session ID] "
     "[--limit N]\" is a full-text search whose hits read `<session> #<seq>  <ts>  <role>/<kind>  "
     "cwd=<cwd>` followed by a snippet; \"cairn log read SESSION --from SEQ [--to SEQ]\" or "
-    "\"cairn log read SESSION --around SEQ [--context N]\" prints the verbatim events.\n")
+    "\"cairn log read SESSION --around SEQ [--context N]\" prints the verbatim events; \"cairn log query "
+    "\\\"SELECT ...\\\" [--limit N]\" runs ONE read-only SELECT (default 100 rows, at most 1000; a 5 s "
+    "statement timeout, so filter by time or session before scanning text) over two views of your own "
+    "sessions: log_sessions(session, host, runtime, cwd, first_prompt, first_at, last_at) and "
+    "log_units(session, stream, seq, unit, at, class, tool_name, call_id, text, text_bytes, tsv_en), where "
+    "class is one of human-text, assistant-text, agent-prompt, tool-call, tool-result, stream is \"main\" or "
+    "a subagent's, seq is the number \"cairn log read\" takes, and tsv_en is a tsvector for "
+    "tsv_en @@ websearch_to_tsquery('english', ...). query is NOT scoped to a repo: log_units has no cwd, so to "
+    "narrow to a repo join log_sessions on session and filter on its cwd.\n")
 MEMLOG_TOOL = (
     "You can run one reader in a shell: `memlog`, a raw log of every event of every past session. "
     "Verbs: `memlog list [--since DATE] [--until DATE] [--cwd TEXT] [--prompt TEXT]` lists sessions; "

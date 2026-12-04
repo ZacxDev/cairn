@@ -9,7 +9,7 @@ grades the answers with a validated judge, and turns the grades into a gate.
 | arm | tools the model may run |
 |---|---|
 | `l0` | the curated store: `cairn recall \| search \| ls-entries`, offline (`--no-sync` forced) |
-| `l2` | the raw event log through cairn: its `log` verbs, `list \| search \| read` |
+| `l2` | the raw event log through cairn: its `log` verbs, `list \| search \| read \| query` (read-only SQL over the `log_sessions` / `log_units` views) |
 | `both` | `l0` + `l2` |
 | `memlog` | an EXTERNAL raw-log reader (`memlog list \| search \| read \| query`) — the baseline `l2` is compared against, not part of cairn |
 | `none` | no tools — the negative control. **It must score exactly 0.** |
