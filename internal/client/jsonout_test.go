@@ -278,6 +278,78 @@ func TestValidateFileTakesTheScopeFromItsDirectory(t *testing.T) {
 	}
 }
 
+// F1: `validate --file` vs the write path. Every expectation below was MEASURED against the
+// real pod (`cairn-server` + `cairn create`, this branch, 2026-12-03) before it was written:
+//
+//	file           --ref        validate(no ref)  validate(--ref)  create --ref
+//	draft.md       widget-api   5                 0                0 (201)
+//	widget-api.md  other        0                 5                6 [entry-shape]
+//	x.runbook.md   x            5                 0                0 (201)
+//	x.process.md   x.process    0                 2                6 [bad-request] invalid path component
+//	big.md (>1MiB) widget-big   5                 5                6 [bad-request] unreadable request body
+func TestValidateFileWithRefJudgesUnderTheFilenameCreateUses(t *testing.T) {
+	ledgerHost(t)
+	body := strings.Replace(widgetEntry, "scope: beta-notes\n", "", 1)
+	rows := []struct {
+		file, ref      string
+		noRef, withRef int
+	}{
+		{"draft.md", "widget-api", ExitCorrupt, ExitOK},
+		{"widget-api.md", "other", ExitOK, ExitCorrupt},
+	}
+	for _, r := range rows {
+		p := draft(t, "beta-notes", r.file, body)
+		if code, _, stderr := runCLI(t, "validate", "--file", p); code != r.noRef {
+			t.Errorf("%s without --ref: exit %d, want %d\n%s", r.file, code, r.noRef, stderr)
+		}
+		if code, _, stderr := runCLI(t, "validate", "--file", p, "--ref", r.ref); code != r.withRef {
+			t.Errorf("%s --ref %s: exit %d, want %d\n%s", r.file, r.ref, code, r.withRef, stderr)
+		}
+	}
+}
+
+func TestValidateFileWithRefOnAKindQualifiedDraftName(t *testing.T) {
+	ledgerHost(t)
+	body := strings.Replace(strings.Replace(widgetEntry, "service: widget-api", "service: x", 1), "aliases: [gizmo]\n", "", 1)
+	p := draft(t, "beta-notes", "x.runbook.md", body)
+	if code, _, _ := runCLI(t, "validate", "--file", p); code != ExitCorrupt {
+		t.Errorf("x.runbook.md without --ref: exit %d, want %d (`runbook` is not a kind)", code, ExitCorrupt)
+	}
+	if code, _, stderr := runCLI(t, "validate", "--file", p, "--ref", "x"); code != ExitOK {
+		t.Errorf("x.runbook.md --ref x: exit %d, want 0 (create --ref x accepts it)\n%s", code, stderr)
+	}
+	// A dotted ref is not a path component the pod accepts: it refuses before the body.
+	code, stdout, stderr := runCLI(t, "validate", "--file", p, "--ref", "x.runbook")
+	if code != ExitUsage || stdout != "" || !strings.Contains(stderr, "not a path component") {
+		t.Errorf("--ref x.runbook: exit %d stdout %q stderr %q; want 2 naming the path component", code, stdout, stderr)
+	}
+}
+
+func TestValidateFileRefusesABodyOverTheStoresCapInBothModes(t *testing.T) {
+	ledgerHost(t)
+	big := widgetEntry + "- 2000-01-03: " + strings.Repeat("z", 1<<20) + "\n"
+	p := draft(t, "beta-notes", "widget-api.md", big)
+	for _, argv := range [][]string{{"validate", "--file", p}, {"validate", "--file", p, "--ref", "widget-api"}} {
+		code, _, stderr := runCLI(t, argv...)
+		if code != ExitCorrupt || !strings.Contains(stderr, "1048576-byte body") {
+			t.Errorf("%v: exit %d stderr %q; want 5 naming the cap", argv, code, stderr)
+		}
+	}
+	// The boundary itself: a body of exactly the cap is not refused for its size.
+	exact := widgetEntry + strings.Repeat("\n", (1<<20)-len(widgetEntry))
+	q := draft(t, "beta-notes", "widget-api.md", exact)
+	if _, _, stderr := runCLI(t, "validate", "--file", q); strings.Contains(stderr, "byte body") {
+		t.Errorf("a body of exactly the cap was refused for its size: %s", stderr)
+	}
+}
+
+func TestValidateRefWithoutFileIsAUsageError(t *testing.T) {
+	ledgerHost(t)
+	if code, _, _ := runCLI(t, "validate", "--no-sync", "--scope", "beta-notes", "--ref", "x"); code != ExitUsage {
+		t.Fatalf("exit %d, want 2", code)
+	}
+}
+
 // ---------------------------------------------------------------- B3: associate
 
 func pathList(t *testing.T, lines ...string) string {
@@ -291,7 +363,8 @@ func pathList(t *testing.T, lines ...string) string {
 
 var associateKeys = []string{
 	"ambiguous", "below_threshold", "cache_root", "considered_paths", "instance", "malformed",
-	"matched", "min_paths", "schema", "scope", "state", "state_detail", "unmatched_paths", "verb",
+	"matched", "min_paths", "schema", "scope", "state", "state_detail", "status", "unmatched_paths",
+	"verb",
 }
 
 func TestAssociateNamesTheEntriesThePathsTouch(t *testing.T) {
@@ -306,6 +379,9 @@ func TestAssociateNamesTheEntriesThePathsTouch(t *testing.T) {
 	doc := decode(t, stdout)
 	if got := keysOf(doc); !slices.Equal(got, associateKeys) {
 		t.Fatalf("keys are the contract:\n got  %v\n want %v", got, associateKeys)
+	}
+	if jsonString(doc["status"]) != "associated" {
+		t.Errorf("status = %v, want associated", doc["status"])
 	}
 	if jsonString(doc["schema"]) != "1" || jsonString(doc["verb"]) != "associate" || jsonString(doc["min_paths"]) != "1" {
 		t.Errorf("schema/verb/min_paths = %v/%v/%v", doc["schema"], doc["verb"], doc["min_paths"])
@@ -368,11 +444,10 @@ func TestAssociateMinPathsIsTheBar(t *testing.T) {
 	}
 }
 
-func TestAssociateRefusesAScopeTheCacheDoesNotHoldAndABadBar(t *testing.T) {
+func TestAssociateRefusesABadBarAndAMissingPathList(t *testing.T) {
 	ledgerHost(t)
 	list := pathList(t, "a/b.go")
 	for name, argv := range map[string][]string{
-		"unknown scope":   {"associate", "--no-sync", "--scope", "alpha-notes-typo", "--paths-from", list},
 		"min-paths 0":     {"associate", "--no-sync", "--scope", "beta-notes", "--paths-from", list, "--min-paths", "0"},
 		"no --paths-from": {"associate", "--no-sync", "--scope", "beta-notes"},
 	} {
@@ -383,6 +458,50 @@ func TestAssociateRefusesAScopeTheCacheDoesNotHoldAndABadBar(t *testing.T) {
 		if strings.TrimSpace(stdout) != "" {
 			t.Errorf("%s: printed an answer: %q", name, stdout)
 		}
+	}
+}
+
+// F2: a scope the cache does not hold is `recall`'s answer — status `scope-absent`, exit 0
+// — in a DOCUMENT, never a usage error with nothing on stdout and never an empty `matched`
+// list that reads as "these paths touch nothing".
+func TestAssociateOnAnUnknownScopeAnswersScopeAbsent(t *testing.T) {
+	ledgerHost(t)
+	list := pathList(t, "internal/gizmo/a.go")
+	code, stdout, stderr := runCLI(t, "associate", "--no-sync", "--scope", "alpha-notes-typo", "--paths-from", list, "--json")
+	if code != ExitOK {
+		t.Fatalf("exit %d, want 0 (recall's convention for scope-absent)\n%s", code, stderr)
+	}
+	doc := decode(t, stdout)
+	if got := keysOf(doc); !slices.Equal(got, associateKeys) {
+		t.Fatalf("a scope-absent answer carries the same keys:\n got  %v\n want %v", got, associateKeys)
+	}
+	if jsonString(doc["status"]) != "scope-absent" || jsonString(doc["scope"]) != "alpha-notes-typo" {
+		t.Fatalf("status/scope = %v/%v", doc["status"], doc["scope"])
+	}
+	if n := len(doc["matched"].([]any)); n != 0 {
+		t.Errorf("matched = %d, want 0", n)
+	}
+	if got := toStrings(doc["unmatched_paths"]); !slices.Equal(got, []string{"internal/gizmo/a.go"}) {
+		t.Errorf("unmatched_paths = %v", got)
+	}
+	// And the text form says it in one line, not as an empty listing.
+	code, stdout, _ = runCLI(t, "associate", "--no-sync", "--scope", "alpha-notes-typo", "--paths-from", list)
+	if code != ExitOK || stdout != "scope-absent\talpha-notes-typo\n" {
+		t.Fatalf("text form: exit %d stdout %q", code, stdout)
+	}
+}
+
+// F3: the text form prints the below-threshold entries too.
+func TestAssociateTextFormPrintsBelowThreshold(t *testing.T) {
+	home, _ := ledgerHost(t)
+	seedWidget(t, home)
+	list := pathList(t, "internal/gizmo/a.go", "internal/gizmo/b.go", "docs/two.md")
+	code, stdout, _ := runCLI(t, "associate", "--no-sync", "--scope", "beta-notes", "--paths-from", list, "--min-paths", "2")
+	if code != ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	if want := "widget-api\t2 path(s)\nbelow-threshold\ttwo\t1 path(s)\n"; stdout != want {
+		t.Fatalf("got %q, want %q", stdout, want)
 	}
 }
 

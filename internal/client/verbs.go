@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/ZacxDev/cairn/internal/authz"
 	"github.com/ZacxDev/cairn/internal/hostid"
 	"github.com/ZacxDev/cairn/internal/report"
 	"github.com/ZacxDev/cairn/internal/store"
@@ -593,6 +594,10 @@ func emptyState(state State) State {
 func Validate(env Env, opts Options) (int, error) {
 	if opts.File != "" {
 		return validateFile(env, opts)
+	}
+	if opts.HasRef {
+		fmt.Fprintln(env.Stderr, "cairn: validate --ref applies only with --file (it names the ref the draft will be written under)")
+		return ExitUsage, nil
 	}
 	scope := opts.Scope
 	if scope == "" {
@@ -1243,22 +1248,32 @@ func listedScopes(lines []string) []string {
 	return slices.Compact(out)
 }
 
-// validateFile is `validate --file PATH`: the PRE-write check over one file that is not in any
-// cache yet — the draft an author is about to `create` or `put`.
+// validateFile is `validate --file PATH [--ref REF] [--scope S]`: the PRE-write check
+// over one file that is not in any cache yet — the draft an author is about to `create`
+// or `put`.
 //
-// 🔴 IT ASKS THE WRITE PATH'S OWN QUESTION THROUGH THE WRITE PATH'S OWN FUNCTION.
-// `write.CheckEntryBytes` is the predicate `create`/`put` run on the pod before bytes land (the
-// loader's parse, then the closed `tags:` vocabulary), so a file this verb passes is a file the
-// pod's validator passes, and the two cannot drift. Re-spelling the parse here would be a second
-// implementation of "would this be accepted", which is the shape that lets a draft validate clean
-// and then be refused at the write.
+// 🔴 IT ASKS THE WRITE PATH'S OWN QUESTION THROUGH THE WRITE PATH'S OWN FUNCTION, AND THE
+// AGREEMENT IS ONLY AS WIDE AS THE INPUTS IT IS HANDED. `write.CheckEntryBytes` is the
+// predicate `create`/`put` run on the pod (the loader's parse, then the closed `tags:`
+// vocabulary), but the pod judges the bytes against a (scope, filename) it derives itself.
+// So:
 //
-// OFFLINE BY CONSTRUCTION: no sync, no cache, no network. The scope is `--scope` when given,
-// else the name of the directory holding the file — the loader's own rule, because the directory
-// is where an entry's scope comes from. Exit 0 when accepted, 5 (`ExitCorrupt`, the same code a
-// malformed CACHED entry gives) when refused, 2 when the file cannot be read. The write-protocol
-// advisories print below the verdict exactly as they do for a cached scope, and move no exit
-// code.
+//   - WITH `--ref`: the pair is derived EXACTLY as `create` derives it — the folded scope
+//     and `NormalizeRef(ref)+".md"` — so a draft this accepts is one `create --ref`
+//     accepts, and vice versa, for the body bytes. (`put` judges against the RESOLVED
+//     entry's own filename, which is the same file unless the ref reached it by alias.)
+//   - WITHOUT `--ref`: the filename is the draft's own basename and the scope its
+//     directory (or `--scope`) — the loader's rule for a file sitting in a cache. A draft
+//     named differently from the ref it will be written under can be judged differently
+//     here than at the write; pass `--ref` when you know it.
+//
+// IN BOTH MODES the pod's request-size cap (`write.MaxEntryBytes`) is checked first, since
+// an oversize body is refused before any parse.
+//
+// OFFLINE BY CONSTRUCTION: no sync, no cache, no network. Exit 0 when accepted, 5
+// (`ExitCorrupt`, the same code a malformed CACHED entry gives) when refused, 2 when the
+// file cannot be read, or the scope/ref is not a path component the store accepts. The write-protocol advisories print
+// below the verdict exactly as they do for a cached scope, and move no exit code.
 func validateFile(env Env, opts Options) (int, error) {
 	// Stat BEFORE reading: a FIFO handed here would block the read forever.
 	info, err := os.Stat(opts.File)
@@ -1270,17 +1285,46 @@ func validateFile(env Env, opts Options) (int, error) {
 		fmt.Fprintf(env.Stderr, "cairn: validate --file: %s is not a regular file\n", opts.File)
 		return ExitUsage, nil
 	}
-	data, err := os.ReadFile(opts.File)
-	if err != nil {
-		fmt.Fprintf(env.Stderr, "cairn: validate --file: cannot read %s: %v\n", opts.File, err)
-		return ExitUsage, nil
-	}
 	scope := opts.Scope
 	if scope == "" {
 		scope = filepath.Base(filepath.Dir(opts.File))
 	}
 	filename := filepath.Base(opts.File)
+	if opts.HasRef {
+		// The pod refuses a scope or ref that is not ONE safe path component before it
+		// reads the body (`authz.SafePathComponent`: `[A-Za-z0-9_-]+`, so a dotted
+		// `x.process` is a 400 there), so it is refused here for the same reason.
+		for _, part := range []string{scope, opts.Ref} {
+			if !authz.SafePathComponent.MatchString(part) {
+				fmt.Fprintf(env.Stderr, "cairn: validate --file: %s is not a path component "+
+					"the store accepts (letters, digits, `_` and `-` only) — a write under it "+
+					"would be refused before the body is read\n", store.PyRepr(part))
+				return ExitUsage, nil
+			}
+		}
+		folded := store.NormalizeRef(opts.Ref)
+		foldedScope := store.NormalizeRef(scope)
+		if folded == "" || foldedScope == "" {
+			fmt.Fprintf(env.Stderr, "cairn: validate --file: the scope and the ref must each "+
+				"normalize to a non-empty slug (got scope %s, ref %s)\n",
+				store.PyRepr(scope), store.PyRepr(opts.Ref))
+			return ExitUsage, nil
+		}
+		scope, filename = foldedScope, folded+".md"
+	}
 	label := opts.File
+	if info.Size() > write.MaxEntryBytes {
+		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %d bytes is over the %d-byte body "+
+			"the store accepts — the write would be refused before it was read\n",
+			label, info.Size(), write.MaxEntryBytes)
+		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)
+		return ExitCorrupt, nil
+	}
+	data, err := os.ReadFile(opts.File)
+	if err != nil {
+		fmt.Fprintf(env.Stderr, "cairn: validate --file: cannot read %s: %v\n", opts.File, err)
+		return ExitUsage, nil
+	}
 	if checkErr := write.CheckEntryBytes(data, scope, filename); checkErr != nil {
 		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %s\n", label, checkErr)
 		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)

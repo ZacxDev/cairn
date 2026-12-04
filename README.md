@@ -220,7 +220,7 @@ the Go client.
 | `sync` | refresh the local cache from the pod | |
 | `recall --scope X` | the scope's digest (`--ref R`, `--list`, `--limit N`, `--page N`, `--tag`, `--ref-to`; `--json` — [*Machine-readable output*](#machine-readable-output)) | |
 | `search 'query'` | find a hunk by text (`--all-scopes`, `--tag`, `--ref-to`) | |
-| `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F` runs the same check on one draft, offline, with the predicate `create`/`put` apply | |
+| `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F [--ref R]` checks one draft offline with the body predicate `create`/`put` apply and the store's 1 MiB body cap — with `--ref`, under the filename `create --ref R` would use (without it, under the draft's own name, which can differ) | |
 | `ls-entries` | what the cache actually holds — the ENTRY files, never a scope's `README.md` | |
 | `doctor` | one call of diagnostics (`--json`, `--no-sync`) | |
 | `routes` | the scope→instance table, graded (`--check`); `--json` adds each instance's cache root | |
@@ -383,13 +383,13 @@ written — `"## What it is"`, `"## Pointers"`, `"## Nuance / work-history"` —
 headings the entry has), `missing_sections`, `bullet_count`, `open_count`, `near_miss_count`,
 `unverifiable_count`, `tags`, `refs`, `mtime` (seconds since the epoch).
 
-`associate --json` — `schema`, `verb` (`"associate"`), `scope`, `instance`, `cache_root`,
+`associate --json` — `schema`, `verb` (`"associate"`), `status` (`associated`, or `scope-absent` — `recall`'s spelling, exit 0, the same answer for a scope that never existed and one this credential cannot see), `scope`, `instance`, `cache_root`,
 `state`, `state_detail`, `min_paths`; `matched` and `below_threshold` (each
 `{ref, filename, paths, evidence: [{path, component, ref, tier, matched_alias}]}`, where `tier`
 is `filename` or `alias`); `ambiguous` (`{ref, tier, candidates, paths}`); `unmatched_paths`;
 `considered_paths` (every non-blank input line, deduplicated, in input order); `malformed`. A
-scope the cache does not hold is a usage error (2), so a typo cannot produce an empty answer; a
-scope holding a malformed entry answers for the rest and exits 5.
+scope the cache does not hold answers `status: scope-absent` (never an empty `matched` that reads
+as "these paths touch nothing"); a scope holding a malformed entry answers for the rest and exits 5.
 
 `routes --json` — `schema`, `verb` (`"routes"`), `multi_instance`, `instances`
 (`[{alias, default, cache_root}]`, where `cache_root` is the directory every read verb uses for

@@ -124,8 +124,8 @@ func Verbs() []Verb {
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
 			Flags: []string{"--scope", "--repo", "--json", "--no-sync"}, Run: AuditRefs},
-		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH: the same check on one draft, offline, as create/put would judge it",
-			Flags: append(append([]string{}, commonReadFlags...), "--file"), Run: Validate},
+		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH [--ref REF]: the same check on one draft, offline; with --ref, judged under the filename create would use",
+			Flags: append(append([]string{}, commonReadFlags...), "--file", "--ref"), Run: Validate},
 		{Name: "ls-entries", Ledger: LedgerListed, Help: "one `<scope>/<entry>.md` per line",
 			Flags: commonReadFlags, Run: LsEntries},
 		// 🔴 `doctor` TAKES NO `--scope`/`--repo`. It asks about THIS HOST and THIS

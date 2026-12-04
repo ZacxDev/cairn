@@ -175,6 +175,7 @@ func recallJSON(rep *report.RecallReport, state State, alias, cache string, code
 type associateDoc struct {
 	Schema          int             `json:"schema"`
 	Verb            string          `json:"verb"`
+	Status          string          `json:"status"`
 	Scope           string          `json:"scope"`
 	Instance        string          `json:"instance"`
 	CacheRoot       string          `json:"cache_root"`
@@ -187,6 +188,21 @@ type associateDoc struct {
 	UnmatchedPaths  []string        `json:"unmatched_paths"`
 	ConsideredPaths []string        `json:"considered_paths"`
 	Malformed       []jsonMalformed `json:"malformed"`
+}
+
+// The `associate` document's statuses. `scope-absent` is `recall`'s own spelling.
+const (
+	StatusAssociated  = "associated"
+	StatusScopeAbsent = report.StatusScopeAbsent
+)
+
+func newAssociateDoc(scope, alias, cache string, state State, minPaths int, status string) associateDoc {
+	return associateDoc{
+		Schema: JSONSchema, Verb: "associate", Status: status, Scope: scope, Instance: alias,
+		CacheRoot: cache, State: state.Name, StateDetail: state.Detail, MinPaths: minPaths,
+		Matched: []jsonMatch{}, BelowThreshold: []jsonMatch{}, Ambiguous: []jsonAmbiguous{},
+		UnmatchedPaths: []string{}, ConsideredPaths: []string{}, Malformed: []jsonMalformed{},
+	}
 }
 
 type jsonEvidence struct {

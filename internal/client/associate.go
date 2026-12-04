@@ -22,14 +22,16 @@ const DefaultAssociateMinPaths = 1
 // disagree about what a path names.
 //
 // The path list is one path per line; blank lines are skipped. `-` reads stdin. Text output is
-// one `<ref>\t<n> path(s)` line per matched entry, then `unmatched\t<path>` per path that named
-// nothing; `--json` prints the `associate` document (`README.md`, "Machine-readable output").
+// one `<ref>\t<n> path(s)` line per matched entry, then `below-threshold\t<ref>\t<n> path(s)`,
+// `ambiguous\t<ref>\t<candidates>` and `unmatched\t<path>` lines — or the single line
+// `scope-absent\t<scope>`; `--json` prints the `associate` document (`README.md`,
+// "Machine-readable output").
 //
 // Exit codes are the reader's: 0 answered (an empty match set included — the document says so in
 // `considered_paths`/`unmatched_paths`), 2 usage, 3/4 a cache that could not be read, 5 a scope
-// holding malformed entries (the answer is still printed; it covers the entries that parsed), and
-// a scope the cache does not hold is a usage error (2), because a typo'd scope must not produce a
-// well-formed empty answer.
+// holding malformed entries (the answer is still printed; it covers the entries that parsed). A
+// scope the cache does not hold is `recall`'s answer: exit 0 with status `scope-absent`, so a
+// typo'd scope reads as absent and never as an empty match.
 func Associate(env Env, opts Options) (int, error) {
 	if opts.PathsFrom == "" {
 		fmt.Fprintln(env.Stderr, "cairn: associate requires --paths-from FILE (or - for stdin)")
@@ -71,12 +73,33 @@ func Associate(env Env, opts Options) (int, error) {
 		return 0, err
 	}
 	env.recordRead(alias, scope)
+	malformed := index.MalformedIn(scope)
+	// 🔴 A SCOPE THE CACHE DOES NOT HOLD IS AN ANSWER, NOT A USAGE ERROR — and it is
+	// `recall`'s answer: status `scope-absent`, exit 0, so a caller branches on the
+	// STATUS. It is deliberately the same answer for "never existed" and "not visible
+	// to this credential" (the cache only ever holds what the token could read), and it
+	// is never an empty `matched` list wearing a success: the status says no scope was
+	// matched against.
+	if !index.HasScope(scope) {
+		if opts.JSON {
+			doc := newAssociateDoc(scope, alias, cache, state, minPaths, StatusScopeAbsent)
+			doc.ConsideredPaths = nonNil(paths)
+			doc.UnmatchedPaths = nonNil(paths)
+			doc.Malformed = malformedJSON(malformed)
+			if err := writeJSON(env.Stdout, doc); err != nil {
+				return 0, err
+			}
+			return ExitOK, nil
+		}
+		fmt.Fprintln(env.Stderr, BannerNamed(state.Name, state.Detail, label))
+		fmt.Fprintf(env.Stdout, "%s\t%s\n", StatusScopeAbsent, scope)
+		return ExitOK, nil
+	}
 	assoc, err := store.AssociatePaths(paths, index, scope, minPaths)
 	if err != nil {
 		fmt.Fprintf(env.Stderr, "cairn: associate: %v\n", err)
 		return ExitUsage, nil
 	}
-	malformed := index.MalformedIn(scope)
 	code := ExitOK
 	if len(malformed) > 0 {
 		code = ExitCorrupt
@@ -86,22 +109,13 @@ func Associate(env Env, opts Options) (int, error) {
 	}
 
 	if opts.JSON {
-		doc := associateDoc{
-			Schema:          JSONSchema,
-			Verb:            "associate",
-			Scope:           scope,
-			Instance:        alias,
-			CacheRoot:       cache,
-			State:           state.Name,
-			StateDetail:     state.Detail,
-			MinPaths:        minPaths,
-			Matched:         matchesJSON(assoc.Matched),
-			BelowThreshold:  matchesJSON(assoc.BelowThreshold),
-			Ambiguous:       ambiguousJSON(assoc.Ambiguous),
-			UnmatchedPaths:  nonNil(assoc.UnmatchedPaths),
-			ConsideredPaths: nonNil(assoc.ConsideredPaths),
-			Malformed:       malformedJSON(malformed),
-		}
+		doc := newAssociateDoc(scope, alias, cache, state, minPaths, StatusAssociated)
+		doc.Matched = matchesJSON(assoc.Matched)
+		doc.BelowThreshold = matchesJSON(assoc.BelowThreshold)
+		doc.Ambiguous = ambiguousJSON(assoc.Ambiguous)
+		doc.UnmatchedPaths = nonNil(assoc.UnmatchedPaths)
+		doc.ConsideredPaths = nonNil(assoc.ConsideredPaths)
+		doc.Malformed = malformedJSON(malformed)
 		if err := writeJSON(env.Stdout, doc); err != nil {
 			return 0, err
 		}
@@ -110,6 +124,9 @@ func Associate(env Env, opts Options) (int, error) {
 	fmt.Fprintln(env.Stderr, BannerNamed(state.Name, state.Detail, label))
 	for _, m := range assoc.Matched {
 		fmt.Fprintf(env.Stdout, "%s\t%d path(s)\n", m.Entry.Ref(), m.PathCount())
+	}
+	for _, m := range assoc.BelowThreshold {
+		fmt.Fprintf(env.Stdout, "below-threshold\t%s\t%d path(s)\n", m.Entry.Ref(), m.PathCount())
 	}
 	for _, a := range assoc.Ambiguous {
 		fmt.Fprintf(env.Stdout, "ambiguous\t%s\t%s\n", a.Ref, strings.Join(a.Candidates, ","))
