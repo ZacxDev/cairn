@@ -896,7 +896,7 @@ func Run(env Env, argv []string) int {
 	//
 	// ⚠ WHAT REMAINS IS ONE DEPTH UP — THE CACHE ROOT — AND IT IS STILL OPEN IN BOTH ITS MODES,
 	// declared in `tests/parity/README.md` residual 4 rather than closed (that table is deleted
-	// with the oracle — read it at `ec1b756`; `claudedocs/plan-cairn-v1-event-log.md` §6.2 records the
+	// with the oracle — read it at `ec1b756`; `claudedocs/plan-cairn-v1-event-log.md` §6.3 records the
 	// disposition and the coverage gap it left). Without `x` the root
 	// never reaches a verb at all: the oracle's `resolve_state` raises at exit 1 while
 	// `ResolveState` here answers `store-unreachable, no cache` at 3, which is the branch above

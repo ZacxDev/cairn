@@ -24,7 +24,7 @@ reader stops looking:
 (Until the Python client was retired this file read the Python argparse parser and
 the Python server's dispatch tables, and the Go side was checked only for rows marked
 Go-only. That mark was folded and these comparisons re-pointed at the binaries —
-the retirement ledger, `claudedocs/plan-cairn-v1-event-log.md` §6.2, said "re-pointed, NOT deleted".)
+the retirement ledger, `claudedocs/plan-cairn-v1-event-log.md` §6.3, said "re-pointed, NOT deleted".)
 """
 
 from __future__ import annotations

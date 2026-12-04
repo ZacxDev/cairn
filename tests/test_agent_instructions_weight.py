@@ -166,7 +166,7 @@ EVICTION_TARGETS = {
                                   "binds anyone editing a routing path",
     "README.md": "what the project IS, for a human arriving at the repo",
     "claudedocs/plan-cairn-control-plane.md": "the phase plan and the decision record",
-    "claudedocs/plan-cairn-v1-event-log.md": "the v1 plan; §6.2 is the retirement of the "
+    "claudedocs/plan-cairn-v1-event-log.md": "the v1 plan; §6.3 is the retirement of the "
                                              "Python oracle, item by item",
 }
 

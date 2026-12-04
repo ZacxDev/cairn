@@ -8,7 +8,7 @@ read on demand.
 
 🔴 **THE PYTHON POD THIS FILE WAS FIRST WRITTEN FOR IS RETIRED.** `server/server.py`, its
 `Dockerfile`, `build-push.sh` and `verify-byte-identity.sh` were deleted with the Python oracle
-(`claudedocs/plan-cairn-v1-event-log.md` §6.2). The Go pod was a port of everything below, and
+(`claudedocs/plan-cairn-v1-event-log.md` §6.3). The Go pod was a port of everything below, and
 the HTTP contract that transferred is what `tests/conformance/` replays against it (the corpus
 is FROZEN at the retired server's answers). ⚠ Where a section below still names a Python
 function (`_handle`, `_count_failure`, `DEFAULT_PORT`, …) or the parity/dual-run gates, it is

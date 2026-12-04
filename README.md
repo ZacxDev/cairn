@@ -1202,7 +1202,7 @@ its `test.sh`. [`charts/cairn/README.md`](charts/cairn/README.md).
 
 The server and client were ported from a Python implementation that served as the ORACLE until
 it was retired (Phase 5 of [`claudedocs/plan-cairn-v1-event-log.md`](claudedocs/plan-cairn-v1-event-log.md);
-§6.2 there is the item-by-item record). Pod and CLI land on the same `internal/report`: one
+§6.3 there is the item-by-item record). Pod and CLI land on the same `internal/report`: one
 renderer, two consumers. ⚠ **The browser surface is not one of them.** `internal/ui` reads
 `internal/store` and renders HTML through its own code, so the page is a *second* renderer
 producing a different medium, and nothing compares the two.

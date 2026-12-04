@@ -100,7 +100,7 @@ These are the house style, and they are why the guards here are worth trusting:
 
 A Python client and a Python pod (the `cairn` script, `lib/`, `server.py`) were the ORACLE the
 Go port was measured against, through the parity and dual-run gates. All of it is deleted
-(Phase 5 of `claudedocs/plan-cairn-v1-event-log.md`; §6.2 there is the per-item disposition).
+(Phase 5 of `claudedocs/plan-cairn-v1-event-log.md`; §6.3 there is the per-item disposition).
 🔴 **What it RECORDED is kept as FROZEN CONTRACTS, recorded at `ec1b756`, pinned by digest, and
 NEVER re-recorded from Go — that would make a test agree with itself:** the conformance goldens
 with no `recorded_from` (`tests/conformance/README.md`), `internal/report/testdata/

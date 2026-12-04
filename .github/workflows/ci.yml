@@ -760,7 +760,7 @@ jobs:
           # oracle-booting tests, and the Go-facing halves were SPLIT into new files rather than
           # dropped (`test_seed.py`, `test_server_deployment_defaults.py`,
           # `test_cpython_re_folding_runes.py`). The per-item record is
-          # `claudedocs/plan-cairn-v1-event-log.md` §6.2. Measured 881 with
+          # `claudedocs/plan-cairn-v1-event-log.md` §6.3. Measured 881 with
           # `python3 -m pytest tests -p no:randomly --collect-only -q`, so `FLOOR = m = 881`.
           FLOOR = 881
           t = ET.parse("/tmp/r.xml").getroot()
