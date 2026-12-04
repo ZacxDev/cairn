@@ -86,20 +86,41 @@ func asRole(dsn, role, password string) string {
 	return dsn + " user=" + role + " password=" + password
 }
 
-// runProvisionMode runs `cairn-ui -provision-log-query-role` and answers its exit code and output (stdout, then stderr).
-func runProvisionMode(t *testing.T, adminDSN, queryDSN, owner string) (int, string) {
+// runProvisionMode runs `cairn-ui -provision-log-query-role` and answers its exit code and output (stdout,
+// then stderr). `mainRole` "" omits `-log-query-main-role`.
+func runProvisionMode(t *testing.T, adminDSN, queryDSN, owner, mainRole string) (int, string) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	cmd := exec.CommandContext(ctx, self, "-"+flagProvisionLogQuery, "-db-dsn", adminDSN, "-worker-owner", owner)
+	args := []string{"-" + flagProvisionLogQuery, "-db-dsn", adminDSN, "-worker-owner", owner}
+	if mainRole != "" {
+		args = append(args, "-"+flagLogQueryMainRole, mainRole)
+	}
+	cmd := exec.CommandContext(ctx, self, args...)
 	cmd.Env = []string{reexecEnv + "=1", EnvUILogQueryDSN + "=" + queryDSN}
 	stdout := &syncBuffer{}
 	c := startChild(t, cmd, cancel, stdout, &syncBuffer{})
 	code := c.exit(t)
 	return code, stdout.String() + c.out.String()
+}
+
+// migrateAs applies the schema to `dsn` the way `cairn-ui` does at startup — as `dsn`'s own user — and
+// answers that user, the main role a provisioning run names.
+func migrateAs(t *testing.T, dsn string) string {
+	t.Helper()
+	db, err := pgstore.Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("migrating: %v", err)
+	}
+	defer db.Close()
+	var user string
+	if err := db.SQL().QueryRow(`SELECT current_user`).Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	return user
 }
 
 // TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles — the operator mode on the real binary: run twice
@@ -111,6 +132,7 @@ func TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles(t *testing.T) {
 	dropRole(first)
 	dropRole(second)
 	owner := worker.Owner{Kind: control.KindUser, ID: capiWriter}.String()
+	mainRole := migrateAs(t, dsn)
 	db, err := sql.Open(pgstore.DriverName, dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -130,14 +152,14 @@ func TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles(t *testing.T) {
 		}
 		return out
 	}
-	if code, out := runProvisionMode(t, dsn, asRole(dsn, first, password), ""); code != exitConfig || !strings.Contains(out, "-worker-owner") {
+	if code, out := runProvisionMode(t, dsn, asRole(dsn, first, password), "", mainRole); code != exitConfig || !strings.Contains(out, "-worker-owner") {
 		t.Fatalf("without an owner: exit %d:\n%s", code, out)
 	}
 	if got := roles(); len(got) != 0 {
 		t.Fatalf("a refused run created %v", got)
 	}
 	for i := 0; i < 2; i++ {
-		if code, out := runProvisionMode(t, dsn, asRole(dsn, first, password), owner); code != 0 || !strings.Contains(out, "provisioned the query role") {
+		if code, out := runProvisionMode(t, dsn, asRole(dsn, first, password), owner, mainRole); code != 0 || !strings.Contains(out, "provisioned the query role") {
 			t.Fatalf("run %d: exit %d:\n%s", i+1, code, out)
 		} else if strings.Contains(out, password) {
 			t.Fatalf("the mode's output carries the password")
@@ -146,7 +168,7 @@ func TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles(t *testing.T) {
 	if got := roles(); len(got) != 1 || got[0] != first {
 		t.Fatalf("after two runs: roles %v, want only %s", got, first)
 	}
-	if code, out := runProvisionMode(t, dsn, asRole(dsn, second, password), owner); code != 0 {
+	if code, out := runProvisionMode(t, dsn, asRole(dsn, second, password), owner, mainRole); code != 0 {
 		t.Fatalf("a run under a new name: exit %d:\n%s", code, out)
 	}
 	if got := roles(); len(got) != 1 || got[0] != second {
@@ -159,7 +181,9 @@ func TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles(t *testing.T) {
 type sqlWorld struct {
 	journal, dsn, dir, tokens string
 	role, password            string
-	owner                     worker.Owner
+	// mainRole is the user `cairn-ui` runs as (the DSN's), which applied the schema.
+	mainRole string
+	owner    worker.Owner
 }
 
 func newSQLWorld(t *testing.T) sqlWorld {
@@ -169,6 +193,7 @@ func newSQLWorld(t *testing.T) sqlWorld {
 	w := sqlWorld{journal: journal, dsn: dsn, dir: t.TempDir(), role: "cq_ui_role_" + hexToken(t, 4),
 		password: hexToken(t, 16), owner: worker.Owner{Kind: control.KindUser, ID: capiWriter}}
 	dropRole(w.role)
+	w.mainRole = migrateAs(t, dsn)
 	red, err := redact.New(redact.SelfTestKey(5), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +301,7 @@ func TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned(t *testing.T) {
 	if !strings.Contains(c.out.String(), "transcript SQL route UNAVAILABLE") {
 		t.Fatalf("no UNAVAILABLE line:\n%s", c.out.String())
 	}
-	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String()); code != 0 {
+	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String(), w.mainRole); code != 0 {
 		t.Fatalf("the provisioning mode: exit %d:\n%s", code, out)
 	}
 	want := `{"schema":1,"columns":[{"name":"session","type":"text"},{"name":"cwd","type":"text"}],"rows":[["s-sql-0001","/work/alpha"]]}` + "\n"
@@ -295,6 +320,29 @@ func TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned(t *testing.T) {
 			t.Errorf("%s answered %d %q, want the role's 42501", stmt, got.status, got.body)
 		}
 	}
+	// 🔴 #328 audit round 1, finding 3: a GRANT made WHILE the route serves closes it at the next periodic
+	// re-check (100 ms in this child) — without a restart and without a failed connection — and re-provisioning
+	// (which revokes it) brings it back.
+	admin, err := sql.Open(pgstore.DriverName, w.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(`GRANT SELECT ON sessions TO ` + w.role); err != nil {
+		t.Fatal(err)
+	}
+	widened := unavailable("re-verification while serving failed")
+	if got := until(func() wire { return sqlCall(t, b, `SELECT 1`) }, widened); !widened(got) ||
+		!strings.Contains(got.body, "no privilege on any relation") {
+		t.Fatalf("a GRANT while serving: %d %s, want the 503 naming the re-check and the clause\n%s", got.status, got.body, c.out.String())
+	}
+	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String(), w.mainRole); code != 0 {
+		t.Fatalf("re-provisioning: exit %d:\n%s", code, out)
+	}
+	if got := until(func() wire { return sqlCall(t, b, `SELECT session, cwd FROM log_sessions`) },
+		func(w wire) bool { return w.body == want }); got.body != want {
+		t.Fatalf("after re-provisioning: %d %q, want %q", got.status, got.body, want)
+	}
 }
 
 // TestASharedServerOrADownStandbyIsA503NotAnOutage — the isolation check and an unreachable standby, each
@@ -302,7 +350,7 @@ func TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned(t *testing.T) {
 // shared server; a query DSN whose server does not answer is 503 too — and in both, search still serves.
 func TestASharedServerOrADownStandbyIsA503NotAnOutage(t *testing.T) {
 	w := newSQLWorld(t)
-	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String()); code != 0 {
+	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String(), w.mainRole); code != 0 {
 		t.Fatalf("the provisioning mode: exit %d:\n%s", code, out)
 	}
 	down := "host=" + filepath.Join(t.TempDir(), "no-server-here") + " user=" + w.role + " password=" + w.password + " dbname=cairn sslmode=disable connect_timeout=2"
@@ -356,5 +404,126 @@ func TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent(t *testing.T) {
 	bad := startChild(t, cmd, cancel, &syncBuffer{}, &syncBuffer{})
 	if code := bad.exit(t); code != exitConfig || !strings.Contains(bad.out.String(), "does not parse") {
 		t.Errorf("a DSN that does not parse: exit %d, want %d:\n%s", code, exitConfig, bad.out.String())
+	}
+}
+
+// TestProvisioningKeepsANonSuperuserMainRoleWorking — #328 audit round 1, finding 1, end to end on the real
+// binary. `cairn-ui` runs as a NON-SUPERUSER role that owns its database and applied its schema. The
+// provisioning mode WITHOUT `-log-query-main-role` must REFUSE (78, naming the flag) — the old default
+// granted the revoked functions to the superuser admin, and the main role then lost `set_config` and its
+// migration lock (`pg_advisory_lock`: 42501, `cairn-ui` exit 78 on its next start; measured on 18.6). WITH
+// the flag, the main role keeps `set_config` and the advisory locks, and `pgstore.Open` — `cairn-ui`'s
+// migrate path — still succeeds as it. NEGATIVE CONTROL: another non-superuser role DID lose `set_config`,
+// so the revoke happened and the main role's survival is the grant-back, not a revoke that never ran.
+func TestProvisioningKeepsANonSuperuserMainRoleWorking(t *testing.T) {
+	ctx := context.Background()
+	dsn, dropRole := freshDatabaseDSN(t)
+	mainRole, other, role, password := "cq_ui_main_"+hexToken(t, 4), "cq_ui_oth_"+hexToken(t, 4), "cq_ui_q_"+hexToken(t, 4), hexToken(t, 16)
+	for _, r := range []string{mainRole, other, role} {
+		dropRole(r)
+	}
+	admin, err := sql.Open(pgstore.DriverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var db string
+	if err := admin.QueryRow(`SELECT current_database()`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE ROLE ` + mainRole + ` LOGIN NOSUPERUSER PASSWORD '` + password + `'`,
+		`CREATE ROLE ` + other + ` LOGIN NOSUPERUSER PASSWORD '` + password + `'`,
+		// The database's owner owns `public` (pg_database_owner), so the main role can apply the schema.
+		`ALTER DATABASE ` + db + ` OWNER TO ` + mainRole,
+	} {
+		if _, err := admin.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mainDSN := asRole(dsn, mainRole, password)
+	if got := migrateAs(t, mainDSN); got != mainRole {
+		t.Fatalf("migrated as %s, want %s", got, mainRole)
+	}
+	owner := worker.Owner{Kind: control.KindUser, ID: capiWriter}.String()
+	queryDSN := asRole(dsn, role, password)
+	// mainWorks answers what the main role can no longer do: `set_config`, the session advisory lock, and
+	// `cairn-ui`'s own open-and-migrate path.
+	mainWorks := func() []string {
+		var lost []string
+		p, err := sql.Open(pgstore.DriverName, mainDSN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		for _, stmt := range []string{`SELECT set_config('application_name', 'x', false)`,
+			`SELECT pg_advisory_lock(7)`, `SELECT pg_advisory_unlock(7)`} {
+			if _, err := p.Exec(stmt); err != nil {
+				lost = append(lost, stmt+": "+err.Error())
+			}
+		}
+		if d, err := pgstore.Open(ctx, mainDSN); err != nil {
+			lost = append(lost, "pgstore.Open: "+err.Error())
+		} else {
+			d.Close()
+		}
+		return lost
+	}
+	if lost := mainWorks(); len(lost) != 0 {
+		t.Fatalf("before provisioning the main role already cannot: %q", lost)
+	}
+	code, out := runProvisionMode(t, dsn, queryDSN, owner, "")
+	if lost := mainWorks(); code != exitConfig || !strings.Contains(out, "-"+flagLogQueryMainRole) || len(lost) != 0 {
+		t.Fatalf("without -%s: exit %d, main role lost %q; want exit %d naming the flag and nothing lost:\n%s",
+			flagLogQueryMainRole, code, lost, exitConfig, out)
+	}
+	if code, out := runProvisionMode(t, dsn, queryDSN, owner, mainRole); code != 0 {
+		t.Fatalf("with -%s %s: exit %d:\n%s", flagLogQueryMainRole, mainRole, code, out)
+	}
+	if lost := mainWorks(); len(lost) != 0 {
+		t.Errorf("after provisioning for it, the NON-SUPERUSER main role lost: %q", lost)
+	}
+	p, err := sql.Open(pgstore.DriverName, asRole(dsn, other, password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if _, err := p.Exec(`SELECT set_config('application_name', 'x', false)`); err == nil {
+		t.Errorf("NEGATIVE CONTROL: another non-superuser role still calls set_config — the PUBLIC revoke did not happen")
+	}
+}
+
+// TestTheProvisioningModeNeverMigrates — #328 audit round 1, finding 4: the mode's `-db-dsn` is a SUPERUSER,
+// so applying the schema through it would make superuser-owned tables. On a database `cairn-ui` has not yet
+// migrated it refuses (78, telling the operator to start `cairn-ui` first), leaves NO migration ledger, and
+// creates no role. POSITIVE CONTROL: once the schema is applied, the same run succeeds.
+func TestTheProvisioningModeNeverMigrates(t *testing.T) {
+	dsn, dropRole := freshDatabaseDSN(t)
+	role, password := "cq_ui_nm_"+hexToken(t, 4), hexToken(t, 16)
+	dropRole(role)
+	owner := worker.Owner{Kind: control.KindUser, ID: capiWriter}.String()
+	admin, err := sql.Open(pgstore.DriverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var user string
+	if err := admin.QueryRow(`SELECT current_user`).Scan(&user); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runProvisionMode(t, dsn, asRole(dsn, role, password), owner, user)
+	var ledger bool
+	var roles int
+	if err := admin.QueryRow(`SELECT to_regclass('schema_migrations') IS NOT NULL, (SELECT count(*) FROM pg_roles WHERE rolname = $1)`,
+		role).Scan(&ledger, &roles); err != nil {
+		t.Fatal(err)
+	}
+	if code != exitConfig || !strings.Contains(out, "Start cairn-ui against this database first") || ledger || roles != 0 {
+		t.Fatalf("an unmigrated database: exit %d, ledger created %v, roles %d; want exit %d, no ledger, no role:\n%s",
+			code, ledger, roles, exitConfig, out)
+	}
+	migrateAs(t, dsn)
+	if code, out := runProvisionMode(t, dsn, asRole(dsn, role, password), owner, user); code != 0 {
+		t.Fatalf("POSITIVE CONTROL: a migrated database: exit %d:\n%s", code, out)
 	}
 }

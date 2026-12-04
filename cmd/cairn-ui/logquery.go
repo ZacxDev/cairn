@@ -23,11 +23,14 @@ import (
 // Two consequences, both enforced here:
 //   - this surface NEVER PROVISIONS at startup (a standby refuses every write). Provisioning is a ONE-SHOT
 //     OPERATOR MODE, `-provision-log-query-role`, run against the PRIMARY with `-db-dsn` as an admin
-//     (superuser) connection; the role, views and grants then reach the standby by replication. At startup
-//     the surface only VERIFIES the role (`pgstore.VerifyLogQueryRole`, which writes nothing);
+//     (superuser) connection; the role, views and grants then reach the standby by replication. The
+//     surface only VERIFIES the role (`pgstore.VerifyLogQueryRole`, which writes nothing) — when the gate
+//     opens and every [logQueryRecheckEvery] while it serves;
 //   - a query connection that reaches the SAME server as `-db-dsn` (`pgstore.ServerIdentity`: the same
-//     `system_identifier` AND recovery state) REFUSES TO START, unless `-log-query-allow-shared-primary`
-//     says the operator accepts the shared blast radius. So "isolated" is checked, not a convention.
+//     `system_identifier` AND recovery state) leaves the verb unavailable, unless
+//     `-log-query-allow-shared-primary` says the operator accepts the shared blast radius — checked on the
+//     same schedule as the role, so a failover that promotes the standby closes the gate at the next check.
+//     So "isolated" is checked, not a convention.
 //
 // 🔴 SINGLE-USER ONLY, AS A REFUSAL TO START, NOT A SILENT OFF: the DSN set on an instance whose search
 // routes are not on (no `-transcript-single-user`, no database, no transcript store) refuses. Operator
@@ -37,8 +40,8 @@ import (
 
 const (
 	flagLogQueryDSN = "log-query-dsn"
-	// flagProvisionLogQuery is the one-shot operator mode; flagLogQueryMainRole names the role `cairn-ui`
-	// runs as when the admin connection is someone else (default: the admin connection's own user).
+	// flagProvisionLogQuery is the one-shot operator mode; flagLogQueryMainRole, REQUIRED with it, names the
+	// role `cairn-ui` runs as (no default — `pgstore.LogQueryProvisioning.MainRole` says why).
 	flagProvisionLogQuery = "provision-log-query-role"
 	flagLogQueryMainRole  = "log-query-main-role"
 	// flagLogQueryAllowShared accepts a query connection that reaches the main database's own server.
@@ -75,6 +78,13 @@ func provisionLogQuery(ctx context.Context, out io.Writer, adminDSN, queryDSN, o
 			"role is created with", flagProvisionLogQuery, EnvUILogQueryDSN, flagLogQueryDSN)
 	case ownerFlag == "":
 		return fmt.Errorf("-%s needs -%s: the one owner whose sessions the views serve", flagProvisionLogQuery, flagWorkerOwner)
+	case mainRole == "":
+		// 🔴 REQUIRED, NOT DEFAULTED: see `pgstore.LogQueryProvisioning.MainRole` for the measured outage
+		// the default (the admin's own user) caused.
+		return fmt.Errorf("-%s needs -%s: the role cairn-ui RUNS AS (the user in its own -db-dsn), which is granted "+
+			"back every function this mode revokes from PUBLIC. It has no default: the admin connection's user is a "+
+			"superuser that never needed them, and a non-superuser cairn-ui left without them cannot take its "+
+			"migration lock and refuses to start", flagProvisionLogQuery, flagLogQueryMainRole)
 	}
 	owner, err := worker.ParseOwner(ownerFlag)
 	if err != nil {
@@ -87,7 +97,8 @@ func provisionLogQuery(ctx context.Context, out io.Writer, adminDSN, queryDSN, o
 		}
 		return fmt.Errorf("$%s: %v", EnvUILogQueryDSN, err)
 	}
-	db, err := pgstore.Open(ctx, adminDSN)
+	// NOT `pgstore.Open`, which migrates — as the superuser. See `pgstore.OpenForProvisioning`.
+	db, err := pgstore.OpenForProvisioning(ctx, adminDSN)
 	if err != nil {
 		return fmt.Errorf("the admin connection (-db-dsn): %v", err)
 	}
@@ -120,6 +131,24 @@ var (
 	logQueryRetryCap     = 5 * time.Minute
 )
 
+// logQueryRecheckEvery is how often a SERVING gate re-runs the role check and the isolation check.
+//
+// 🔴 WHY WHILE SERVING, NOT ONLY WHEN THE GATE OPENS (#328 audit round 1): a GRANT made after the route
+// came up, or a failover that promotes the standby (the query connection then reaches a primary — the
+// main database's own server, behind a moved address), was otherwise not noticed until a connection
+// failed. Every minute bounds how long either lasts. It is CHEAP: one connection for the role's clauses
+// (`pgstore.LogQuerier.Verify`), one for its server identity, and the main pool's identity read. A
+// variable so the re-exec'd test child can shorten it.
+var logQueryRecheckEvery = 60 * time.Second
+
+// logQueryConn is what the gate serves through: a verified `*pgstore.LogQuerier` in production, a fake in
+// the plain tier (so the gate's loop is tested without a server).
+type logQueryConn interface {
+	Query(ctx context.Context, stmt string, maxRows, maxBytes int) (transcript.QueryAnswer, error)
+	Identity(ctx context.Context) (pgstore.ServerIdentity, error)
+	Close() error
+}
+
 // logQueryGate is the SQL route's querier as `main` wires it: the route EXISTS whenever the instance is
 // single-user with a DSN, and whether it can SERVE is this gate's state, decided in the background.
 //
@@ -127,17 +156,22 @@ var (
 // standby that is down, a role that has not replicated yet, a role that does not verify, and a query
 // connection on the main database's own server each leave the gate UNAVAILABLE: the route answers 503
 // `{"error":"sql-unavailable","reason":…}`, one loud line is logged at each change of state, and the gate
-// re-verifies on a backoff (30 s doubling to 5 min) so the verb comes up by itself. Only a DSN that can
+// re-verifies on a backoff (30 s doubling to 5 min) so the verb comes up by itself. While it SERVES it
+// re-runs both checks every [logQueryRecheckEvery] and closes on the first failure. Only a DSN that can
 // never become valid (it does not parse) refuses to start. ⚠ No metrics surface exists in `cairn-ui`, so
 // the state is in the log only.
 type logQueryGate struct {
 	owner string
-	// open verifies the role and checks isolation, answering a querier or why not.
-	open func(context.Context) (*pgstore.LogQuerier, error)
-	log  func(string)
+	// open connects, verifies the role and checks isolation, answering a querier or why not.
+	open func(context.Context) (logQueryConn, error)
+	// check re-runs the role check and the isolation check on a serving querier.
+	check func(context.Context, logQueryConn) error
+	// after is `time.After`; the plain tier injects a clock it controls.
+	after func(time.Duration) <-chan time.Time
+	log   func(string)
 
 	mu     sync.Mutex
-	q      *pgstore.LogQuerier
+	q      logQueryConn
 	reason string
 	// failed wakes the loop when a serving querier's connection fails.
 	failed chan struct{}
@@ -145,9 +179,10 @@ type logQueryGate struct {
 
 var _ transcript.Querier = (*logQueryGate)(nil)
 
-func newLogQueryGate(owner string, open func(context.Context) (*pgstore.LogQuerier, error), log func(string)) *logQueryGate {
-	return &logQueryGate{owner: owner, open: open, log: log, reason: "the query role has not been verified yet",
-		failed: make(chan struct{}, 1)}
+func newLogQueryGate(owner string, open func(context.Context) (logQueryConn, error),
+	check func(context.Context, logQueryConn) error, log func(string)) *logQueryGate {
+	return &logQueryGate{owner: owner, open: open, check: check, after: time.After, log: log,
+		reason: "the query role has not been verified yet", failed: make(chan struct{}, 1)}
 }
 
 // Owner is the instance's owner — known from configuration whether or not the gate is serving, so a
@@ -184,7 +219,7 @@ func (g *logQueryGate) state() string {
 }
 
 // set moves the gate to serving `q` (non-nil) or to unavailable for `reason`, logging the change once.
-func (g *logQueryGate) set(q *pgstore.LogQuerier, reason string) {
+func (g *logQueryGate) set(q logQueryConn, reason string) {
 	g.mu.Lock()
 	old, oldReason := g.q, g.reason
 	g.q, g.reason = q, reason
@@ -201,7 +236,8 @@ func (g *logQueryGate) set(q *pgstore.LogQuerier, reason string) {
 	}
 }
 
-// run verifies until it succeeds, then waits for a failure, for the life of `ctx`.
+// run verifies until it succeeds, then serves — re-checking every [logQueryRecheckEvery] — until a check
+// or the connection fails, for the life of `ctx`.
 func (g *logQueryGate) run(ctx context.Context) {
 	wait := logQueryRetryInitial
 	for {
@@ -215,27 +251,47 @@ func (g *logQueryGate) run(ctx context.Context) {
 			return
 		}
 		if err == nil {
-			g.set(q, "served "+queryWhere(q, attempt))
+			g.set(q, "served "+queryWhere(q, ctx))
 			wait = logQueryRetryInitial
-			select {
-			case <-ctx.Done():
+			if err = g.serve(ctx, q); ctx.Err() != nil {
 				return
-			case <-g.failed:
-				continue
+			}
+			if err == nil {
+				continue // the connection failed: `Query` already closed the gate; re-open at once
 			}
 		}
 		g.set(nil, err.Error())
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-g.after(wait):
 		}
 		wait = min(2*wait, logQueryRetryCap)
 	}
 }
 
+// serve waits while `q` serves: nil when a query's connection failed (or `ctx` ended), or the error of
+// the first periodic re-check that failed.
+func (g *logQueryGate) serve(ctx context.Context, q logQueryConn) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-g.failed:
+			return nil
+		case <-g.after(logQueryRecheckEvery):
+			attempt, cancel := context.WithTimeout(ctx, dbConnectTimeout)
+			err := g.check(attempt, q)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				return fmt.Errorf("re-verification while serving failed: %w", err)
+			}
+		}
+	}
+}
+
 // queryWhere is a short description of where a verified querier runs, for the AVAILABLE line.
-func queryWhere(q *pgstore.LogQuerier, ctx context.Context) string {
+func queryWhere(q logQueryConn, ctx context.Context) string {
 	id, err := q.Identity(ctx)
 	switch {
 	case err != nil:
@@ -246,22 +302,44 @@ func queryWhere(q *pgstore.LogQuerier, ctx context.Context) string {
 	return "on a primary"
 }
 
-// logQueryOpener is the gate's `open`: verify the role on `dsn` for `owner` (writing nothing — it may be a
-// standby), then refuse a server that is the main database's own unless `allowShared`.
-func logQueryOpener(dsn string, db *pgstore.DB, owner worker.Owner, allowShared bool) func(context.Context) (*pgstore.LogQuerier, error) {
-	return func(ctx context.Context) (*pgstore.LogQuerier, error) {
-		q, err := pgstore.OpenLogQuery(ctx, dsn, owner.String())
-		if err != nil {
-			return nil, fmt.Errorf("%v (provision it on the primary with -%s)", err, flagProvisionLogQuery)
+// logQueryCheck is the gate's `check`, and the second half of its `open`: the role verifies on the query
+// connection for its owner (writing nothing — it may be a standby), and that connection's server is not
+// the main database's own unless `allowShared`.
+func logQueryCheck(db *pgstore.DB, allowShared bool) func(context.Context, logQueryConn) error {
+	return func(ctx context.Context, c logQueryConn) error {
+		q, ok := c.(*pgstore.LogQuerier)
+		if !ok {
+			return fmt.Errorf("the query connection is a %T, not a verified querier", c)
+		}
+		if err := q.Verify(ctx); err != nil {
+			return provisionHint(err)
 		}
 		mainID, err := pgstore.IdentityOf(ctx, db.SQL())
-		if err == nil {
-			var queryID pgstore.ServerIdentity
-			if queryID, err = q.Identity(ctx); err == nil {
-				err = isolationRefusal(mainID, queryID, allowShared)
-			}
-		}
 		if err != nil {
+			return err
+		}
+		queryID, err := q.Identity(ctx)
+		if err != nil {
+			return err
+		}
+		return isolationRefusal(mainID, queryID, allowShared)
+	}
+}
+
+// provisionHint is a role-check failure with the mode that repairs it.
+func provisionHint(err error) error {
+	return fmt.Errorf("%v (provision it on the primary with -%s)", err, flagProvisionLogQuery)
+}
+
+// logQueryOpener is the gate's `open`: connect and verify the role on `dsn` for `owner`, then the
+// isolation check — through `check`, so opening and re-checking are ONE predicate.
+func logQueryOpener(dsn string, owner worker.Owner, check func(context.Context, logQueryConn) error) func(context.Context) (logQueryConn, error) {
+	return func(ctx context.Context) (logQueryConn, error) {
+		q, err := pgstore.OpenLogQuery(ctx, dsn, owner.String())
+		if err != nil {
+			return nil, provisionHint(err)
+		}
+		if err := check(ctx, q); err != nil {
 			q.Close()
 			return nil, err
 		}
@@ -286,6 +364,7 @@ func logQuerySetup(dsn string, db *pgstore.DB, reads *transcript.Store, owner wo
 			"(multi-user) instances never get the SQL route (operator decision Q2); the route is absent")
 		return nil, ", transcript SQL route ABSENT (not a single-user search instance)", nil
 	}
-	gate := newLogQueryGate(owner.String(), logQueryOpener(dsn, db, owner, allowShared), log)
+	check := logQueryCheck(db, allowShared)
+	gate := newLogQueryGate(owner.String(), logQueryOpener(dsn, owner, check), check, log)
 	return gate, ", transcript SQL route configured (verifying the query role in the background; 503 until it does)", nil
 }

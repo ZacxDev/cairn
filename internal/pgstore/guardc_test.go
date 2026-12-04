@@ -137,7 +137,14 @@ var pgstoreLedger = map[string]string{
 	"LogQueryProvisioning.Password": "string",
 	"LogQueryProvisioning.Owner":    "string",
 	"LogQueryProvisioning.MainRole": "string",
-	"VerifyLogQueryRole":            "func(context.Context, *sql.DB, string) error",
+	"VerifyLogQueryRole":            "func(context.Context, rowQuerier, string) error",
+	// #328 audit round 1: the serving gate's periodic re-check, the takeover refusal, and the provisioning
+	// mode's non-migrating open. None carries a value — an error, a sentinel, a `*DB`.
+	"LogQuerier.Verify":          "(*LogQuerier) func(context.Context) error",
+	"ErrLogQueryRoleTaken":       `var = errors.New("pgstore: the query role already exists and was not created by the provisioning mode")`,
+	"OpenForProvisioning":        "func(context.Context, string) (*DB, error)",
+	"ErrSchemaNotMigrated":       `var = errors.New("pgstore: the database's schema is not at this build's version")`,
+	"rowQuerier.QueryRowContext": "func(context.Context, string, ...any) *sql.Row",
 	// The isolation check's input (operator decision on #328): which server a connection reached.
 	"ServerIdentity":            "struct",
 	"ServerIdentity.SystemID":   "string",

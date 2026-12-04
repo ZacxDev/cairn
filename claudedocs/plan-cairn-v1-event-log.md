@@ -485,9 +485,10 @@ at 1,000 rows and 1 MiB.
 
 Provisioning is a one-shot operator mode against the PRIMARY (`cairn-ui -provision-log-query-role`). It is not a
 migration, for three reasons: roles are cluster-wide, the password is a secret, and the PUBLIC REVOKEs need a
-superuser. It grants the revoked functions back to the main role, so `cairn-ui` never needs to be one. At startup
-`cairn-ui` only verifies, and it refuses a query connection on its own server unless
-`-log-query-allow-shared-primary`.
+superuser. It grants the revoked functions back to the main role, named by the REQUIRED `-log-query-main-role`,
+so `cairn-ui` never needs to be one. It never migrates, and it refuses to take over an existing role it did not
+create. `cairn-ui` only verifies — when the route comes up and every 60 s while it serves — and it refuses a
+query connection on its own server unless `-log-query-allow-shared-primary`.
 
 🔴 **Any SQL-verb failure disables only the verb**: a 503 with the reason, a loud line per state change, and a
 backoff re-verify. Only an unparseable DSN refuses to start.

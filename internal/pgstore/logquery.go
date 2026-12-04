@@ -26,15 +26,18 @@ import (
 // 🔴 ISOLATION (operator decision on #328): the query connection is meant to reach a READ-ONLY PHYSICAL
 // STANDBY of the main database, not the primary. The role, its views and its grants are created ON THE
 // PRIMARY by an operator mode ([ProvisionLogQueryRole], `cairn-ui -provision-log-query-role`) and arrive
-// on the standby by replication; at startup `cairn-ui` only VERIFIES the role ([VerifyLogQueryRole],
-// which writes nothing) and refuses a query connection that reaches the SAME server as its main one
-// ([ServerIdentity]) unless told otherwise.
+// on the standby by replication; `cairn-ui` only VERIFIES the role ([VerifyLogQueryRole], which writes
+// nothing) and refuses a query connection that reaches the SAME server as its main one ([ServerIdentity])
+// unless told otherwise — when the route comes up AND AGAIN EVERY MINUTE while it serves
+// (`cmd/cairn-ui`'s `logQueryRecheckEvery`).
 //
 // 🔴 THE GUARANTEE, AS IMPLEMENTED. A statement run here:
 //   - reads rows of the two views [LogSessionsView] and [LogUnitsView] and nothing else outside the
 //     system catalogs — the role holds SELECT on those two views, USAGE on their schema, and no other
 //     table, sequence, column or schema privilege ([VerifyLogQueryRole] refuses to enable the route
-//     otherwise, so a later stray GRANT disables the verb rather than widening it);
+//     otherwise, and is re-run while serving, so a later stray GRANT — or a failover that puts the query
+//     connection on the main server — disables the verb at the next check. ⚠ BETWEEN two checks (up to
+//     a minute) such a GRANT is live: the check bounds how long a widening lasts, it does not prevent it);
 //   - sees only rows of sessions uploaded by the ONE owner the views were provisioned for: the owner is a
 //     LITERAL in each view's definition, and each view is a SECURITY BARRIER, so no expression of the
 //     caller's that is not leakproof is evaluated on a row the filter rejects;
@@ -262,14 +265,25 @@ type LogQueryProvisioning struct {
 	Role, Password string
 	// Owner is the ONE uploader key (`<kind>:<id>`) the views serve — `-worker-owner`.
 	Owner string
-	// MainRole is the role `cairn-ui` runs as, granted back every function revoked from PUBLIC. "" is
-	// the provisioning connection's own `session_user`.
+	// MainRole is the role `cairn-ui` runs as, granted back every function revoked from PUBLIC. REQUIRED.
+	//
+	// 🔴 THERE IS NO DEFAULT, AND THE ONE THERE WAS IS WHY (#328 audit round 1, measured on 18.6). It
+	// defaulted to the provisioning connection's `session_user` — which this mode requires to be a
+	// SUPERUSER, so the grant-back went to a role that never needed it, while a non-superuser `cairn-ui`
+	// lost `set_config` (memo sends failed) and, on its next start, `pg_advisory_lock` (its migration
+	// lock: `42501`, exit 78). The admin and the main role are different roles in exactly the deployment
+	// this mode exists for, so no default can be right; the operator names it.
 	MainRole string
 }
 
+// ErrLogQueryRoleTaken is a query role name that already exists and does NOT carry provisioning's own
+// mark for this database: provisioning would rewrite it cluster-wide, so it refuses.
+var ErrLogQueryRoleTaken = errors.New("pgstore: the query role already exists and was not created by the provisioning mode")
+
 // ProvisionLogQueryRole is the OPERATOR MODE's work (`cairn-ui -provision-log-query-role`), run against
 // the PRIMARY with an admin connection, in ONE transaction: it drops and recreates the two views for
-// `p.Owner`, creates or repairs the role, sets its role-level settings and grants, revokes TEMP and
+// `p.Owner`, creates the role or repairs one IT created ([ErrLogQueryRoleTaken] for any other existing
+// role), sets its role-level settings and grants, revokes TEMP and
 // [logQueryDeniedFunctions] from PUBLIC and grants those functions back to the main role, and drops every
 // role an earlier run created under ANOTHER name. Idempotent: every statement converges the database to
 // the same state, so a weakened role is put back. A physical standby receives all of it by replication.
@@ -293,8 +307,11 @@ type LogQueryProvisioning struct {
 // pronamespace = 'pg_catalog'::regnamespace AND proname = ANY(<the list>)` prints the last line's
 // statements.)
 func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) error {
-	if p.Role == "" || p.Password == "" || p.Owner == "" {
-		return errors.New("pgstore: provisioning the query role needs a role, a password and an owner")
+	if p.Role == "" || p.Password == "" || p.Owner == "" || p.MainRole == "" {
+		return errors.New("pgstore: provisioning the query role needs a role, a password, an owner and the main role")
+	}
+	if p.MainRole == p.Role {
+		return errors.New("pgstore: provisioning the query role: the query role cannot be the main role")
 	}
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -348,13 +365,20 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) 
 		return err
 	}
 	mainRole := p.MainRole
-	if mainRole == "" {
-		if err := tx.QueryRowContext(ctx, `SELECT session_user`).Scan(&mainRole); err != nil {
-			return fmt.Errorf("pgstore: provisioning the query role: %w", err)
-		}
+	// 🔴 NEVER TAKE OVER A ROLE THIS MODE DID NOT CREATE. Roles are CLUSTER-wide and the statements below
+	// rewrite one (NOINHERIT, a connection limit, read-only defaults, a new password): a query DSN naming
+	// `cairn-ui`'s own login, or any other role, was measured being rewritten and the run answering 0
+	// (#328 audit round 1). An existing role is repaired only when it carries this mode's mark FOR THIS
+	// DATABASE; anything else — unmarked, or another database's query role — is refused before any change.
+	var exists, ours bool
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) > 0, coalesce(bool_or(shobj_description(oid, 'pg_authid') = $2 || current_database()), false)
+		FROM pg_roles WHERE rolname = $1`, p.Role, logQueryRoleComment).Scan(&exists, &ours); err != nil {
+		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
 	}
-	if mainRole == p.Role {
-		return errors.New("pgstore: provisioning the query role: the query role cannot be the main role")
+	if exists && !ours {
+		return fmt.Errorf("%w: %q has no `%s<this database>` comment, so it belongs to something else and rewriting it "+
+			"would change it cluster-wide. Nothing was changed; name a NEW role in the query DSN", ErrLogQueryRoleTaken,
+			p.Role, logQueryRoleComment)
 	}
 	// The views: DROPPED AND RECREATED every run, so a run for another owner rewrites them and a run after
 	// a migration that had to drop them puts them back. The binding table an earlier build of this route
@@ -383,10 +407,6 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) 
 		if err := execFormatted("drop the role "+old, `'DROP ROLE %I', $1::text`, old); err != nil {
 			return err
 		}
-	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, p.Role).Scan(&exists); err != nil {
-		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
 	}
 	if !exists {
 		if err := execFormatted("create the role", `'CREATE ROLE %I', $1::text`, p.Role); err != nil {
@@ -487,7 +507,7 @@ func placeholderArgs(string) string { return `, $1::text, $2::text` }
 //
 // 🔴 IT WRITES NOTHING, so it runs unchanged on a hot standby — where `pg_is_in_recovery()` is true and
 // every write is refused. Every clause is a catalog read or a privilege function.
-func VerifyLogQueryRole(ctx context.Context, conn *sql.DB, owner string) error {
+func VerifyLogQueryRole(ctx context.Context, conn rowQuerier, owner string) error {
 	var bad []string
 	check := func(clause, query string, args ...any) {
 		var ok bool
@@ -634,6 +654,70 @@ func OpenLogQuery(ctx context.Context, dsn, owner string) (*LogQuerier, error) {
 
 // Owner is the uploader key the views were verified to serve.
 func (q *LogQuerier) Owner() string { return q.owner }
+
+// Verify re-runs [VerifyLogQueryRole] for the querier's owner, every clause on ONE connection (the pool
+// keeps none idle, so a check through the pool would set up a connection per clause). `cairn-ui` calls
+// it while serving, so a role widened after the route came up is noticed without a reconnect.
+func (q *LogQuerier) Verify(ctx context.Context) error {
+	conn, err := q.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("pgstore: the query role could not connect to re-verify: %w", err)
+	}
+	defer conn.Close()
+	return VerifyLogQueryRole(ctx, conn, q.owner)
+}
+
+// rowQuerier is what [VerifyLogQueryRole] reads through: a pool or one connection.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// ErrSchemaNotMigrated is [OpenForProvisioning] on a database this build has not migrated.
+var ErrSchemaNotMigrated = errors.New("pgstore: the database's schema is not at this build's version")
+
+// OpenForProvisioning connects for the provisioning mode WITHOUT MIGRATING, and refuses a database whose
+// schema is not at exactly this build's version.
+//
+// 🔴 WHY NOT [Open]: Open MIGRATES, and the provisioning connection is a SUPERUSER — so any migration it
+// applied would create SUPERUSER-OWNED tables that `cairn-ui`, running as its own role, could then not
+// alter (#328 audit round 1). The schema is applied by `cairn-ui` itself, as the role it runs as; this
+// mode only reads that it was.
+func OpenForProvisioning(ctx context.Context, dsn string) (*DB, error) {
+	if dsn == "" {
+		return nil, ErrNoDSN
+	}
+	pool, err := sql.Open(DriverName, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("pgstore: opening the connection pool failed (the connection string is deliberately not echoed — it carries a password): %w", redact(err, dsn))
+	}
+	pool.SetMaxOpenConns(2)
+	fail := func(err error) (*DB, error) { pool.Close(); return nil, err }
+	if err := pool.PingContext(ctx); err != nil {
+		return fail(fmt.Errorf("pgstore: the database did not answer a ping (the connection string is deliberately not echoed — it carries a password): %w", redact(err, dsn)))
+	}
+	var applied []int64
+	var ledger bool
+	if err := pool.QueryRowContext(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&ledger); err != nil {
+		return fail(fmt.Errorf("pgstore: reading the schema version: %w", err))
+	}
+	if ledger {
+		if err := pool.QueryRowContext(ctx, `SELECT coalesce(array_agg(version ORDER BY version), '{}') FROM schema_migrations`).
+			Scan(pq.Array(&applied)); err != nil {
+			return fail(fmt.Errorf("pgstore: reading the schema version: %w", err))
+		}
+	}
+	known := knownVersions()
+	same := len(applied) == len(known)
+	for i := 0; same && i < len(known); i++ {
+		same = applied[i] == int64(known[i])
+	}
+	if !same {
+		return fail(fmt.Errorf("%w (applied %v, this build's %v). Start cairn-ui against this database first — AS THE "+
+			"ROLE IT RUNS AS, so it applies the schema and owns the tables — then re-run the provisioning mode; this mode "+
+			"never migrates, because its connection is a superuser's", ErrSchemaNotMigrated, applied, known))
+	}
+	return &DB{sql: pool}, nil
+}
 
 // Identity is the server the query connection reaches.
 func (q *LogQuerier) Identity(ctx context.Context) (ServerIdentity, error) {

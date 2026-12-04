@@ -342,15 +342,19 @@ func main() {
 	logQueryDefault, logQueryErr := logQueryDSNDefault(os.Getenv)
 	logQueryDSN := flag.String(flagLogQueryDSN, logQueryDefault,
 		"PostgreSQL connection string for the DEDICATED, SELECT-only role the L2 SQL route (`cairn log query`) runs "+
-			"as; provisioned on start through -db-dsn (which must be a superuser). NO DEFAULT: unset, there is no SQL "+
-			"route. Single-user instances only (prefer $"+EnvUILogQueryDSN+": a flag value is in argv)")
+			"as, on a READ-ONLY PHYSICAL STANDBY of -db-dsn's database. cairn-ui never creates that role: it is "+
+			"provisioned once on the PRIMARY by -"+flagProvisionLogQuery+", and cairn-ui only VERIFIES it (and that "+
+			"this connection is not -db-dsn's own server) when the route comes up and every minute while it serves; "+
+			"any failure is a 503 on that verb alone. NO DEFAULT: unset, there is no SQL route. Single-user instances "+
+			"only (prefer $"+EnvUILogQueryDSN+": a flag value is in argv)")
 	provisionLogQueryMode := flag.Bool(flagProvisionLogQuery, false,
 		"ONE-SHOT OPERATOR MODE: create or repair the query role named by $"+EnvUILogQueryDSN+" (its user and password) and "+
 			"its two views for -"+flagWorkerOwner+", through -db-dsn as a SUPERUSER connection to the PRIMARY, then exit. "+
 			"A physical standby receives the result by replication")
 	logQueryMainRole := flag.String(flagLogQueryMainRole, "",
-		"with -"+flagProvisionLogQuery+": the role cairn-ui runs as, granted back every function provisioning revokes "+
-			"from PUBLIC (default: the -db-dsn connection's own user)")
+		"REQUIRED with -"+flagProvisionLogQuery+": the role cairn-ui RUNS AS (the user in its own -db-dsn), granted "+
+			"back every function provisioning revokes from PUBLIC. No default: -db-dsn in that mode is a superuser, "+
+			"which is never the right answer")
 	logQueryAllowShared := flag.Bool(flagLogQueryAllowShared, false,
 		"accept a $"+EnvUILogQueryDSN+" that reaches the SAME server as -db-dsn. Without it that refuses to start: a "+
 			"statement's memory is bounded by nothing, so the SQL route belongs on an isolated standby")

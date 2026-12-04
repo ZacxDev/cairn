@@ -219,12 +219,20 @@ the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healin
     owner rewrites them);
   - it creates or repairs the role, its settings and its grants, and DROPS roles it created earlier under other
     names (they carry its `COMMENT ON ROLE` mark);
-  - it revokes TEMP and the deny list from PUBLIC, and GRANTS them back to the main role (`-log-query-main-role`,
-    default the admin user), so `cairn-ui` never needs to be a superuser.
+  - it revokes TEMP and the deny list from PUBLIC, and GRANTS them back to the main role — the role `cairn-ui`
+    runs as, named by **`-log-query-main-role`, which is REQUIRED** (no default: the admin user is a superuser,
+    and granting to it left a non-superuser `cairn-ui` without `set_config` and its migration lock) — so
+    `cairn-ui` never needs to be a superuser;
+  - it REFUSES a query-role name that already exists without its own mark for this database (it would
+    otherwise rewrite that role cluster-wide), and a query role equal to the main role;
+  - it does NOT migrate: the schema must already be at this build's version, applied by `cairn-ui` itself as
+    its own role (start it once first), so no table is ever superuser-owned.
 
   Idempotent. It refuses a standby. The standby receives all of it by replication.
-- **Any SQL-verb failure disables only the verb, never `cairn-ui`.** At startup the surface only VERIFIES
-  (`pgstore.VerifyLogQueryRole`, which writes nothing, so it runs on a hot standby). These each leave the route
+- **Any SQL-verb failure disables only the verb, never `cairn-ui`.** The surface only VERIFIES
+  (`pgstore.VerifyLogQueryRole`, which writes nothing, so it runs on a hot standby) — when the route comes up,
+  and again **every 60 s while it serves**, together with the isolation check, so a later GRANT or a failover
+  that promotes the standby closes the route at the next check (⚠ not before it). These each leave the route
   answering **503 `{"error":"sql-unavailable","reason":…}`**: a standby that is down, a role not yet
   replicated, a role that does not verify (including views provisioned for another owner), and the
   isolation refusal. One loud line is logged per change of state, and the gate re-verifies on a backoff

@@ -196,6 +196,11 @@ DECLARED_TESTS = {
         "TestTheMainRoleKeepsEveryRevokedFunction",
         "TestTheServerIdentityTellsTheSameServerApart",
         "TestVerificationWritesNothing",
+        # #328 audit round 1: no takeover of a role provisioning did not create, the main role required,
+        # and the provisioning open never migrates.
+        "TestProvisioningRefusesToTakeOverARoleItDidNotCreate",
+        "TestProvisioningNeedsTheMainRole",
+        "TestOpenForProvisioningNeverMigrates",
     },
     "internal/pgstore/export_logquery_pgtest_test.go": set(),
     "cmd/cairn-ui/logquery_pgtest_test.go": {
@@ -203,6 +208,9 @@ DECLARED_TESTS = {
         "TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned",
         "TestASharedServerOrADownStandbyIsA503NotAnOutage",
         "TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent",
+        # #328 audit round 1: a non-superuser main role survives provisioning; the mode never migrates.
+        "TestProvisioningKeepsANonSuperuserMainRoleWorking",
+        "TestTheProvisioningModeNeverMigrates",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",

@@ -175,10 +175,10 @@ func newSQLRig(t *testing.T) *sqlRig {
 
 // provision runs [pgstore.ProvisionLogQueryRole] exactly as the operator mode
 // (`cairn-ui -provision-log-query-role`) calls it: the role and password from the query DSN, the owner, and
-// no main-role override.
+// the main role — here the rig's own login, which is what `cairn-ui` runs as in this tier.
 func (r *sqlRig) provision(owner string) error {
 	return pgstore.ProvisionLogQueryRole(context.Background(), r.db,
-		pgstore.LogQueryProvisioning{Role: r.role, Password: r.password, Owner: owner})
+		pgstore.LogQueryProvisioning{Role: r.role, Password: r.password, Owner: owner, MainRole: r.admin})
 }
 
 // seed is the world: owner A's session with two units whose texts are integers, and owner B's with
@@ -759,7 +759,8 @@ func TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing(t *tes
 	}
 	defer db.Close()
 	other := "cq_other_" + randomHex(t, 4)
-	err = pgstore.ProvisionLogQueryRole(ctx, db, pgstore.LogQueryProvisioning{Role: other, Password: "pw", Owner: sqlOwnerA})
+	err = pgstore.ProvisionLogQueryRole(ctx, db, pgstore.LogQueryProvisioning{Role: other, Password: "pw", Owner: sqlOwnerA,
+		MainRole: plain})
 	if err == nil || !strings.Contains(err.Error(), "SUPERUSER") {
 		t.Fatalf("a non-superuser main role provisioned: %v", err)
 	}
@@ -961,4 +962,129 @@ func TestVerificationWritesNothing(t *testing.T) {
 	if err := pgstore.VerifyLogQueryRole(context.Background(), p, sqlOwnerA); err != nil {
 		t.Errorf("the check fails on a read-only session: %v", err)
 	}
+}
+
+// roleState is the attributes and settings provisioning would rewrite, read back to show a REFUSED run left
+// a role exactly as it was.
+func roleState(t *testing.T, db *pgstore.DB, role string) string {
+	t.Helper()
+	var s string
+	if err := db.SQL().QueryRow(`SELECT format('inherit=%s connlimit=%s config=%s comment=%s', rolinherit, rolconnlimit,
+		coalesce(array_to_string(rolconfig, ','), '<none>'), coalesce(shobj_description(oid, 'pg_authid'), '<none>'))
+		FROM pg_roles WHERE rolname = $1`, role).Scan(&s); err != nil {
+		t.Fatalf("reading %s: %v", role, err)
+	}
+	return s
+}
+
+// TestProvisioningRefusesToTakeOverARoleItDidNotCreate — #328 audit round 1, finding 2: a query DSN naming
+// an EXISTING role (measured: `cairn-ui`'s own login) had provisioning rewrite it cluster-wide — NOINHERIT,
+// a connection limit of 4, read-only defaults, a new password — and answer success. Each case below must be
+// REFUSED and leave the role byte-for-byte as it was: a role with no mark, a role carrying the mark for
+// ANOTHER database, and a query role that IS the main role. POSITIVE CONTROL: the rig's own role, which
+// carries this database's mark, re-provisions.
+func TestProvisioningRefusesToTakeOverARoleItDidNotCreate(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	unmarked, neighbour := "cq_taken_"+randomHex(t, 4), "cq_nbr_"+randomHex(t, 4)
+	for _, stmt := range []string{
+		`CREATE ROLE ` + unmarked + ` LOGIN INHERIT PASSWORD 'before'`,
+		`CREATE ROLE ` + neighbour + ` LOGIN INHERIT PASSWORD 'before'`,
+		`COMMENT ON ROLE ` + neighbour + ` IS 'cairn log-query role (cairn-ui -provision-log-query-role) for database cq_some_other_db'`,
+	} {
+		if _, err := r.db.SQL().Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, role := range []string{unmarked, neighbour} {
+			_, _ = r.db.SQL().Exec(`DROP OWNED BY ` + role + `; DROP ROLE IF EXISTS ` + role)
+		}
+	})
+	for _, tc := range []struct{ name, role, main, want string }{
+		{"a role with no mark", unmarked, r.admin, "not created by the provisioning mode"},
+		{"another database's query role", neighbour, r.admin, "not created by the provisioning mode"},
+		{"the main role itself", unmarked, unmarked, "cannot be the main role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := roleState(t, r.db, tc.role)
+			err := pgstore.ProvisionLogQueryRole(ctx, r.db, pgstore.LogQueryProvisioning{Role: tc.role, Password: "after",
+				Owner: sqlOwnerA, MainRole: tc.main})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("provisioning %s answered %v, want a refusal naming %q", tc.role, err, tc.want)
+			}
+			if after := roleState(t, r.db, tc.role); after != before {
+				t.Errorf("the refused run changed %s:\n before %s\n after  %s", tc.role, before, after)
+			}
+		})
+	}
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Errorf("POSITIVE CONTROL: the role provisioning created does not re-provision: %v", err)
+	}
+}
+
+// TestProvisioningNeedsTheMainRole — #328 audit round 1, finding 1: there is no default main role (the one
+// there was granted the revoked functions to the SUPERUSER admin instead of `cairn-ui`'s role). An empty
+// one is refused before anything changes: no query role is created.
+func TestProvisioningNeedsTheMainRole(t *testing.T) {
+	r := newSQLRig(t)
+	other := "cq_nomain_" + randomHex(t, 4)
+	err := pgstore.ProvisionLogQueryRole(context.Background(), r.db, pgstore.LogQueryProvisioning{Role: other,
+		Password: "pw", Owner: sqlOwnerA})
+	// The WHOLE refusal, not "the main role": without the guard Postgres refuses `GRANT … TO ""` itself, and
+	// that wrapped error names "the main role" too — measured, a mutant removing the guard survived the
+	// shorter assertion.
+	const refusal = "pgstore: provisioning the query role needs a role, a password, an owner and the main role"
+	if err == nil || err.Error() != refusal {
+		t.Errorf("provisioning without a main role answered %v, want a refusal naming the main role (%q)", err, refusal)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, other); n != 0 {
+		t.Errorf("the refused run created %s", other)
+	}
+}
+
+// TestOpenForProvisioningNeverMigrates — #328 audit round 1, finding 4: the provisioning mode's connection
+// is a SUPERUSER, so it must not apply the schema (the tables would be superuser-owned). On a database with
+// NO schema it refuses with [pgstore.ErrSchemaNotMigrated] and leaves no migration ledger behind; once the
+// schema is applied (by [pgstore.Open], as `cairn-ui` does) it opens. The second half is the POSITIVE
+// CONTROL that the refusal is about the schema, not the connection.
+func TestOpenForProvisioningNeverMigrates(t *testing.T) {
+	ctx := context.Background()
+	base := requireDSN(t)
+	admin, err := sql.Open(pgstore.DriverName, base)
+	if err != nil {
+		t.Fatalf("could not vouch: %v", err)
+	}
+	defer admin.Close()
+	name := "cq_mig_" + randomHex(t, 5)
+	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatalf("could not vouch: %v", err)
+	}
+	t.Cleanup(func() { _, _ = admin.Exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`) })
+	dsn := withDatabase(base, name)
+	if db, err := pgstore.OpenForProvisioning(ctx, dsn); !errors.Is(err, pgstore.ErrSchemaNotMigrated) {
+		if db != nil {
+			db.Close()
+		}
+		t.Fatalf("an unmigrated database: %v, want ErrSchemaNotMigrated", err)
+	}
+	probe, err := sql.Open(pgstore.DriverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	var ledger bool
+	if err := probe.QueryRow(`SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&ledger); err != nil || ledger {
+		t.Fatalf("the refused open left a migration ledger (%v, %v)", ledger, err)
+	}
+	migrated, err := pgstore.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated.Close()
+	db, err := pgstore.OpenForProvisioning(ctx, dsn)
+	if err != nil {
+		t.Fatalf("POSITIVE CONTROL: a migrated database is refused: %v", err)
+	}
+	db.Close()
 }
