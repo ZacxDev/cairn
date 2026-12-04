@@ -87,12 +87,14 @@ func logVerbFlags() []string {
 	return out
 }
 
-var logNotes = "Actions (the first positional):\n" +
+var logNotes = logQuerySyntax + "\n" +
+	"\n" +
+	"Actions (the first positional):\n" +
 	"  list            your stored sessions, newest first: id, first and last time, cwd, first prompt\n" +
 	"  search QUERY    full-text search over what was said and done (user and assistant text, tool calls and\n" +
-	"                  bounded tool results; never thinking). QUERY is web-search syntax: words, \"a phrase\",\n" +
-	"                  `or`, -excluded. One hit per block, best first — the best among the 1000 MOST RECENT\n" +
-	"                  matches, not of all time (narrow with --since/--until to reach older ones):\n" +
+	"                  bounded tool results; never thinking), in the QUERY syntax above. One hit per block,\n" +
+	"                  best first — the best among the 1000 MOST RECENT matches, not of all time (narrow with\n" +
+	"                  --since/--until to reach older ones):\n" +
 	"                    <session> #<seq>  <ts>  <role>/<kind>[:tool]  cwd=<cwd>\n" +
 	"                        <snippet>\n" +
 	"  read SESSION    the stored records verbatim: --from SEQ [--to SEQ], or --around SEQ [--context N]\n" +
@@ -101,6 +103,13 @@ var logNotes = "Actions (the first positional):\n" +
 	"DATE is YYYY-MM-DD (an --until date includes that day) or an RFC 3339 time.\n" +
 	"It asks cairn-ui's client listener ($CAIRN_UI_URL) with your own credential ($CAIRN_UI_TOKEN). Search\n" +
 	"exists only on a single-user instance (cairn-ui -transcript-single-user with a database)."
+
+// logQuerySyntax is the first thing `cairn log --help` says after the verb's line, because an agent
+// reads it before writing a QUERY: what the syntax IS, and that grep's is not it.
+const logQuerySyntax = "QUERY SYNTAX — full-text search, NOT regex or grep: per-word, with English stemming (`deploys`\n" +
+	"matches `deploy`). Words (every one must match), \"an exact phrase\", a OR b, -excluded. `\\|` `.*` `^` `$`\n" +
+	"`[a-z]` `\\b` `(?i)` are not operators: outside quotes, a query using them is searched as its translation\n" +
+	"into words (an exclusion keeps its -) and the answer prints `(searched as: …)`; a quoted phrase is never changed."
 
 // Log is the verb.
 func Log(env Env, opts Options) (int, error) {
@@ -173,6 +182,14 @@ func Log(env Env, opts Options) (int, error) {
 			"-transcript-single-user with a database, and a build that has it)\n", cfg.URL)
 		return ExitUnreachableNoCache, nil
 	case a.status == http.StatusBadRequest:
+		// A refused TRANSLATED query says what was searched first: what the index refused is not what
+		// was written.
+		var refused struct {
+			Translated *transcriptwire.LogTranslation `json:"translated"`
+		}
+		if json.Unmarshal(a.body, &refused) == nil {
+			fmt.Fprint(env.Stderr, translationNote(refused.Translated))
+		}
 		fmt.Fprintf(env.Stderr, "cairn: log: the listener refused the request%s\n", oneLineSuffix(a.body))
 		return ExitUsage, nil
 	case a.status == http.StatusUnauthorized:
@@ -305,6 +322,7 @@ func renderLog(out *bytes.Buffer, action string, body []byte) error {
 				out.WriteString(logPartialNote)
 			}
 			out.WriteString(truncationNote(b.Truncated))
+			out.WriteString(translationNote(b.Translated))
 			return nil
 		}
 		for _, h := range b.Hits {
@@ -325,6 +343,7 @@ func renderLog(out *bytes.Buffer, action string, body []byte) error {
 			out.WriteString(logPartialNote)
 		}
 		out.WriteString(truncationNote(b.Truncated))
+		out.WriteString(translationNote(b.Translated))
 	case "list":
 		var b transcriptwire.LogListBody
 		if err := json.Unmarshal(body, &b); err != nil {
@@ -397,6 +416,15 @@ func truncationNote(tr *transcriptwire.LogTruncation) string {
 	}
 	return fmt.Sprintf("(truncated: ranked the %d most recent of %s matches, %s .. %s; %s)\n",
 		tr.Ranked, of, orDash(tr.OldestAt), orDash(tr.NewestAt), tr.Hint)
+}
+
+// translationNote is the line a TRANSLATED search adds (the query held regex/grep syntax): what was
+// searched instead, and why. "" when the query was searched as written.
+func translationNote(tr *transcriptwire.LogTranslation) string {
+	if tr == nil {
+		return ""
+	}
+	return fmt.Sprintf("(searched as: %s — %s)\n", tr.SearchedAs, tr.Hint)
 }
 
 // transcriptSnippetChars bounds a hit's printed snippet (the listener already cuts it to 300 bytes).

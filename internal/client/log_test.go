@@ -29,6 +29,9 @@ func (logStubIndex) Forget(context.Context, string) error                      {
 func (logStubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
 
 func (logStubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
+	if q.Query == "too broad" {
+		return transcript.IndexPage{}, transcript.ErrQueryTooBroad
+	}
 	if q.Query == "nothing" || q.Offset > 0 {
 		return transcript.IndexPage{}, nil
 	}
@@ -110,6 +113,16 @@ func TestTheLogVerbPrintsTheContractFormat(t *testing.T) {
 			"s-cli-01 #3  -  agent/prompt  cwd=-  stream=subagent:a1\n" +
 			"    the parent's prompt\n" +
 			"(partial: matches older than the last 7 days were not searched in time; narrow with --since/--until)\n"},
+		// A TRANSLATED answer (the query held grep syntax, searched as its translation) says what it
+		// searched, after its hits — and after "no matches" too. A plain query (every row above) prints
+		// no such line.
+		{[]string{"log", "search", `zircon\|ledger`, "--limit", "1"}, "" +
+			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
+			"    a synthetic **request** with a newline\n" +
+			"(more hits: narrow the query or raise --limit)\n" +
+			"(searched as: zircon OR ledger — regex syntax is not supported; this is full-text search)\n"},
+		{[]string{"log", "search", `^nothing$`}, "no matches\n" +
+			"(searched as: nothing — regex syntax is not supported; this is full-text search)\n"},
 		{[]string{"log", "search", "zircon", "--limit", "1"}, "" +
 			"s-cli-01 #1  2000-01-02T03:04:05Z  user/text  cwd=/work/alpha\n" +
 			"    a synthetic **request** with a newline\n" +
@@ -229,3 +242,21 @@ func utf8ValidString(s string) bool { return strings.ToValidUTF8(s, "�") == s 
 
 // The listener's spellings this verb renders are its own wire's: a renamed field would print empty.
 var _ = transcriptwire.LogHit{}
+
+// TestARefusedTranslatedSearchSaysWhatItSearchedBeforeTheError — when the listener refuses a TRANSLATED
+// query (here: too broad), the verb prints the `searched as` line BEFORE the refusal, so the caller sees
+// that what was refused is not what it wrote; a refused plain query prints no such line.
+func TestARefusedTranslatedSearchSaysWhatItSearchedBeforeTheError(t *testing.T) {
+	transcriptHost(t)
+	code, out, stderr := runCLI(t, "log", "search", "too broad$")
+	lines := strings.Split(stderr, "\n")
+	if code != ExitUsage || out != "" || len(lines) < 2 ||
+		lines[0] != "(searched as: too broad — regex syntax is not supported; this is full-text search)" ||
+		!strings.HasPrefix(lines[1], "cairn: log: the listener refused the request") {
+		t.Errorf("a refused translated search: exit %d, stdout %q\nstderr %q", code, out, stderr)
+	}
+	code, _, stderr = runCLI(t, "log", "search", "too broad")
+	if code != ExitUsage || strings.Contains(stderr, "searched as") || !strings.HasPrefix(stderr, "cairn: log: the listener refused") {
+		t.Errorf("a refused plain search: exit %d, stderr %q", code, stderr)
+	}
+}

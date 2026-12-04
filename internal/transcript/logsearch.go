@@ -83,8 +83,10 @@ func (s *Store) LogEnabled() bool {
 // LogQuery is one list or search request.
 type LogQuery struct {
 	// Query is the search text (search only), read by Postgres's `websearch_to_tsquery` — never
-	// spliced into SQL.
+	// spliced into SQL. It is what was SEARCHED: a grep-style query arrives here translated.
 	Query string
+	// TranslatedFrom is the query as the caller wrote it when [TranslateGrepQuery] rewrote it, else "".
+	TranslatedFrom string
 	// Session keeps one session; Cwd keeps sessions whose working directory starts with it.
 	Session, Cwd string
 	// Since is inclusive and Until EXCLUSIVE; a date-only `until` is the END of that day.
@@ -122,6 +124,19 @@ func ParseLogQuery(route string, q url.Values) (LogQuery, error) {
 		}
 		if len(lq.Query) > MaxQueryBytes {
 			return lq, &QueryError{transcriptwire.ParamQuery, fmt.Sprintf("is longer than %d bytes", MaxQueryBytes)}
+		}
+		as, ok, err := TranslateGrepQuery(lq.Query)
+		switch {
+		case err != nil:
+			return lq, &QueryError{transcriptwire.ParamQuery, err.Error()}
+		case ok && as == "":
+			return lq, &QueryError{transcriptwire.ParamQuery, "names no word once its regex syntax is removed (" +
+				transcriptwire.TranslationHint + ")"}
+		case ok && len(as) > MaxQueryBytes:
+			return lq, &QueryError{transcriptwire.ParamQuery, fmt.Sprintf("is longer than %d bytes once its regex syntax "+
+				"is translated (%s)", MaxQueryBytes, transcriptwire.TranslationHint)}
+		case ok:
+			lq.Query, lq.TranslatedFrom = as, lq.Query
 		}
 	}
 	lq.Session = q.Get(ParamSession)
@@ -233,6 +248,9 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 	if err := vis.named(lq.Session); err != nil {
 		return out, err
 	}
+	if lq.TranslatedFrom != "" {
+		out.Translated = translation(lq)
+	}
 	page := lq.Limit + 1
 	var hits []IndexHit
 	for i := 0; i < searchPages && len(hits) <= lq.Limit; i++ {
@@ -316,6 +334,21 @@ func (s *Store) ListSessions(ctx context.Context, viewer Viewer, lq LogQuery) (t
 	return out, nil
 }
 
+// queryRefused is the 400 for a query the index refused. A TRANSLATED query's refusal still carries
+// `translated`: the caller must see that what was refused is not what it wrote.
+func queryRefused(lq LogQuery, why error) (int, []byte, error) {
+	body := map[string]any{"error": "bad-request", "detail": transcriptwire.ParamQuery + ": " + why.Error()}
+	if lq.TranslatedFrom != "" {
+		body["translated"] = translation(lq)
+	}
+	return http.StatusBadRequest, append(marshal(body), '\n'), nil
+}
+
+// translation is what a translated query's answer carries.
+func translation(lq LogQuery) *transcriptwire.LogTranslation {
+	return &transcriptwire.LogTranslation{From: lq.TranslatedFrom, SearchedAs: lq.Query, Hint: transcriptwire.TranslationHint}
+}
+
 // AnswerLog serves one search route — [transcriptwire.RouteLogList] or [transcriptwire.RouteLogSearch] —
 // for `viewer`: the HTTP status and the body, and, for a 500, the error a listener logs.
 //
@@ -344,9 +377,9 @@ func (s *Store) AnswerLog(ctx context.Context, viewer Viewer, route string, q ur
 	case errors.Is(err, errUnseen):
 		return http.StatusNotFound, []byte(UnseenBody), nil
 	case errors.Is(err, ErrQueryUnsearchable):
-		return badRequest(&QueryError{transcriptwire.ParamQuery, ErrQueryUnsearchable.Error()})
+		return queryRefused(lq, ErrQueryUnsearchable)
 	case errors.Is(err, ErrQueryTooBroad):
-		return badRequest(&QueryError{transcriptwire.ParamQuery, ErrQueryTooBroad.Error()})
+		return queryRefused(lq, ErrQueryTooBroad)
 	case err != nil:
 		return http.StatusInternalServerError, []byte(`{"error":"internal"}` + "\n"), err
 	}

@@ -5,6 +5,7 @@ package pgstore_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -780,5 +781,67 @@ func TestALongSessionThatStartedBeforeTheWindowIsInIt(t *testing.T) {
 	if len(got.Hits) != 2 || !got.Truncated || got.MatchesExact || got.Matches != 3 {
 		t.Fatalf("a long session's recent matches: %d hits truncated=%v exact=%v matches=%d, want 2 hits answered by the "+
 			"window (truncated, a lower-bound count of 3)", len(got.Hits), got.Truncated, got.MatchesExact, got.Matches)
+	}
+}
+
+// TestARegexStyleQueryFindsWhatItsTranslationFinds — a grep-style query, through the real parser and
+// the real `websearch_to_tsquery`, answers the SAME hits as the web-search query it translates to, and
+// says so. Before the translator, `deploy\|fail` was `'deploy' & 'fail'` (measured: no session holds
+// both words, so no hits) and `zircon.*ledger` was the phrase `'zircon' <-> 'ledger'` (no unit has
+// them adjacent). POSITIVE CONTROL: each translated form finds a non-empty set.
+func TestARegexStyleQueryFindsWhatItsTranslationFinds(t *testing.T) {
+	r := newE2E(t, func() time.Time { return transcripttest.Clock })
+	for root, text := range map[string]string{
+		"s-pgidx-rx-deploy": "the deploy finished cleanly",
+		"s-pgidx-rx-fail":   "the build will fail again",
+		"s-pgidx-rx-both":   "a zircon sits beside the old ledger",
+		"s-pgidx-rx-none":   "nothing relevant here",
+	} {
+		transcripttest.Append(t, r.a, transcripttest.Session{Root: root, Owner: pgOwnerA}, "main",
+			[]string{`{"type":"user","timestamp":"2000-01-02T03:00:00Z","message":{"role":"user","content":"` + text + `"}}`})
+		r.index(t, root)
+	}
+	ask := func(q string) transcriptwire.LogSearchBody {
+		t.Helper()
+		code, body, err := r.s.AnswerLog(context.Background(), pgViewer, transcriptwire.RouteLogSearch, url.Values{"q": {q}})
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("q=%q answered %d %s (%v)", q, code, body, err)
+		}
+		var b transcriptwire.LogSearchBody
+		if err := json.Unmarshal(body, &b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	sessions := func(b transcriptwire.LogSearchBody) []string {
+		var out []string
+		for _, h := range b.Hits {
+			out = append(out, h.Session)
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, tc := range []struct {
+		grep, plain string
+		want        []string
+	}{
+		{`deploy\|fail`, `deploy OR fail`, []string{"s-pgidx-rx-deploy", "s-pgidx-rx-fail"}},
+		{`deploy|fail`, `deploy OR fail`, []string{"s-pgidx-rx-deploy", "s-pgidx-rx-fail"}},
+		{`zircon.*ledger`, `zircon ledger`, []string{"s-pgidx-rx-both"}},
+		{`^zircon\s+ledger`, `zircon ledger`, []string{"s-pgidx-rx-both"}},
+	} {
+		plain, grep := ask(tc.plain), ask(tc.grep)
+		if got := sessions(plain); !slices.Equal(got, tc.want) {
+			t.Fatalf("POSITIVE CONTROL: %q finds %v, want %v", tc.plain, got, tc.want)
+		}
+		if plain.Translated != nil {
+			t.Errorf("%q is plain web-search syntax and was translated: %+v", tc.plain, plain.Translated)
+		}
+		if got := sessions(grep); !slices.Equal(got, tc.want) {
+			t.Errorf("%q finds %v, want what %q finds: %v", tc.grep, got, tc.plain, tc.want)
+		}
+		if grep.Translated == nil || grep.Translated.From != tc.grep || grep.Translated.SearchedAs != tc.plain {
+			t.Errorf("%q answered translated=%+v, want from %q searched as %q", tc.grep, grep.Translated, tc.grep, tc.plain)
+		}
 	}
 }

@@ -180,8 +180,20 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
   many were ranked and their `oldest_at`..`newest_at` span — and the CLI prints it after the hits or after
   `no matches`. `partial` is different: the budget ran out. A query with nothing to look for (only `-word`s,
   querytree `T`) and one whose window step outlives the statement timeout are each a 400 naming `q` and why.
-- **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query parsed
-  by `websearch_to_tsquery` (never spliced), a 4 s search budget; the `log` verb also cuts every printed
+- 🔴 **The QUERY is full-text, not regex — and grep syntax is TRANSLATED, then TOLD** (operator decision).
+  `websearch_to_tsquery` knows words, `"a phrase"`, `or` and `-excluded`; every other character is
+  punctuation, so `deploy\|fail` searched for BOTH words and `deploy.*fail` for the adjacent pair, and either
+  read as an empty answer. `ParseLogQuery` therefore runs `TranslateGrepQuery` (`grepquery.go`) on every search:
+  `a\|b`/`a|b` → `a OR b`; `.*` `^` `$` `\b` `\s` `\w` `\d` `[a-z]` `(...)` `{n,m}` → word boundaries; `\.` → `.`;
+  `(?i)` dropped. It runs ONLY when the text OUTSIDE quotes matches the `regexSyntax` set — a plain query
+  (`-term`, `or`, `ledger.md`, `[cairn-ui]`, `C:\Users`, `-v`) is searched byte for byte, and a quoted phrase is
+  NEVER changed. An exclusion keeps its `-` on every word it yields (`-(a|b)` → `-a -b`); one it cannot state
+  exactly (`-(a.*b)`) is a 400 naming `q`: `regex syntax is not supported; did you mean: …`. A translated answer
+  carries `translated` (`translated_from`, `searched_as`, `hint`) — on a 400 the index returns for it too — and
+  the CLI prints `(searched as: … — regex syntax is not supported; this is full-text search)`. A query naming no
+  word once translated (`.*`), or longer than 256 bytes once translated, is a 400 naming `q`.
+- **Bounded:** 50 hits / 200 sessions per answer, 300-byte snippets, 512-byte prompts, a 256-byte query (as sent AND as
+  translated) parsed by `websearch_to_tsquery` (never spliced), a 4 s search budget; the `log` verb also cuts every printed
   record at 16 KiB.
 - ⚠ **Size: about 1.5× the archive's gzipped bytes**, measured on a stratified random sample of a real archive
   (150 sessions, 0.40 GB gz) and extrapolated per size stratum: ~16 GB (90% interval 14–17 GB) for a 10.3 GB

@@ -166,6 +166,7 @@ DECLARED_TESTS = {
         "TestARareWordOutsideTheWindowIsStillFound",
         "TestAnAllTimeStepThatRunsOutAnswersTheWindowPartial",
         "TestTheSearchTransactionSetsWorkMemAndItsTimeout",
+        "TestARegexStyleQueryFindsWhatItsTranslationFinds",
         "TestATruncatedSearchSaysHowMuchItLeftUnranked",
         "TestAQueryWithNothingToLookForIsRefused",
         "TestAWindowStepThatRunsOutIsTooBroadNotAnError",
