@@ -426,7 +426,7 @@ exit criterion.
 |---|---|---|
 | **0 — harness** | Port the eval harness: arms (L0 only, L2 only, both, none), pluggable models, synthetic fixture world. | Synthetic set runs green in CI; on the private set it reproduces the recorded baseline within ±1 answer per arm per model; no-tools arm = 0. |
 | **1 — L2 single-user** — *closed on ordering, 2026-12-03 (§6.1)* | Index schema, ingest, backfill, deletion inside the cascade; `sessions_list/search/read`; CLI verbs on the client listener. Single-user instances only. | (a) per stream, indexed units = classifier output over the archive (count both, report the pair); (b) a deleted or swept session returns `UnseenBody` from all four tools — test shown RED before the cascade change; (c) a ranking test proves `ts_rank` order is unchanged by adding hidden rows; (d) eval, RELATIVE over N repeats of one run (`gate --compare`; the operator's choice, replacing absolute scores): mean(l2) ≥ mean(memlog) − (max − min of memlog within the run), mean(both) ≥ mean(l0), and the no-tools arm = 0 in every repeat — measured in §6.1. |
-| **2 — SQL, single-user** — *built, not deployed; battery met, eval not run (§6.2)* | `sessions_query` on a SELECT-only login role, caps. Shipped as `cairn log query SQL [--json]`. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
+| **2 — SQL, single-user** — *built; the live verb answered the 2026-12-04 eval; battery met; eval run — no measurable lift (§6.2)* | `sessions_query` on a SELECT-only login role, caps. Shipped as `cairn log query SQL [--json]`. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
 | **3 — L0 slim + consolidation** | Fact shape, citations, invalidation; consolidation plugin; agents stop the per-session append ritual. | 100% of new facts cite ≥1 event visible to every reader of their scope (checked, not sampled); seeded contradictions in a synthetic world are marked invalidated; eval "curated-store facts" category stays ≥ 7/8 pooled and weak-model "both" does not drop. |
 | **4 — shared instances** | §5's six preconditions; a materialised, refreshed trailer-walk result so `View` re-checks are cheap at list scale. | Authz battery: each prefilter clause and the re-check mutated one at a time, each caught by its OWN failing test; identical bodies for absent/hidden/deleted across all tools; held-back re-measured on indexed text and recorded; operator decision recorded. |
 | **5 — deletions** — *executed on `chore/delete-python-oracle` (§6.3); after the Stage 2 client-JSON work (#326) merged; merge-ordered after the consumer port* | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row (§6.3); `leakscan` still passes with both controls. ⚠ One §4 row was NOT taken as written: `tests/conformance/` was KEPT, not removed — its Go half is the HTTP contract gate, and the goldens recorded from the oracle were FROZEN as a fixed corpus rather than deleted (§6.3). |
@@ -467,7 +467,7 @@ ordering, not of those margins.
 **Decision (operator, 2026-12-03): close Phase 1 on the ordering result.** A formal relative gate waits on
 a grader whose noise is below the margin it gates.
 
-### 6.2 Phase 2 — built; the battery is met, the eval is not run
+### 6.2 Phase 2 — built; the battery is met; the eval shows no measurable lift
 
 **The guarantee, as implemented** (`internal/pgstore/logquery.go`; `internal/transcript/README.md`, "The L2 SQL
 route"). `cairn log query` runs ONE statement as a dedicated role on a **read-only physical standby** (operator
@@ -506,9 +506,42 @@ over the role as the operator mode provisions it, and reached by a weakened one 
 service-login-plus-`SET ROLE`). Each of the layers a row names refuses it alone (67 single-layer refusals). `LOCK`
 is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
 
-**Exit criterion, eval half (R9) — OPEN, not measured.** The eval was not run for this phase. The `l2` and `both`
-arms (`tests/memeval/arms.py`) do not offer `query`, so a run today measures Phase 1's surface. Closing it needs
-`query` in those arms' verbs and tool text, and a run beside §6.1's.
+**Exit criterion, eval half (R9) — measured 2026-12-04: `query` added no measurable lift.** The `l2` and `both`
+arms now offer `cairn log query` (verb table and tool text in `tests/memeval/arms.py`: the two views and their
+columns, the 5 s timeout, read-only over the caller's own sessions, not repo-scoped). Everything else was held to
+the 2026-12-03 re-run of §6.1's setup (3 repeats, `gate --compare` PASS): the same private 16-question set, prompt
+profile, harness code (`tests/memeval/` unchanged from that run but for `arms.py`), DeepSeek flash, the strict Haiku
+judge (thinking 512) under the same validation, and the 2026-12-01 corpus clamp. Correct answers out of 16:
+
+| arm | 2026-12-03 (no `query`) | 2026-12-04 (`query` offered) |
+|---|---|---|
+| `l0` | 5, 6, 6 → 5.67 | 6, 7, 6 → 6.33 |
+| `l2` | 8, 9, 9 → 8.67 | 5, 10, 7 → 7.33 |
+| `both` | 11, 11, 6 → 9.33 | 10, 10, 8 → 9.33 |
+| `memlog` | 4, 7, 10 → 7.00 | 10, 8, 8 → 8.67 |
+| `none` | 0, 0, 0 | 0, 0, 0 |
+
+`gate --compare` on the new run: **PASS** (`l2` 7.33 ≥ `memlog` 8.67 − 2; `both` 9.33 ≥ `l0` 6.33; `none` 0 in every
+repeat). `gate --baseline` (Phase 0 spread) also passes. The `l2` mean is 1.33 lower than the day before, inside
+its own new spread (5–10); the two arms that did NOT change (`l0`, `memlog`) moved +0.67 and +1.67 between the
+days, so the day-to-day drift is at least as large as the difference. Read: **no measurable lift, and no
+measurable harm**, at 3 repeats.
+
+Use: the model ran `query` in 21 of 48 `l2` runs and 11 of 48 `both` runs — 123 calls: 87 answered (9 with 0
+rows), **28 hit the 5 s statement timeout** (mostly `ILIKE`/`LIKE` scans over `log_units.text` without a time or
+session filter), 6 SQL errors (wrong column or type) and 2 commands the runtime's wall refused. Within the
+questions where some repeats used `query` and some did not, the correct rate was the same (8/20 with, 9/22
+without). Per-question results stay in the private results directory.
+
+Held equal across the two days, and how: the client is built from `main` (4000d33), which has #329's repo-scoped
+`log list|search`; the private clamp passes `--all-repos` whenever the model gives neither `--cwd` nor
+`--all-repos`, which reproduces the earlier client (no repo filter) — measured: three queries, 20 hits each,
+identical hit lines — and drops the new stderr coverage line. `query` goes through the same clamp: the model's
+SQL runs under CTEs named `log_sessions`/`log_units` that keep only pre-cutoff rows (`first_at` before it, with
+`last_at` capped; `at` before it), and a schema-qualified view or any `transcript_*` relation is refused.
+Controls: a post-cutoff-only phrase found 15 times directly and 0 through the clamp; pre-cutoff counts identical
+both ways (787,802 units since 2026-11-20; 3,396 sessions). Not held: the curated store the `l0` arm reads
+offline (the host's cache, not pinned) and the day.
 
 **Open from the #328 sandbox audit:** finding 🟢 7, recorded as open by the coordinator. Its text was not in this
 branch's context; it is in the audit report.
