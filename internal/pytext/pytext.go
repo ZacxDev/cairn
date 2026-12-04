@@ -2,7 +2,7 @@
 // writer depend on for BYTE-IDENTICAL behaviour, spelled once.
 //
 // 🔴 THESE ARE NOT CONVENIENCE HELPERS — EACH IS A CONTRACT THE GOLDENS PIN.
-// `server/server.py` and the reader beside it make load-bearing decisions from
+// The retired `server/server.py` and the reader beside it made load-bearing decisions from
 // `str.splitlines()` and `str.split()`:
 //
 //   - `_bullet_request_problem` refuses a bullet whose text becomes more than
@@ -58,7 +58,7 @@ const (
 
 // LineBreaks is every character `str.splitlines()` treats as a line boundary:
 // seven C0 controls, the C1 NEL, and the two Unicode separators. It is the Go
-// spelling of `server.py`'s `LINE_BREAK_CHARS`, and `TestLineBreaksIsTen` pins
+// spelling of the retired `server.py`'s `LINE_BREAK_CHARS`, and `TestLineBreaksIsTen` pins
 // the count so a dropped entry cannot pass for the whole set.
 //
 // 🔴 TEN, NOT TWO. The Python validator this mirrors used to read

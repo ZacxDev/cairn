@@ -18,11 +18,11 @@ import (
 // COUNT rather than with an error: `1 of 1` where `0 of 0` is honest, `2 of 2` where the
 // README inflates it to `3 of 3`, and `1 of 2 … 1 malformed` where nothing parsed at all.
 //
-// The oracle's own regression coverage for the same three rows is
+// The oracle's own regression coverage for the same three rows was
 // `tests/test_cairn_cli.py::TestValidateActuallyRuns` (`test_the_count_EXCLUDES_the_scopes_README`,
 // `test_a_scope_holding_ONLY_a_README_reports_ZERO_walked`,
-// `test_the_MALFORMED_count_is_not_softened_by_a_README`). The two clients are compared
-// byte-for-byte by the parity gate, so a one-sided fix is a divergence, not a fix.
+// `test_the_MALFORMED_count_is_not_softened_by_a_README`), and the two clients were compared
+// byte-for-byte by the parity gate. Both are deleted with the Python oracle.
 
 // seedREADME drops a scope-policy sheet into a cached scope. It is NOT an entry: the loader
 // skips one in every scope, and `/snapshot` ships it, so a real cache has them.
@@ -148,7 +148,7 @@ func seedNamedEntry(t *testing.T, root, scope, filename, service string) {
 // then succeeds — same inode. So the control passed while the fixture had stopped
 // discriminating the exact-spelling rule from a case fold, and the row went on to fail on
 // its main assertion with a message pointing at the FILTER rather than at the filesystem.
-// `tests/parity/world.py`'s `build_store` already compares CONTENT for exactly this reason;
+// The retired `tests/parity/world.py`'s `build_store` compared CONTENT for exactly this reason;
 // this is that check on this side of the gate, so a fold fails here and says so.
 //
 // ⚠ IT ASSERTS DISTINCTNESS, WHICH IS A CLAIM ABOUT THE FIXTURES TOO. Every caller seeds
@@ -265,11 +265,10 @@ func TestValidateCountsAREADMELookalikeAsAnOrdinaryEntry(t *testing.T) {
 // that had the package and not the launcher — the deployed case — ran a check that was
 // silently weaker than the mandated one, and nothing in its output said so.
 //
-// The oracle's own coverage for the same rows is
+// The oracle's own coverage for the same rows was
 // `tests/test_cairn_cli.py::TestValidateReportsTheWriteProtocolContract`, and the two
-// clients are compared byte-for-byte by `tests/parity/` over a scope
-// (`crag-notes`) seeded with exactly these defects — so a one-sided change is a
-// divergence, not a fix.
+// clients were compared byte-for-byte by `tests/parity/` over a scope
+// (`crag-notes`) seeded with exactly these defects. Both are deleted with the Python oracle.
 
 // seedLossyEntry writes an entry that PARSES and still holds three things no reader can
 // reach: two lines before the first bullet (the second a declaration) and a
@@ -503,14 +502,14 @@ func TestAScopeHoldingONLYAnUnopenablePathAlsoSaysNotChecked(t *testing.T) {
 // The two NEW blocks, at the verb
 // --------------------------------------------------------------------------
 //
-// The oracle's own coverage for the same rows is
+// The oracle's own coverage for the same rows was
 // `tests/test_cairn_cli.py::TestValidateReportsTheWriteProtocolContract`
 // (`test_a_BENT_SPINE_that_PARSES_is_reported_by_the_ENTRY_SHAPE_block`,
 // `test_ALL_FOUR_OPEN_ACTION_POPULATIONS_are_reported_SEPARATELY`,
 // `test_neither_NEW_advisory_moves_the_EXIT_CODE`,
-// `test_a_CLEAN_scope_prints_all_FOUR_denominators_IN_ORDER`), and the two clients are
-// compared byte-for-byte by `tests/parity/` over `crag-notes`, which now carries every
-// shape kind and every openness population — so a one-sided change is a divergence.
+// `test_a_CLEAN_scope_prints_all_FOUR_denominators_IN_ORDER`), and the two clients were
+// compared byte-for-byte by `tests/parity/` over `crag-notes`, which carried every shape kind
+// and every openness population. Both are deleted with the Python oracle.
 
 // seedBentSpine writes an entry that PARSES and whose SPINE is wrong three ways at once:
 // `## Pointers` renamed by case, and the nuance heading written twice with nothing under
@@ -728,10 +727,10 @@ func runCLI(t *testing.T, argv ...string) (int, string, string) {
 // already answered 3, so a row asserting only the code would be an INVARIANT GUARD wearing a
 // regression test's name. What is red at that commit is the SENTENCE: the two assertions below
 // on `index entry unreadable` and on the CPython `[Errno 13] … : '<path>'` tail both fail
-// there. The oracle's half of the same fix — the exit code — is red in
+// there. The oracle's half of the same fix — the exit code — was red in
 // `tests/test_cairn_cli.py::TestAnUnreadableEntryExitsThreeAndNeverTracebacks`, and the pair
-// being compared byte-for-byte is `tests/parity/harness.py`'s
-// `validate-unreadable-entry` / `recall-unreadable-entry` rows.
+// was compared byte-for-byte by `tests/parity/harness.py`'s
+// `validate-unreadable-entry` / `recall-unreadable-entry` rows (all deleted with the oracle).
 //
 // ⚠ THE MODE IS SET HERE AND RESTORED HERE. Git does not preserve `000`, so a committed
 // fixture would arrive readable in CI and every row below would pass over a file nothing

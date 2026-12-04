@@ -30,8 +30,8 @@ import (
 //
 // ⚠ WHAT THIS IS NOT: a general `repr` of every OSError CPython can raise. An error carrying
 // no errno — a Go-level wrapper, a cancelled context — has no `[Errno N]` form, so the Go
-// text is returned unchanged. That fallback is a NAMED residual difference rather than a
-// silent one; see `tests/parity/README.md`.
+// text is returned unchanged. That fallback was a NAMED residual difference rather than a
+// silent one in `tests/parity/README.md` (deleted with the oracle; read it at `ec1b756`).
 func PyOSError(err error) string {
 	var errno syscall.Errno
 	if !errors.As(err, &errno) {

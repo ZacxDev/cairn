@@ -34,26 +34,29 @@ import (
 // and rejected: 11.2% of rows, and it admits a 12.9 KB entry, which is not a tax anyone
 // needs warning about.
 //
-// 🔴 IT IS DUPLICATED IN `lib/subsystem_recall.py` AS `NUANCE_BULLET_CEILING` BECAUSE
-// `packages.cairn` CANNOT IMPORT `internal/` — the same packaging constraint `internal/envalias`
-// lives under — and the two are pinned against each other by
-// `tests/test_nuance_bullet_ceiling.py`. Two renderers that disagree about this number print
-// different bytes for one entry, which is exactly the silent drift `tests/parity/` exists to
-// catch; move both or neither.
+// 🔴 IT WAS DUPLICATED IN `lib/subsystem_recall.py` AS `NUANCE_BULLET_CEILING` BECAUSE
+// `packages.cairn` COULD NOT IMPORT `internal/` — the same packaging constraint `internal/envalias`
+// lived under — and `tests/test_nuance_bullet_ceiling.py` pinned the two against each other: two
+// renderers that disagree about this number print different bytes for one entry, which is the
+// silent drift `tests/parity/` existed to catch. The Python client is retired, so this is the
+// only spelling, and that test now pins it (and the badge) against literals.
 //
 // ⚠ IT IS ADVISORY AND IT IS NOT A GATE. Nothing refuses and nothing exits non-zero. It
-// SURFACES the free variable `lib/entry_shape.py`'s `BULLET_TEXT_MAX` comment names; it does
-// not BOUND it, and that comment is the one place the still-open read-budget question lives.
+// SURFACES the free variable `lib/entry_shape.py`'s `BULLET_TEXT_MAX` comment named; it does
+// not BOUND it. That comment was the one place the still-open read-budget question lived, and
+// it is deleted with the Python oracle (read it at `ec1b756`); nothing in this tree restates it.
 //
-// 🔴 TWO GATES ARE STRUCTURALLY BLIND TO THIS BADGE, AND BOTH ARE RUN AS ITS VALIDATION, SO
-// NEITHER'S GREEN IS EVIDENCE ABOUT IT. Measured: `tests/conformance/`'s world tops out
-// around ONE nuance bullet and `tests/dualrun/`'s generated world at FIVE, against a ceiling
-// of 30 — so every row in both renders on the SILENT side and the branch is never evaluated.
-// What DOES measure it: `internal/report`'s fixture replay (both sides of the boundary, in
-// bytes) and `tests/parity/` (both real clients, with a desync control proven to go RED).
-// Neither blind gate is seeded, deliberately: both compare implementations that reach this
-// badge through the SAME `listing_line`/`listingLine` pair parity already compares, so a row
-// in either would be a second sample of one unknown rather than a new claim.
+// 🔴 TWO GATES WERE STRUCTURALLY BLIND TO THIS BADGE WHILE BOTH RAN AS ITS VALIDATION, SO
+// NEITHER'S GREEN WAS EVIDENCE ABOUT IT. Measured: `tests/conformance/`'s world tops out
+// around ONE nuance bullet and the retired `tests/dualrun/`'s generated world at FIVE, against
+// a ceiling of 30 — so every row in both rendered on the SILENT side and the branch was never
+// evaluated. What DOES measure it: `internal/report`'s fixture replay (both sides of the
+// boundary, in bytes); `tests/parity/` (both real clients, with a desync control proven to go
+// RED) did too until it was deleted with the oracle. Neither blind gate was seeded,
+// deliberately: both compared implementations that reached this badge through the SAME
+// `listing_line`/`listingLine` pair parity already compared, so a row in either would have
+// been a second sample of one unknown rather than a new claim. `tests/conformance/` is still
+// unseeded, so it is still blind here.
 const NuanceBulletCeiling = 30
 
 // listingLine is ONE index line: `  <ref>   N nuance  <sensitivity>[  <badges>]`. ~60
@@ -480,10 +483,10 @@ func (r RecallReport) RenderText(host string, extraHeader []string, instance str
 		// arrived by another route can still carry anything. Both remaining typo routes are
 		// named because a zero here is still what each of them looks like.
 		//
-		// ⚠ BYTE-IDENTICAL WITH `lib/subsystem_recall.py`'s `tag-absent` branch, which is not
-		// a style request: `tests/parity/`'s `recall-tag-absent` row diffs the two clients'
-		// stdout, and `tests/conformance/golden/recall-tag-absent.json` pins the served bytes.
-		// Reword one side alone and both go red.
+		// ⚠ BYTE-IDENTICAL WITH THE RETIRED `lib/subsystem_recall.py`'s `tag-absent` branch,
+		// which is not a style request: `tests/conformance/golden/recall-tag-absent.json`, frozen
+		// from that oracle, pins the served bytes, and rewording this goes red there. (The
+		// retired `tests/parity/`'s `recall-tag-absent` row also diffed the two clients' stdout.)
 		extra := ""
 		if n := len(r.Malformed); n > 0 {
 			extra = " ⚠ BUT " + strconv.Itoa(n) + " entry file" + plural(n) + " in this scope " +

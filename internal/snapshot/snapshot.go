@@ -105,8 +105,8 @@ func EntryAction(kind store.Kind) (store.Action, bool) {
 // genuinely empty store, which says `newest=NONE entry-files=0`. An absent block would
 // read as "this is the source", which is the exact confusion the block removes.
 // headerSafe reports whether every character is PRINTABLE ASCII (0x20..0x7E) — what a
-// header value can carry identically in any implementation. It is `server.py`'s
-// `_header_safe`, and the two must stay in step.
+// header value can carry identically in any implementation. It was the twin of the retired
+// `server.py`'s `_header_safe`; with the oracle gone there is no second copy to keep in step.
 //
 // 🔴 THE BOUND IS THE HEADER, NOT THE FILESYSTEM, and it is deliberately NARROWER than
 // "encodable". U+0000..U+001F and U+007F frame-break or vanish; U+0080..U+00FF is the
@@ -283,14 +283,14 @@ type Result struct {
 //
 // 🔴 UNCOMPRESSED, AND THAT IS THE WHOLE DESIGN RATHER THAN AN IMPLEMENTATION
 // DETAIL. Gzip byte-identity between this server and the oracle is UNATTAINABLE —
-// measured, for two independent reasons, which is why `tests/dualrun/` compares the
-// EXTRACTED tar and `wire.py` drops `Content-Length` on this route. A validator over
+// measured, for two independent reasons, which is why the retired `tests/dualrun/` compared
+// the EXTRACTED tar and `wire.py` drops `Content-Length` on this route. A validator over
 // the compressed bytes would therefore differ per implementation: two pods serving one
 // store would hand a client two different tags for the same content, every failover
 // would re-download, and the cross-implementation comparison this repository is built
 // on would have to grow a licence to differ for the one header whose entire job is to
-// be equal. The uncompressed tar is compared byte-for-byte across both servers today,
-// so a digest of it is equal by construction.
+// be equal. The uncompressed tar was compared byte-for-byte across both servers while the
+// oracle lived, so a digest of it was equal by construction.
 //
 // 🔴 IT IS A DIGEST OF THE CONTENT, NEVER OF A COUNTER. The obvious alternative —
 // key it on the caller's principal plus the authorization epoch — was MEASURED wrong

@@ -39,12 +39,12 @@ import (
 //
 // ⚠ AND "REPORTABLE" IS THE WORD IT EARNS TODAY, EXACTLY AS `control.Cache.Staleness`
 // DOES. `Status()` is a value with a `String()`; no deployed program prints it, because
-// the one place to print it is `cmd/cairn-server`'s startup banner, which
-// `tests/dualrun/harness.py` compares between the two servers — so a Go-only field
-// there would move a gate. **CLOSING CONDITION:** the same one `internal/control`'s
-// README states for `Staleness` — a render (a `doctor` section, a status route, or a
-// banner field declared in `wire.NORMALIZATIONS`) that a `tests/dualrun/` run exits 0
-// with.
+// the one place to print it is `cmd/cairn-server`'s startup banner, which the retired
+// `tests/dualrun/harness.py` compared between the two servers — so a Go-only field
+// there would have moved a gate. That gate is gone with the Python oracle, so the reason
+// is too; the render is simply unbuilt. **CLOSING CONDITION:** the same one
+// `internal/control`'s README states for `Staleness` — a render (a `doctor` section, a
+// status route, or a banner field) an operator can read.
 //
 // ⚠ WHAT A ROTATION COSTS IN THE OTHER DIRECTION IS SMALLER AND IS NOT THE SAME
 // PROBLEM. A key ADDED at the provider is unknown here until the next refresh, so

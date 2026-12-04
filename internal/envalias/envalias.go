@@ -102,9 +102,10 @@
 //     AND IT IS READ BY BOTH HALVES. Spelled inline on each side, the two disagreed:
 //     a whitespace-only OLD value resolved AND did not warn, which is the one combination
 //     the sentence above rules out.
-//  3. Warnings are emitted sorted by NEW name. `tests/parity/harness.py` compares the two
-//     clients' stderr BYTE-FOR-BYTE, so "whatever order the lookups happened in" is not
-//     an option: the order has to be a property of the ledger, not of the call sequence.
+//  3. Warnings are emitted sorted by NEW name. The retired `tests/parity/harness.py` compared
+//     the two clients' stderr BYTE-FOR-BYTE, so "whatever order the lookups happened in" was
+//     not an option: the order has to be a property of the ledger, not of the call sequence.
+//     It still is, and `TestDeprecationsAreSortedByNewNameRegardlessOfInsertionOrder` pins it.
 //
 // 🔴 ONE CONSEQUENCE OF RULE 1 THAT IS NOT OBVIOUS, AND IS WHY NEITHER POD IMAGE SETS A
 // STORE VARIABLE AT ALL. An image's `ENV` and a Deployment's `env:` are not two sources:
@@ -288,8 +289,9 @@ func Value(env map[string]string, newName string) string {
 // resolves its config path through an injectable `func(string) string`, not a map, and the
 // first cut of this package offered only the map form — so that call site kept a plain
 // single-name lookup, the routing layer stopped seeing `SUBSYSTEM_STORE_CONFIG`, and a
-// two-instance world silently collapsed to one. `tests/parity/harness.py` is what caught it,
-// by diffing the two clients' bytes; nothing in the Go tree noticed. The remedy is the one
+// two-instance world silently collapsed to one. `tests/parity/harness.py` (retired with the
+// Python oracle) is what caught it, by diffing the two clients' bytes; nothing in the Go tree
+// noticed. The remedy is the one
 // the rules name: not a second patch, but one predicate every shape delegates to.
 func ValueFrom(get func(string) string, newName string) string {
 	if v := get(newName); !blank(v) {

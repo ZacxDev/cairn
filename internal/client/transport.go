@@ -73,8 +73,10 @@ type Config struct {
 //
 // ⚠ IT IS nil UNTIL `Run` SETS IT, WHICH MEANS A TEST CALLING `LoadConfigFor` DIRECTLY SEES
 // NO WARNING. That is deliberate — a library call should not write to a stream its caller
-// did not name — and it is why `tests/parity/harness.py`, which runs the real binary, is
-// what measures the emission rather than a unit test asserting on a captured writer.
+// did not name — and it is why `tests/parity/harness.py`, which ran the real binary, was
+// what measured the emission rather than a unit test asserting on a captured writer. That
+// harness is deleted with the Python oracle and no test in this package replaced it, so the
+// emission is no longer measured end to end here.
 var deprecationSink func(string)
 
 // SetDeprecationSink names where alias deprecation warnings go. `Run` calls it.
@@ -92,8 +94,8 @@ func WarnDeprecations(lines []string) {
 // current spelling. Each reads from an exported variable OR from a key of the config
 // file, and each has a deprecated `SUBSYSTEM_STORE_*` alias resolved by
 // `internal/envalias`. They are named constants rather than literals because the
-// "config incomplete" refusal interpolates them, and that refusal is compared
-// byte-for-byte against the Python client by `tests/parity/harness.py`.
+// "config incomplete" refusal interpolates them, and that refusal was compared
+// byte-for-byte against the Python client by the retired `tests/parity/harness.py`.
 const (
 	EnvURL   = "CAIRN_URL"
 	EnvToken = "CAIRN_TOKEN"

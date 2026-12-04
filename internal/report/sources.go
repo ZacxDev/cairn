@@ -12,8 +12,9 @@ import (
 // RENDERER (`claudedocs/plan-cairn-scope-refs.md`, decision 10). The pod renders it through
 // `Reader`; nothing else renders a declaration, so there is no second rendering to drift.
 //
-// 🔴 GO-ONLY BY DECISION (the arcs precedent): `server/server.py` does not serve it, the corpus rows
-// addressing it are `go_only` CHANGE DETECTORS recorded from `cmd/cairn-server`, and the contract
+// 🔴 GO-ONLY BY DECISION (the arcs precedent): the retired `server/server.py` never served it, the
+// corpus rows addressing it are CHANGE DETECTORS recorded from `cmd/cairn-server` (once marked
+// `go_only`; the mark was folded away with the oracle), and the contract
 // witnesses are the literal bodies in `internal/api`'s sources tests — which also pin the two
 // states the one-boot corpus cannot send (unconfigured, and the 503 for an unreadable journal).
 //

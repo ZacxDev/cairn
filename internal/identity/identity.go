@@ -175,13 +175,15 @@ type Authenticator interface {
 // earlier check rejects.
 //
 // ⚠ THE REASON IS NOT IN THE AUDIT LINE TODAY, AND SAYING SO IS THE POINT RATHER THAN
-// LEAVING IT TO BE INFERRED. `tests/dualrun/harness.py` compares the two servers' audit
-// records line for line, so a Go-only `status=` vocabulary item would move a gate in the
-// same change that most needs it — the same reason `control.Cache.Staleness()` is
+// LEAVING IT TO BE INFERRED. The retired `tests/dualrun/harness.py` compared the two servers'
+// audit records line for line, so a Go-only `status=` vocabulary item would have moved a gate
+// in the same change that most needed it — the same reason `control.Cache.Staleness()` is
 // reportable and unreported. **CLOSING CONDITION:** a `status=` spelling declared in
 // `wire.NORMALIZATIONS` that a `tests/dualrun/` run exits 0 with, or the retirement of
-// the oracle that makes the comparison moot. Until then the reason is observable at this
-// package's boundary and nowhere else, which is where its tests read it.
+// the oracle that makes the comparison moot. ✅ The second arm is MET — the oracle and that
+// gate are deleted — so nothing now blocks the field; it is unbuilt, and until it is built
+// the reason is observable at this package's boundary and nowhere else, which is where its
+// tests read it.
 type Refusal struct {
 	// Backend names which authenticator refused. Never rendered to a caller.
 	Backend string

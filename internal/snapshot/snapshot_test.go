@@ -45,7 +45,7 @@ func TestFormatPyFloat(t *testing.T) {
 // side and diffing BYTES.
 //
 // Reproduced by building the reference with `tarfile` configured exactly as
-// `server.py:_serve_snapshot` configures it — `format=tarfile.PAX_FORMAT`, and per member
+// the retired `server.py:_serve_snapshot` configured it — `format=tarfile.PAX_FORMAT`, and per member
 // `info.mtime = st.st_mtime` as a FLOAT, `mode=0o644`, `uid=gid=0`, `uname=gname=""`,
 // `type=REGTYPE` — over a member list carrying all four divergence classes: a whole second,
 // a `.25`, a `.5` on an EVEN second, a `.5` on an ODD one, a `.75`, a non-ASCII name and a

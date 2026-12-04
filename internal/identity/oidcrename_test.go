@@ -433,8 +433,8 @@ func TestADeprecatedVerifierNameWarnsNamingItsReplacement(t *testing.T) {
 	if len(lines) != len(want) {
 		t.Fatalf("got %d warning lines, want %d: %v", len(lines), len(want), lines)
 	}
-	// Sorted by NEW name — ISSUER before JWKS_URL — which is the order `tests/parity/`
-	// diffs the two clients' stderr in.
+	// Sorted by NEW name — ISSUER before JWKS_URL — which is the order the retired
+	// `tests/parity/` gate diffed the two clients' stderr in.
 	for i := range want {
 		if lines[i] != want[i] {
 			t.Errorf("line %d is %q, want %q", i, lines[i], want[i])

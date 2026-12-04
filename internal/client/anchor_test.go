@@ -23,8 +23,8 @@ import (
 // unterminated `[` in a directory name took `filepath.Match` to `ErrBadPattern`, the error was
 // discarded at the call site, and the empty match set was reported as an ordinary answer. The
 // oracle has never had any of them, so each was also a silent cross-client divergence — which
-// is why `tests/parity/harness.py` now names its world root with a `[` in it, and why three of
-// its rows go red at that commit.
+// is why `tests/parity/harness.py` came to name its world root with a `[` in it, and why three of
+// its rows went red at that commit (that harness is deleted with the oracle; read it at `ec1b756`).
 //
 // ⚠ THE INVARIANT ROWS BESIDE THEM ARE LABELLED AS SUCH AND ARE NOT REGRESSION COVERAGE. They
 // pass at `e293c6e` too. They exist because each fix replaced a pattern match with an
@@ -263,8 +263,8 @@ func TestReapOrphansStillDiscriminatesByPrefixAgeAndKind(t *testing.T) {
 
 // TestPutDerivesARevisionUnderAMetacharacterCacheRoot is the third site.
 //
-// 🔴 THE NAME IS PINNED BY `tests/parity/README.md`'s RETIRED RESIDUAL 9, WHICH IS WHY IT IS
-// NOT SPELLED LIKE ITS TWO SIBLINGS. That row's closing condition is a command —
+// 🔴 THE NAME WAS PINNED BY `tests/parity/README.md`'s RETIRED RESIDUAL 9 (that README is deleted
+// with the oracle; read it at `ec1b756`), WHICH IS WHY IT IS NOT SPELLED LIKE ITS TWO SIBLINGS. That row's closing condition is a command —
 // `go test ./internal/client/ -run PutDerivesARevisionUnderAMetacharacterCacheRoot -count=1 -v`
 // must print a `--- PASS:` line — and the row spends a paragraph warning that a zero-selection
 // `-run` exits 0, so the exit code cannot tell an unwritten test from a met condition. Measured
@@ -554,7 +554,8 @@ func TestHandoffGlobsKeepTheLiteralDIRECTORYPrefixThatFocusJOINS(t *testing.T) {
 // 🔴 THE CLAIM THIS ROW ACTUALLY RESTS ON IS THE BEHAVIOUR, NOT THAT MECHANISM. End to end on
 // one fixture, repo at mode `0111`: `Focus` → `Source="claudedocs/handoff-demo.md"`,
 // `focus_window` → `FocusWindow(paths=(), source=None)`. So this row pins a GO property and a
-// DECLARED divergence (`tests/parity/README.md` residual 10), not a parity property. The
+// DECLARED divergence (`tests/parity/README.md` residual 10, deleted with the oracle; read it at `ec1b756`),
+// not a parity property. The
 // direction is still the right one — the Go side answers the doc where the oracle claims
 // absence — but that is a choice, not agreement.
 //

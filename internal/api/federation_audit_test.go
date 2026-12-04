@@ -242,7 +242,7 @@ func TestAGroupNameCannotForgeAnAuditField(t *testing.T) {
 
 // TestAMachineTokenLineCarriesNoTokenOrGroupFields is an INVARIANT guard (the bug it
 // would catch never existed at 1db64d9): every non-JWT line keeps its old shape, which is
-// what `tests/dualrun/` compares against the oracle.
+// what the retired `tests/dualrun/` gate compared against the oracle.
 func TestAMachineTokenLineCarriesNoTokenOrGroupFields(t *testing.T) {
 	h := newMatrixHarness(t)
 	var lines []string

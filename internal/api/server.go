@@ -1221,8 +1221,8 @@ func (rq *request) audit(result int, status string) {
 		"result=" + strconv.Itoa(result) + " status=" + auditField(status, 32)
 	// 🔴 APPENDED, AND ONLY FOR A VERIFIED SIGNED TOKEN. A line for a machine token, an
 	// unauthenticated request or any refusal that never verified a signature is
-	// BYTE-IDENTICAL to what it was, which is what keeps `tests/dualrun/`'s line-for-line
-	// comparison with the oracle (which verifies no signed token) unmoved. The values are
+	// BYTE-IDENTICAL to what it was, which is what kept the retired `tests/dualrun/`'s
+	// line-for-line comparison with the oracle (which verified no signed token) unmoved. The values are
 	// signed by the issuer, not chosen by an anonymous caller, but they pass through
 	// `auditField` all the same — a `sub` carrying a space or a newline must not become a
 	// second field or a second line. One statement per field, so a later field is an

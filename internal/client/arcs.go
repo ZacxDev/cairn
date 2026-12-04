@@ -19,8 +19,8 @@ import (
 // `go_only` rows of `tests/testlib/capability_ledger.LEDGER`).
 //
 // 🔴 ALL THREE ASK THE POD, NONE READS THE CACHE. Registrations live in the pod's journal and are
-// deliberately NOT in the snapshot (which `tests/dualrun/` byte-compares against the oracle, so a
-// Go-only member there would be a divergence by construction). So the two read verbs print the
+// deliberately NOT in the snapshot (which the retired `tests/dualrun/` byte-compared against the
+// oracle, so a Go-only member there would have been a divergence by construction). So the two read verbs print the
 // pod's body VERBATIM — `internal/report`'s arc renderer is the only rendering of these answers —
 // and a pod that cannot be reached is exit 3 ("nothing was read at all"), not a stale answer.
 //

@@ -358,7 +358,7 @@ const ScopePolicySheet = "README.md"
 //
 // There is no such function: the archive's member list is built INLINE inside
 // `internal/snapshot.Build`, whose per-scope name filter is `strings.HasSuffix(name, ".md")
-// && !strings.HasPrefix(name, ".")`. The oracle's is `server.py`'s `_snapshot`, filtering
+// && !strings.HasPrefix(name, ".")`. The oracle's was the retired `server.py`'s `_snapshot`, filtering
 // `p.name.endswith(".md") and not p.name.startswith(".")`. MEASURED at this head by READING
 // both, and then BEHAVIOURALLY over a scope holding `README.md` beside one ordinary entry:
 // `Build` shipped `<scope>/README.md` and `<scope>/<entry>.md` (entries=2), and `GET
@@ -458,12 +458,12 @@ func EntryUnreadable(path string, cause error) *EntryUnreadableError {
 // StoreUnreadable is the STORE-WIDE twin of `EntryUnreadable` — "I could not finish
 // reading this store", named by ROOT rather than by the file that stopped it.
 //
-// 🔴 THESE BYTES ARE COMPARED ACROSS THE TWO CLIENTS, which is why the sentence lives
-// behind a name rather than being spelled at its call site. The oracle's twin is
+// 🔴 THESE BYTES WERE COMPARED ACROSS THE TWO CLIENTS, which is why the sentence lives
+// behind a name rather than being spelled at its call site. The oracle's twin was
 // `subsystem_recall._store_unreadable`, and `tests/parity/harness.py`'s
 // `validate-unreadable-entry` / `recall-unreadable-entry` / `*-unreadable-scope-dir` rows
-// diff the two clients' stderr byte for byte — so a second spelling here is a divergence
-// waiting to happen.
+// diffed the two clients' stderr byte for byte. Both are deleted with the oracle; the name
+// still keeps this to ONE spelling, and a second one here would still drift.
 //
 // ⚠ ONE CALL SITE TODAY (`LoadStore`, below). Re-derive rather than trusting this sentence:
 // `grep -n 'StoreUnreadable(' internal/store/load.go`.

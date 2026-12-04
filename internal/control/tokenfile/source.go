@@ -61,11 +61,14 @@
 // definition, two comments and `_test.go` files, and nothing that runs in the pod. So the
 // correct sentence is BOUNDED AND SILENT: an operator inside the
 // window has no way to see it, and an operator inside a `degraded` or `stale` window has
-// no way to see that either. The surface is deferred because the one place to print it is
-// the startup banner, which `tests/dualrun/harness.py` compares between the two servers —
-// a Go-only field there moves a gate in the same change that most needs it.
-// **CLOSING CONDITION:** a render (a `doctor` section, a status route, or a banner field
-// declared in `wire.NORMALIZATIONS`) that a `tests/dualrun/` run exits 0 with. A mapped
+// no way to see that either. The surface was deferred because the one place to print it is
+// the startup banner, which the retired `tests/dualrun/harness.py` compared between the two
+// servers — a Go-only field there would have moved a gate in the same change that most
+// needed it. That gate went with the Python oracle, so the deferral's reason is gone and
+// the surface is simply unbuilt.
+// **CLOSING CONDITION:** a render (a `doctor` section, a status route, or a banner field)
+// that an operator inside the window can read. (It also required a `tests/dualrun/` run to
+// exit 0 with the field declared in `wire.NORMALIZATIONS`; that half is moot.) A mapped
 // row is UNAFFECTED by the divergence itself — its allowlist is in the file, so a scope it
 // names is covered whether or not the directory exists.
 //
@@ -272,9 +275,9 @@ var ErrStoreRootUnreadable = errors.New("the store root cannot be enumerated")
 // also removes the window rather than moving it to startup, which is where an unmounted
 // volume actually puts it.
 //
-// ⚠ IT IS A DIVERGENCE FROM `server/server.py`, DECLARED RATHER THAN HIDDEN. The oracle
-// starts over an unreadable root and answers 503 on every read; this binary does not
-// start. Nothing else moves: after a materialization, the served answers are the oracle's
+// ⚠ IT WAS A DIVERGENCE FROM THE RETIRED `server/server.py`, DECLARED RATHER THAN HIDDEN. The
+// oracle started over an unreadable root and answered 503 on every read; this binary does not
+// start. Nothing else moved: after a materialization, the served answers are the oracle's
 // for a root that is readable and 503 for one that is not. **CLOSING CONDITION,** and it
 // is the same one the divergence above carries: it closes when scopes stop being
 // discovered from the filesystem at all, because the store root is then not an input to

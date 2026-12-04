@@ -17,10 +17,11 @@ import (
 // The WRITE-PROTOCOL half of `validate`, ported. Every fixture is synthetic and
 // dated year 2000, per `AGENTS.md`.
 //
-// 🔴 THESE MIRROR `tests/test_entry_shape_validate.py` CASE FOR CASE. The gate that
-// makes the two agree BYTE-FOR-BYTE is `tests/parity/`, which runs both clients over
-// one world; these are the unit half, and they exist because the parity harness
-// compares two clients rather than either client against an expectation.
+// 🔴 THESE MIRRORED `tests/test_entry_shape_validate.py` CASE FOR CASE. The gate that
+// made the two agree BYTE-FOR-BYTE was `tests/parity/`, which ran both clients over
+// one world; these were the unit half, and they exist because the parity harness
+// compared two clients rather than either client against an expectation. Both Python
+// halves are deleted with the oracle, so these are now the only coverage.
 
 func entryWithNuance(t *testing.T, dir, name, nuance string) string {
 	t.Helper()
