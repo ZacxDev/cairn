@@ -8,7 +8,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -270,7 +272,7 @@ func TestAnUploadInPiecesIndexesEveryUnitOnce(t *testing.T) {
 		t.Fatalf("after three uploads the index holds %d rows, want %d", got, want)
 	}
 	indexAll(t, x, s, []string{sess.Root})
-	ix.cursors[sess.Root]["main"] = 0 // a crash before the cursor moved
+	ix.cursors[sess.Root]["main"] = Cursor{} // a crash before the cursor moved
 	indexAll(t, x, s, []string{sess.Root})
 	if got := ix.count(sess.Root, "main"); got != want {
 		t.Fatalf("re-indexing from cursor 0 left %d rows, want %d", got, want)
@@ -533,6 +535,11 @@ func TestTheSearchParametersAreBounded(t *testing.T) {
 		"until the same day":   {"list", url.Values{"since": {"2000-01-03"}, "until": {"2000-01-03"}}, ""},
 		"until not after":      {"list", url.Values{"since": {"2000-01-03T00:00:00Z"}, "until": {"2000-01-03T00:00:00Z"}}, "until"},
 		"a cwd too long":       {"list", url.Values{"cwd": {strings.Repeat("/", MaxCwdBytes+1)}}, "cwd"},
+		"cwd_under, relative":  {"list", url.Values{"cwd_under": {"/w/a", "w/b"}}, "cwd_under"},
+		"cwd_under, empty":     {"list", url.Values{"cwd_under": {""}}, "cwd_under"},
+		"cwd_under too long":   {"list", url.Values{"cwd_under": {"/" + strings.Repeat("x", MaxCwdBytes)}}, "cwd_under"},
+		"cwd_under too many":   {"list", url.Values{"cwd_under": slices.Repeat([]string{"/w"}, transcriptwire.MaxCwdUnder+1)}, "cwd_under"},
+		"cwd_under at the cap": {"search", url.Values{"q": {"a"}, "cwd_under": slices.Repeat([]string{"/w"}, transcriptwire.MaxCwdUnder)}, ""},
 	} {
 		_, err := ParseLogQuery(tc.route, tc.q)
 		var qe *QueryError
@@ -578,6 +585,254 @@ func TestASearchAnswerIsBounded(t *testing.T) {
 				t.Errorf("a snippet of %d bytes (valid UTF-8: %v), text_bytes %d", len(h.Snippet), utf8Valid(h.Snippet), h.TextBytes)
 			}
 		}
+	}
+}
+
+// perRecordWorld is two sessions of the owner. `s-idx-ab` was LAUNCHED in `/w/a` and then worked in
+// `/w/b-client` — one record there names no cwd (it inherits `/w/b-client`) — and ends with a record in
+// `/w/a-other`, a sibling whose NAME starts like `/w/a`. `s-idx-b2` only ever ran in `/w/b-client`.
+func perRecordWorld(t *testing.T) (*memIndex, *Indexer, *Store, []string) {
+	t.Helper()
+	a := transcripttest.Open(t)
+	ix, x, s := newIdx(t, a)
+	user := func(ts, cwd, text string) string {
+		c := ""
+		if cwd != "" {
+			c = `"cwd":"` + cwd + `",`
+		}
+		return `{"type":"user","timestamp":"2000-01-02T03:0` + ts + `:00Z",` + c + `"message":{"role":"user","content":"` + text + `"}}`
+	}
+	said := func(ts, cwd, text string) string {
+		c := ""
+		if cwd != "" {
+			c = `"cwd":"` + cwd + `",`
+		}
+		return `{"type":"assistant","timestamp":"2000-01-02T03:0` + ts + `:00Z",` + c +
+			`"message":{"role":"assistant","content":[{"type":"text","text":"` + text + `"}]}}`
+	}
+	transcripttest.Append(t, a, transcripttest.Session{Root: "s-idx-ab", Owner: idxOwner}, "main", []string{
+		user("0", "/w/a", "zircon alpha prompt"),
+		said("1", "/w/a", "zircon alpha answer"),
+		user("2", "/w/b-client", "zircon bravo prompt"),
+		said("3", "", "zircon bravo answer"),
+		said("4", "/w/a-other", "zircon sibling answer"),
+	})
+	transcripttest.Append(t, a, transcripttest.Session{Root: "s-idx-b2", Owner: idxOwner}, "main", []string{
+		user("5", "/w/b-client", "zircon second prompt"),
+	})
+	roots := []string{"s-idx-ab", "s-idx-b2"}
+	indexAll(t, x, s, roots)
+	return ix, x, s, roots
+}
+
+// hitsOf is a search answer's hits as `<session>#<seq>@<cwd>`, sorted; rowsOf a list answer's rows as
+// `<session>@<cwd>|<first prompt>|<first>..<last>`, in answer order.
+func hitsOf(t *testing.T, body string) []string {
+	t.Helper()
+	var b transcriptwire.LogSearchBody
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	var out []string
+	for _, h := range b.Hits {
+		out = append(out, h.Session+"#"+strconv.FormatInt(h.Seq, 10)+"@"+h.Cwd)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func rowsOf(t *testing.T, body string) []string {
+	t.Helper()
+	var b transcriptwire.LogListBody
+	if err := json.Unmarshal([]byte(body), &b); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	var out []string
+	for _, r := range b.Sessions {
+		out = append(out, r.Session+"@"+r.Cwd+"|"+r.FirstPrompt+"|"+r.FirstAt+".."+r.LastAt)
+	}
+	return out
+}
+
+// TestTheRepoScopeIsPerRecord — operator decision on cairn#329: `cwd_under` and `cwd` keep RECORDS. A
+// session launched in repo A that then worked in client repo B answers A's search with A's records only
+// and B's with B's only — the record that names no cwd going with the one before it — and a sibling whose
+// name starts like A's is not A. A filtered list names every session with ANY record in scope, showing
+// an IN-SCOPE directory, ITS first prompt and the span there — never the session's first cwd or prompt.
+// RED at 5f9e69c: the filter tested the session's FIRST cwd, so A's search answered B's records and B's
+// search missed `s-idx-ab` entirely.
+func TestTheRepoScopeIsPerRecord(t *testing.T) {
+	_, _, s, _ := perRecordWorld(t)
+	for name, tc := range map[string]struct {
+		q    url.Values
+		want []string
+	}{
+		"repo A": {url.Values{"q": {"zircon"}, "cwd_under": {"/w/a"}}, []string{"s-idx-ab#1@/w/a", "s-idx-ab#2@/w/a"}},
+		"client repo B": {url.Values{"q": {"zircon"}, "cwd_under": {"/w/b-client"}},
+			[]string{"s-idx-ab#3@/w/b-client", "s-idx-ab#4@/w/b-client", "s-idx-b2#1@/w/b-client"}},
+		"A and its sibling worktree": {url.Values{"q": {"zircon"}, "cwd_under": {"/w/a", "/w/a-other"}},
+			[]string{"s-idx-ab#1@/w/a", "s-idx-ab#2@/w/a", "s-idx-ab#5@/w/a-other"}},
+		"--cwd, a per-record string prefix": {url.Values{"q": {"zircon"}, "cwd": {"/w/a"}},
+			[]string{"s-idx-ab#1@/w/a", "s-idx-ab#2@/w/a", "s-idx-ab#5@/w/a-other"}},
+		"no filter": {url.Values{"q": {"zircon"}}, []string{"s-idx-ab#1@/w/a", "s-idx-ab#2@/w/a", "s-idx-ab#3@/w/b-client",
+			"s-idx-ab#4@/w/b-client", "s-idx-ab#5@/w/a-other", "s-idx-b2#1@/w/b-client"}},
+	} {
+		if code, body := searchAnswer(t, s, tc.q); code != 200 || !slices.Equal(hitsOf(t, body), tc.want) {
+			t.Errorf("search, %s: %d %v\nwant %v", name, code, hitsOf(t, body), tc.want)
+		}
+	}
+	const t0 = "2000-01-02T03:0"
+	for name, tc := range map[string]struct {
+		q    url.Values
+		want []string
+	}{
+		"repo A": {url.Values{"cwd_under": {"/w/a"}}, []string{"s-idx-ab@/w/a|zircon alpha prompt|" + t0 + "0:00Z.." + t0 + "1:00Z"}},
+		"client repo B": {url.Values{"cwd_under": {"/w/b-client"}}, []string{
+			"s-idx-b2@/w/b-client|zircon second prompt|" + t0 + "5:00Z.." + t0 + "5:00Z",
+			"s-idx-ab@/w/b-client|zircon bravo prompt|" + t0 + "2:00Z.." + t0 + "3:00Z"}},
+		// Two passing directories: the earliest-first one answers, the span covers both.
+		"A and its sibling worktree": {url.Values{"cwd_under": {"/w/a-other", "/w/a"}},
+			[]string{"s-idx-ab@/w/a|zircon alpha prompt|" + t0 + "0:00Z.." + t0 + "4:00Z"}},
+		"nowhere": {url.Values{"cwd_under": {"/w/c"}}, nil},
+		// Unfiltered: the session rows themselves, as before.
+		"no filter": {url.Values{}, []string{"s-idx-b2@/w/b-client|zircon second prompt|" + t0 + "5:00Z.." + t0 + "5:00Z",
+			"s-idx-ab@/w/a|zircon alpha prompt|" + t0 + "0:00Z.." + t0 + "4:00Z"}},
+	} {
+		if code, body := listAnswer(t, s, tc.q); code != 200 || !slices.Equal(rowsOf(t, body), tc.want) {
+			t.Errorf("list, %s: %d %v\nwant %v", name, code, rowsOf(t, body), tc.want)
+		}
+	}
+}
+
+// TestMigrationFiveReindexesInPlace — the backfill path of `internal/pgstore` migration 5, on the
+// indexer: rows written before it carry no directory and no per-directory rows, and every cursor is
+// zeroed. Before the re-read the scoped search keeps NOTHING (fail closed) while the unscoped one still
+// answers; the indexer's ordinary pass then re-reads every stream and replaces the rows BY KEY — the
+// same row count, now each with its record's directory. (The Postgres tier measures the SQL half.)
+func TestMigrationFiveReindexesInPlace(t *testing.T) {
+	ix, x, s, roots := perRecordWorld(t)
+	before := len(ix.rows)
+	ix.mu.Lock()
+	for k, u := range ix.rows {
+		u.Cwd = ""
+		ix.rows[k] = u
+	}
+	ix.cwds = map[string]map[string]IndexCwd{}
+	for _, streams := range ix.cursors {
+		for st := range streams {
+			streams[st] = Cursor{}
+		}
+	}
+	ix.mu.Unlock()
+	scoped := url.Values{"q": {"zircon"}, "cwd_under": {"/w/a"}}
+	if _, body := searchAnswer(t, s, scoped); len(hitsOf(t, body)) != 0 {
+		t.Fatalf("before the re-read a scoped search answers %v, want nothing (fail closed)", hitsOf(t, body))
+	}
+	if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}}); len(hitsOf(t, body)) != 6 {
+		t.Fatalf("CONTROL: before the re-read an unscoped search answers %v, want all 6", hitsOf(t, body))
+	}
+	indexAll(t, x, s, roots)
+	if len(ix.rows) != before {
+		t.Errorf("the re-read left %d rows, want the %d it replaced", len(ix.rows), before)
+	}
+	if _, body := searchAnswer(t, s, scoped); !slices.Equal(hitsOf(t, body), []string{"s-idx-ab#1@/w/a", "s-idx-ab#2@/w/a"}) {
+		t.Errorf("after the re-read the scoped search answers %v", hitsOf(t, body))
+	}
+	if _, body := listAnswer(t, s, url.Values{"cwd_under": {"/w/b-client"}}); len(rowsOf(t, body)) != 2 {
+		t.Errorf("after the re-read the scoped list answers %v, want both sessions", rowsOf(t, body))
+	}
+}
+
+// TestTheRecordCwdCarriesAcrossPassesAndTheFirstPromptStays — a record naming no cwd takes the one an
+// earlier record of its stream named EVEN WHEN THAT RECORD WAS INDEXED IN AN EARLIER PASS (the cursor
+// skips it, the directory does not reset); and a directory's list row keeps the FIRST human prompt
+// recorded there, not a later one of the same pass or of a later pass.
+func TestTheRecordCwdCarriesAcrossPassesAndTheFirstPromptStays(t *testing.T) {
+	a := transcripttest.Open(t)
+	_, x, s := newIdx(t, a)
+	sess := transcripttest.Session{Root: "s-idx-late", Owner: idxOwner}
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/w/b-client","message":{"role":"user","content":"zircon first prompt"}}`,
+		`{"type":"user","timestamp":"2000-01-02T03:01:00Z","cwd":"/w/b-client","message":{"role":"user","content":"zircon second prompt"}}`,
+	})
+	indexAll(t, x, s, []string{sess.Root})
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:02:00Z","message":{"role":"user","content":"zircon late prompt"}}`,
+	})
+	indexAll(t, x, s, []string{sess.Root})
+	if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}, "cwd_under": {"/w/b-client"}}); !slices.Equal(hitsOf(t, body),
+		[]string{"s-idx-late#1@/w/b-client", "s-idx-late#2@/w/b-client", "s-idx-late#3@/w/b-client"}) {
+		t.Errorf("the later pass's cwd-less record is not in its stream's directory: %v", hitsOf(t, body))
+	}
+	if _, body := listAnswer(t, s, url.Values{"cwd_under": {"/w/b-client"}}); !slices.Equal(rowsOf(t, body),
+		[]string{"s-idx-late@/w/b-client|zircon first prompt|2000-01-02T03:00:00Z..2000-01-02T03:02:00Z"}) {
+		t.Errorf("the directory's row is %v, want its FIRST prompt and the span over both passes", rowsOf(t, body))
+	}
+}
+
+// TestAPassResumesTheCarriedCwdFromItsCursor — round 1 🟡1: the cwd in force at the cursor is stored
+// WITH it, so the next pass decodes ONLY the records after the cursor and takes their carried
+// directory from the cursor, not from re-reading the stream. The stored directory is overwritten here
+// to one no record names: a pass that re-read the stream would answer the record's own directory.
+func TestAPassResumesTheCarriedCwdFromItsCursor(t *testing.T) {
+	a := transcripttest.Open(t)
+	ix, x, s := newIdx(t, a)
+	sess := transcripttest.Session{Root: "s-idx-resume", Owner: idxOwner}
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/w/b-client","message":{"role":"user","content":"zircon first"}}`,
+	})
+	indexAll(t, x, s, []string{sess.Root})
+	ix.mu.Lock()
+	if c := ix.cursors[sess.Root]["main"]; c != (Cursor{Through: 1, Cwd: "/w/b-client"}) {
+		ix.mu.Unlock()
+		t.Fatalf("after the first pass the cursor is %+v, want through 1 in /w/b-client", c)
+	}
+	ix.cursors[sess.Root]["main"] = Cursor{Through: 1, Cwd: "/w/from-the-cursor"}
+	ix.mu.Unlock()
+	transcripttest.Append(t, a, sess, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:01:00Z","message":{"role":"user","content":"zircon later"}}`,
+	})
+	var decoded []int64
+	x.onDecode = func(seq int64) { decoded = append(decoded, seq) }
+	indexAll(t, x, s, []string{sess.Root})
+	x.onDecode = nil
+	if !slices.Equal(decoded, []int64{2}) {
+		t.Errorf("the second pass decoded records %v, want only the one after its cursor (2)", decoded)
+	}
+	if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}, "session": {sess.Root}}); !slices.Equal(hitsOf(t, body),
+		[]string{"s-idx-resume#1@/w/b-client", "s-idx-resume#2@/w/from-the-cursor"}) {
+		t.Errorf("the later record's directory is not the cursor's: %v", hitsOf(t, body))
+	}
+}
+
+// TestAnOpencodeUnitIsScopedByItsSessionsDirectory — round 1 🟡2: an opencode unit carries its
+// session's `directory` (opencode records name no cwd of their own), so the repo scope keeps it in that
+// directory and nowhere else, and a filtered list names the session there.
+func TestAnOpencodeUnitIsScopedByItsSessionsDirectory(t *testing.T) {
+	a := transcripttest.Open(t)
+	_, x, s := newIdx(t, a)
+	oc := transcripttest.Session{Root: "ses_idxoc01", Owner: idxOwner, Runtime: "opencode"}
+	transcripttest.Append(t, a, oc, "main", []string{
+		`{"id":"ses_idxoc01","directory":"/w/oc-repo"}`,
+		`{"id":"msg_u1","role":"user","time":{"created":946782000000}}`,
+		`{"id":"prt_1","messageID":"msg_u1","type":"text","text":"zircon in opencode"}`,
+	}, "info@01", "msg:msg_u1@01", "prt:prt_1@01")
+	cc := transcripttest.Session{Root: "s-idx-cc", Owner: idxOwner}
+	transcripttest.Append(t, a, cc, "main", []string{
+		`{"type":"user","timestamp":"2000-01-02T03:00:00Z","cwd":"/w/a","message":{"role":"user","content":"zircon in claude"}}`,
+	})
+	indexAll(t, x, s, []string{oc.Root, cc.Root})
+	for dir, want := range map[string][]string{
+		"/w/oc-repo": {"ses_idxoc01#3@/w/oc-repo"},
+		"/w/a":       {"s-idx-cc#1@/w/a"},
+	} {
+		if _, body := searchAnswer(t, s, url.Values{"q": {"zircon"}, "cwd_under": {dir}}); !slices.Equal(hitsOf(t, body), want) {
+			t.Errorf("search under %s: %v, want %v", dir, hitsOf(t, body), want)
+		}
+	}
+	if _, body := listAnswer(t, s, url.Values{"cwd_under": {"/w/oc-repo"}}); len(rowsOf(t, body)) != 1 ||
+		!strings.HasPrefix(rowsOf(t, body)[0], "ses_idxoc01@/w/oc-repo|zircon in opencode|") {
+		t.Errorf("list under /w/oc-repo: %v, want the opencode session there with its prompt", rowsOf(t, body))
 	}
 }
 

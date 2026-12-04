@@ -7,6 +7,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/ZacxDev/cairn/internal/transcriptwire"
 )
 
 // memIndex is an in-memory [Index] for this package's tests, with `internal/pgstore`'s SEMANTICS where
@@ -25,8 +28,10 @@ type memIndex struct {
 	rows     map[string]IndexUnit // rowKey → unit
 	rowRoot  map[string]string
 	rowStrm  map[string]string
-	cursors  map[string]map[string]int64
-	applies  int
+	cursors  map[string]map[string]Cursor
+	// cwds is each root's per-directory rows ([IndexCwd]), merged as the SQL merges them.
+	cwds    map[string]map[string]IndexCwd
+	applies int
 	// beforeApply, when set, runs at the start of every Apply (a test's seam).
 	beforeApply func(IndexBatch)
 	// onCursors, when set, runs at the start of every Cursors call.
@@ -35,22 +40,28 @@ type memIndex struct {
 	failApplies int
 }
 
+// inDirs is the per-record directory filter both the SQL and this double apply: a prefix (`cwd`) and
+// the `cwd_under` set ([transcriptwire.CwdUnderAny]), each ignored when empty.
+func inDirs(cwd, prefix string, under []string) bool {
+	return strings.HasPrefix(cwd, prefix) && (len(under) == 0 || transcriptwire.CwdUnderAny(cwd, under))
+}
+
 func newMemIndex() *memIndex {
 	return &memIndex{sessions: map[string]IndexSession{}, rows: map[string]IndexUnit{}, rowRoot: map[string]string{},
-		rowStrm: map[string]string{}, cursors: map[string]map[string]int64{}}
+		rowStrm: map[string]string{}, cursors: map[string]map[string]Cursor{}, cwds: map[string]map[string]IndexCwd{}}
 }
 
 func rowKey(root, stream, key string, unit int) string {
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d", root, stream, key, unit)
 }
 
-func (m *memIndex) Cursors(_ context.Context, root string) (map[string]int64, error) {
+func (m *memIndex) Cursors(_ context.Context, root string) (map[string]Cursor, error) {
 	if m.onCursors != nil {
 		m.onCursors(root)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := map[string]int64{}
+	out := map[string]Cursor{}
 	for s, n := range m.cursors[root] {
 		out[s] = n
 	}
@@ -86,6 +97,24 @@ func (m *memIndex) Apply(_ context.Context, b IndexBatch) error {
 			s.LastAt = b.Session.LastAt
 		}
 	}
+	if m.cwds[root] == nil {
+		m.cwds[root] = map[string]IndexCwd{}
+	}
+	for _, c := range b.Cwds {
+		old, ok := m.cwds[root][c.Cwd]
+		if ok {
+			if old.FirstPrompt != "" {
+				c.FirstPrompt = old.FirstPrompt
+			}
+			if !old.FirstAt.IsZero() && (c.FirstAt.IsZero() || old.FirstAt.Before(c.FirstAt)) {
+				c.FirstAt = old.FirstAt
+			}
+			if old.LastAt.After(c.LastAt) {
+				c.LastAt = old.LastAt
+			}
+		}
+		m.cwds[root][c.Cwd] = c
+	}
 	for k, u := range m.rows {
 		if m.rowRoot[k] == root && m.rowStrm[k] == b.Stream && slices.Contains(b.Keys, u.Key) {
 			delete(m.rows, k)
@@ -116,9 +145,11 @@ func (m *memIndex) Apply(_ context.Context, b IndexBatch) error {
 	}
 	m.sessions[root] = s
 	if m.cursors[root] == nil {
-		m.cursors[root] = map[string]int64{}
+		m.cursors[root] = map[string]Cursor{}
 	}
-	m.cursors[root][b.Stream] = max(m.cursors[root][b.Stream], b.Through)
+	if old := m.cursors[root][b.Stream]; b.Through >= old.Through {
+		m.cursors[root][b.Stream] = Cursor{Through: b.Through, Cwd: b.ThroughCwd}
+	}
 	return nil
 }
 
@@ -127,6 +158,7 @@ func (m *memIndex) Forget(_ context.Context, root string) error {
 	defer m.mu.Unlock()
 	delete(m.sessions, root)
 	delete(m.cursors, root)
+	delete(m.cwds, root)
 	for k := range m.rows {
 		if m.rowRoot[k] == root {
 			delete(m.rows, k)
@@ -189,7 +221,7 @@ func (m *memIndex) Search(_ context.Context, q IndexSearch) (IndexPage, error) {
 	for k, u := range m.rows {
 		root := m.rowRoot[k]
 		s := m.sessions[root]
-		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) {
+		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !inDirs(u.Cwd, q.Cwd, q.CwdUnder) {
 			continue
 		}
 		if (!q.Since.IsZero() && (u.At.IsZero() || u.At.Before(q.Since))) || (!q.Until.IsZero() && (u.At.IsZero() || !u.At.Before(q.Until))) {
@@ -209,7 +241,7 @@ func (m *memIndex) Search(_ context.Context, q IndexSearch) (IndexPage, error) {
 			continue
 		}
 		all = append(all, row{IndexHit{Root: root, Stream: m.rowStrm[k], Seq: u.Seq, At: u.At, Class: u.Class, Tool: u.Tool,
-			Cwd: s.Cwd, Snippet: u.Text, TextBytes: u.TextBytes, Rank: float64(rank)}, u.Unit})
+			Cwd: u.Cwd, Snippet: u.Text, TextBytes: u.TextBytes, Rank: float64(rank)}, u.Unit})
 	}
 	sort.Slice(all, func(i, j int) bool {
 		a, b := all[i], all[j]
@@ -239,8 +271,40 @@ func (m *memIndex) Sessions(_ context.Context, q IndexList) ([]IndexSession, err
 	defer m.mu.Unlock()
 	var all []IndexSession
 	for root, s := range m.sessions {
-		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) || !strings.HasPrefix(s.Cwd, q.Cwd) {
+		if s.Owner != q.Owner || (q.Session != "" && root != q.Session) {
 			continue
+		}
+		if q.Cwd != "" || len(q.CwdUnder) > 0 {
+			// The SQL's filtered listing: any passing directory row; the earliest-first one (ties: the
+			// smaller) answers its directory and prompt; the span covers every passing row.
+			var pass []IndexCwd
+			for _, c := range m.cwds[root] {
+				if inDirs(c.Cwd, q.Cwd, q.CwdUnder) {
+					pass = append(pass, c)
+				}
+			}
+			if len(pass) == 0 {
+				continue
+			}
+			sort.Slice(pass, func(i, j int) bool {
+				a, b := pass[i], pass[j]
+				switch {
+				case a.FirstAt.IsZero() != b.FirstAt.IsZero():
+					return !a.FirstAt.IsZero()
+				case !a.FirstAt.Equal(b.FirstAt):
+					return a.FirstAt.Before(b.FirstAt)
+				}
+				return a.Cwd < b.Cwd
+			})
+			s.Cwd, s.FirstPrompt, s.FirstAt, s.LastAt = pass[0].Cwd, pass[0].FirstPrompt, time.Time{}, time.Time{}
+			for _, c := range pass {
+				if !c.FirstAt.IsZero() && (s.FirstAt.IsZero() || c.FirstAt.Before(s.FirstAt)) {
+					s.FirstAt = c.FirstAt
+				}
+				if c.LastAt.After(s.LastAt) {
+					s.LastAt = c.LastAt
+				}
+			}
 		}
 		if (!q.Since.IsZero() && s.LastAt.Before(q.Since)) || (!q.Until.IsZero() && !s.FirstAt.Before(q.Until)) {
 			continue

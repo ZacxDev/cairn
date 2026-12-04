@@ -2,6 +2,7 @@ package client
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,8 +49,17 @@ func newTranscriptStub(t *testing.T) *transcriptStub {
 	s := &transcriptStub{store: base, logStore: base.WithPolicy(transcript.Policy{SingleUser: true}).WithIndex(&logStubIndex{}),
 		viewer: transcript.Viewer{Principal: control.Principal{Kind: control.KindUser, ID: "usr_clireader"}}}
 	s.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A POST (the log verb's repo scope) carries its parameters as a form body: recorded, and
+		// answered, as the query it would have been — the listener's own `clientapi.logRead` rule.
+		query := r.URL.Query()
+		uri := r.URL.RequestURI()
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			query, _ = url.ParseQuery(string(body))
+			uri = r.Method + " " + r.URL.Path + "?" + string(body)
+		}
 		s.mu.Lock()
-		s.requests = append(s.requests, r.URL.RequestURI())
+		s.requests = append(s.requests, uri)
 		s.mu.Unlock()
 		if r.Header.Get("Authorization") != "Bearer "+stubToken {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -64,13 +74,13 @@ func newTranscriptStub(t *testing.T) *transcriptStub {
 				http.NotFound(w, r)
 				return
 			}
-			code, body, _ := ls.AnswerLog(r.Context(), s.viewer, route, r.URL.Query())
+			code, body, _ := ls.AnswerLog(r.Context(), s.viewer, route, query)
 			if route == transcriptwire.RouteLogQuery { // the SQL route (`logquery_test.go`)
 				if !ls.QueryEnabled() {
 					http.NotFound(w, r)
 					return
 				}
-				code, body, _ = ls.AnswerQuery(r.Context(), s.viewer, r.URL.Query())
+				code, body, _ = ls.AnswerQuery(r.Context(), s.viewer, query)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(code)

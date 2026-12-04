@@ -61,6 +61,7 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -177,6 +178,10 @@ var routes = map[routeKey]func(*Handler, http.ResponseWriter, *http.Request, ide
 	// The L2 SQL route (Phase 2): GATED MORE NARROWLY than the two above — it also needs the query role
 	// (`transcript.Store.QueryEnabled`). See [Handler.gated].
 	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogQuery}: (*Handler).logQuery,
+	// The same two as a POST whose form-encoded body carries the parameters: `cairn log`'s repo scope
+	// names one directory per worktree, more than a proxied request line takes.
+	{http.MethodPost, transcriptwire.LogPathPrefix + transcriptwire.RouteLogList}:   (*Handler).logList,
+	{http.MethodPost, transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch}: (*Handler).logSearch,
 }
 
 // gated is whether `path` is a route this listener answers as ABSENT on this deployment: the search
@@ -513,8 +518,28 @@ func (h *Handler) logSearch(w http.ResponseWriter, r *http.Request, id identity.
 
 // logRead answers one search route through `transcript.Store.AnswerLog`, with the request's own
 // authority — the read routes' shape, and for their reason: this package asks no predicate of its own.
+//
+// A POST carries the parameters as its form-encoded body (at most [transcriptwire.MaxLogFormBytes]) and
+// NONE in its URL: one request, one place its parameters come from.
 func (h *Handler) logRead(w http.ResponseWriter, r *http.Request, id identity.Identity, route string) {
-	status, body, err := h.cfg.Transcripts.AnswerLog(r.Context(), transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, route, r.URL.Query())
+	q := r.URL.Query()
+	if r.Method == http.MethodPost {
+		if r.URL.RawQuery != "" {
+			w.Header().Set("Cache-Control", "no-store")
+			badRequest(w, "a POST carries its parameters in the body, not the URL")
+			return
+		}
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, transcriptwire.MaxLogFormBytes))
+		if err == nil {
+			q, err = url.ParseQuery(string(data))
+		}
+		if err != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			badRequest(w, fmt.Sprintf("the body is not a form of at most %d bytes", transcriptwire.MaxLogFormBytes))
+			return
+		}
+	}
+	status, body, err := h.cfg.Transcripts.AnswerLog(r.Context(), transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, route, q)
 	if err != nil {
 		h.cfg.Log("client-api: log " + route + " failed: " + err.Error())
 	}

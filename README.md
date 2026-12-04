@@ -23,7 +23,7 @@ to write to concurrently, this is what it does.
 | **scope memos** | short notices an agent sends to a scope, which every agent session on that scope sees once, fenced as untrusted data | [*Scope memos*](#scope-memos--messages-between-agent-sessions) |
 | **the browser surface** — `cairn-ui` | browse and search entries, sign in (credential form, or GitHub through the operator's GoTrue), share scopes, team links, the memos tab, sessions and arcs | [*The browser surface*](#the-browser-surface--cairn-ui); [`internal/ui/README.md`](internal/ui/README.md) |
 | **transcripts** — `cairn-capture` | opt-in, redacted capture of agent session transcripts, uploaded to `cairn-ui` and read there or with `cairn transcript`; unarmed until the operator arms it | [*Transcripts, capture and plugins*](#transcripts-capture-and-plugins) |
-| **transcript search** — `cairn log` | full-text search over stored transcripts (`list`, `search`, `read`) — words, `"phrases"`, `OR`, `-exclude`, NOT regex (grep syntax is translated and the answer says so) — from an index in `cairn-ui`'s Postgres; and `query`, ONE read-only SQL SELECT over two views of your own sessions, run as a dedicated SELECT-only role on a read-only standby (`$CAIRN_UI_LOG_QUERY_DSN` on `cairn-ui`, the role provisioned on the primary by `cairn-ui -provision-log-query-role`; any failure is a 503 on that verb alone); **single-user instances only** (`-transcript-single-user` with a database) | [`internal/transcript/README.md`](internal/transcript/README.md) |
+| **transcript search** — `cairn log` | full-text search over stored transcripts (`list`, `search`, `read`) — the current repo's records unless `--all-repos` — words, `"phrases"`, `OR`, `-exclude`, NOT regex (grep syntax is translated and the answer says so) — from an index in `cairn-ui`'s Postgres; and `query`, ONE read-only SQL SELECT over two views of your own sessions, run as a dedicated SELECT-only role on a read-only standby (`$CAIRN_UI_LOG_QUERY_DSN` on `cairn-ui`, the role provisioned on the primary by `cairn-ui -provision-log-query-role`; any failure is a 503 on that verb alone); **single-user instances only** (`-transcript-single-user` with a database) | [`internal/transcript/README.md`](internal/transcript/README.md) |
 | **the plugin API** | out-of-process programs that read transcripts and write back derived records (two examples ship in `plugins/`) | [`internal/plugins/README.md`](internal/plugins/README.md); [`plugins/README.md`](plugins/README.md) |
 | **the Helm chart** — `charts/cairn` | the store and the UI, with the known manifest mistakes refused at render time | [`charts/cairn/README.md`](charts/cairn/README.md) |
 
@@ -235,12 +235,60 @@ the Go client.
 | `audit-refs --scope X` | check entries' paths, symbols, commits and PRs against the declared sources | *Go* |
 | `memo-send`, `memo-check`, `memo-read`, `memo-retract` | scope memos — § [*Scope memos*](#scope-memos--messages-between-agent-sessions) | *Go* |
 | `transcript skeleton\|records\|tool` | read a stored session transcript; takes `--timeout` after the verb too, and a smaller positive value is raised to 90 s (a very large session's skeleton takes tens of seconds) | *Go* |
-| `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); single-user instances only | *Go* |
+| `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--all-repos`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); `list`/`search` cover **the current repo's records by default** (per record) — § [*`cairn log` covers the current repo*](#cairn-log-covers-the-current-repo); single-user instances only | *Go* |
 | `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
 
 Every verb that takes `--scope` except `sync` also accepts `--repo P` instead, deriving the
 scope from the repository (`sync --repo` is a usage error, exit 2; `routes` and `doctor` take
 neither). Global options: `--cache PATH`, `--timeout SECONDS`.
+
+### `cairn log` covers the current repo
+
+The scope is per **record**, not per session. `cairn log search` prints only hits whose **own
+record** ran in a **worktree of the git repository** `--repo` names (default: the working
+directory): the record's cwd is that worktree or lies below it. Every worktree `git worktree list`
+names counts, so a sibling-directory worktree is included and a sibling repo whose name merely
+starts the same is not. `cairn log list` names the sessions with **any** record there, and each
+row shows an in-scope directory and that directory's first prompt, never the session's own first
+cwd or prompt. So a session launched in repo A that then worked in repo B answers A's search with
+its A records only and B's search with its B records only.
+
+One instance holds every repo's transcripts, and what a search prints lands in the calling
+session's own (captured) transcript, so the wide search is opt-in:
+
+| flags | records kept | stderr line |
+|---|---|---|
+| *(none)* | those in the current repo's worktrees | `cairn: sessions=repo:<main worktree> worktrees=<N>` |
+| `--cwd PREFIX` | those whose own cwd starts with PREFIX (⚠ per record now; it was the session's first cwd) | `cairn: sessions=cwd:<PREFIX>` |
+| `--all-repos` | every record | `cairn: sessions=all-repos` |
+| `--all-repos` with `--cwd` | none: exit 2 | |
+
+Outside a git repo with neither flag the verb **refuses (exit 2)** rather than search everything.
+`--repo` still picks the instance too. `log read SESSION` is unchanged. A record that names no cwd
+takes the one an earlier record of its stream named; a record with none at all is kept only by
+`--all-repos`. A worktree that has been removed is no longer listed, so a record that ran only
+there needs `--cwd` or `--all-repos`. ⚠ **`log query` is NOT scoped**: its SQL reads every session
+of the caller.
+
+**Deploy order** (the scope needs the listener's index migration 5):
+
+1. **`cairn-ui` first.** On start it applies migration 5: it adds `transcript_units.cwd` and the
+   `transcript_session_cwds` table (catalogue changes, no table rewrite) and **zeroes every
+   stream's index cursor**.
+2. **The backfill runs by itself.** The indexer's startup pass re-reads every stored stream and
+   replaces each unit's rows by key with rows that carry their directory. Nothing is taken
+   offline, and `--all-repos` answers throughout. Until a session is re-read, its records carry no
+   directory, so a scoped search **answers less, never more** (fail-closed). Watch it on the
+   primary:
+   `SELECT count(*) FILTER (WHERE cwd = '') AS pending, count(*) AS units FROM transcript_units;`
+   `pending` falls to the units whose records name no directory at all. The pass is rate-limited
+   (`DefaultUnitsPerSecond`), the same as the original backfill.
+3. **Then the client pin.** The default POSTs the search route with a form body naming one
+   `cwd_under` per worktree, because a repo with hundreds of worktrees overflows a proxied GET
+   request line. An older listener answers the POST with 405, so the client prints nothing and
+   exits **3**, naming `--cwd`/`--all-repos`. An answer whose hit record or list row is outside
+   the filter anyway is exit 5, also unprinted. `--cwd` and `--all-repos` are the GET they always
+   were.
 
 ### Exit codes, because the caller is usually a program
 

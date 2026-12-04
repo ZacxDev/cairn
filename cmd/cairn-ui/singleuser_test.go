@@ -80,10 +80,12 @@ func TestTheBinaryAnnouncesSingleUserReadsOnlyWhenSet(t *testing.T) {
 // nopIndex is a `transcript.Index` that holds nothing: enough to watch the wiring decide.
 type nopIndex struct{}
 
-func (nopIndex) Cursors(context.Context, string) (map[string]int64, error) { return nil, nil }
-func (nopIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
-func (nopIndex) Forget(context.Context, string) error                      { return nil }
-func (nopIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
+func (nopIndex) Cursors(context.Context, string) (map[string]transcript.Cursor, error) {
+	return nil, nil
+}
+func (nopIndex) Apply(context.Context, transcript.IndexBatch) error { return nil }
+func (nopIndex) Forget(context.Context, string) error               { return nil }
+func (nopIndex) Roots(context.Context) ([]string, error)            { return nil, nil }
 func (nopIndex) Search(context.Context, transcript.IndexSearch) (transcript.IndexPage, error) {
 	return transcript.IndexPage{}, nil
 }

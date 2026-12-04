@@ -114,6 +114,8 @@ type Options struct {
 	// does not take.
 	LogParams     map[string]string
 	LogFlagsGiven []string
+	// AllRepos is `log list|search --all-repos`: widen past the current repo's records (log.go).
+	AllRepos bool
 }
 
 // Selection is recall's FLAGS mapped onto the reader's arguments.
