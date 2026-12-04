@@ -53,6 +53,11 @@ const (
 	// it is the only thing keeping the other instance's bytes from a reader who could not see them
 	// there.
 	OwnerOnlyCrossInstance
+	// OwnerOnlyUnnamedScope: a recorded scope the routing table does not name at all, on a host with
+	// more than one instance (operator decision, #330). Declared, exactly as `*` is: the scope
+	// says nothing about where the session belongs, so it is placed on the default instance and
+	// nobody but the owner may read it there.
+	OwnerOnlyUnnamedScope
 )
 
 // DeclaresStar is whether this decision's owner-only statement must be written into the session's
@@ -70,9 +75,13 @@ func (d Decision) DeclaresStar() bool {
 //   - `*` with MORE than one instance configured → the DEFAULT instance, OWNER-ONLY (OwnerOnly).
 //     `*` forces the default however V is ordered, and however few other scopes it carries: it is
 //     the conservative direction, and an order-dependent answer is not a policy.
-//   - a scope the routing names but this host does not configure → HELD (unchanged): the table says
-//     that scope lives on ANOTHER instance, and shipping its records to the one this host runs is
-//     the cross-instance leak decision 16 exists to stop.
+//   - a scope the routing table does NOT NAME, with more than one instance configured → the DEFAULT
+//     instance, OWNER-ONLY, exactly as `*` (operator decision, #330; it used to HOLD). With one
+//     instance such a scope routes to the sole instance and is not owner-only, as before.
+//   - a scope the routing table NAMES for an alias this host does not configure → HELD, at any
+//     instance count: the table says that scope lives on ANOTHER instance, and shipping its records
+//     to the one this host runs is the cross-instance leak decision 16 exists to stop. This is the
+//     ONLY routing hold left.
 //
 // 🔴 `*` IS A VISIBILITY STATEMENT, NOT AN UNPLACEABLE SCOPE — and it used to HOLD the session for
 // good, which was measured to be the largest capture gap on a two-instance host: the client records
@@ -187,7 +196,7 @@ func decideRun(v []string, f1 bool, repo Repo, routing client.Routing, rules Rep
 	}
 	multi := routing.MultiInstance()
 	target := ""
-	recordedStar, cross, crossWhy := false, false, ""
+	recordedStar, cross, crossWhy, unnamed := false, false, "", ""
 	for _, scope := range v {
 		if scope == scopeuse.Star {
 			recordedStar = true
@@ -200,11 +209,24 @@ func decideRun(v []string, f1 bool, repo Repo, routing client.Routing, rules Rep
 			// table says NOTHING about; a table naming an alias this host has no config for is a
 			// statement that the scope lives on ANOTHER instance, and shipping it to the sole one
 			// is the cross-instance leak decision 16 exists to stop (review round 1). Unchanged by
-			// the owner-only decision above: THAT one places a session whose scopes this host DOES
-			// serve, and says so with `*`; this one would move records to an instance the table
-			// says nothing about.
-			if _, named := routing.Routes[scope]; multi || named {
-				return Decision{Held: true, Reason: "scope " + scope + " routes to no configured instance"}
+			// the owner-only decisions above and below: THEY place a session on an instance this
+			// host DOES run, and say so with `*`; this one would move records the table says live
+			// elsewhere onto it.
+			if to, named := routing.Routes[scope]; named {
+				return Decision{Held: true, Reason: UnconfiguredHoldReason(scope, to)}
+			}
+			// 🔴 A SCOPE THE TABLE DOES NOT NAME AT ALL IS TREATED LIKE `*` (operator decision,
+			// #330): it forces the DEFAULT instance, owner-only. It used to HOLD the session on a
+			// multi-instance host, and a hold is final and withdraws an already-shipped prefix — while
+			// the scope reader (`scopeuse`) takes header-shaped text in ANY transcript (test output, a
+			// source read, assistant prose) as a read, so one fixture name in a grep result froze and
+			// withdrew a whole session (measured: 14 of 15 such holds on one host were fixture names).
+			// An unnamed scope says nothing about where the session belongs; the table never claimed it
+			// for another instance, so there is no leak to stop — only a reader to narrow, which is
+			// what owner-only does. Only a host with more than one instance reaches here: on one,
+			// `AliasFor` answers the sole instance for an unnamed scope.
+			if unnamed == "" {
+				unnamed = scope
 			}
 			continue
 		}
@@ -227,6 +249,9 @@ func decideRun(v []string, f1 bool, repo Repo, routing client.Routing, rules Rep
 		// (`{*, beta-notes}` → personal, `{beta-notes, *}` → client), and the conservative direction
 		// is the one that keeps content that may belong to either instance off the non-default one.
 		why, by = "an unknown scope (*)", OwnerOnlyStar
+	case unnamed != "":
+		// `multi` holds: see the branch above. Placed exactly as `*` is, for the same reason.
+		why, by = "scope "+unnamed+" is not in the routing table (treated as *)", OwnerOnlyUnnamedScope
 	case multi && f1:
 		why, by = "its inputs name the program and its read ledger is empty (F1's *, not declared)", OwnerOnlyUnledgered
 	}
@@ -330,4 +355,10 @@ func decideByRepo(repo Repo, routing client.Routing, rules RepoRules) Decision {
 			", which -route-origin-owner sends to "+alias)
 	}
 	return Decision{Instance: client.DefaultAlias, Reason: "no recorded scope: the default instance, owner-only"}
+}
+
+// UnconfiguredHoldReason is the hold reason for the one routing hold left ([Decide]): the table NAMES
+// `scope` for `alias`, which this host does not configure.
+func UnconfiguredHoldReason(scope, alias string) string {
+	return "scope " + scope + " is routed by the table to instance " + alias + ", which this host does not configure"
 }
