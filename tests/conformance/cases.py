@@ -19,17 +19,14 @@ green run:
     store.
   * EVERY DECLARED ROUTE IS ADDRESSED — see `declared_routes` for what this can
     and cannot see. This is the one guard that turns the list into a LEDGER.
-  * A ROUTE ONLY THE GO SERVER SERVES IS DECLARED, NEVER SILENT — its rows carry
-    `go_only`, and the mark is refused for a route the oracle declares. See
-    `Case.go_only`.
   * EVERY RELATION NAMES CASES THAT EXIST, and every case in a relation is
     actually issued.
 """
 
 from __future__ import annotations
 
-import ast
 import json
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,7 +34,14 @@ from typing import Any
 SUITE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SUITE_DIR.parents[1]
 REQUESTS_PATH = SUITE_DIR / "requests.json"
-SERVER_SOURCE = REPO_ROOT / "server" / "server.py"
+
+#: Every key a row may carry. A row carrying any other (`_`-prefixed comments aside) is
+#: refused by `load_corpus`, so a retired mark cannot linger in the file reading as live.
+ROW_KEYS = frozenset({
+    "id", "phase", "why", "method", "target", "principal", "token_literal", "client_ip",
+    "headers", "body", "raw_request", "normalize", "body_kind", "canary", "negative_route",
+    "oracle_only", "oracle_only_why",
+})
 
 #: The two phases, in the only order they may appear in.
 PHASES = ("read", "write")
@@ -63,42 +67,22 @@ class Case:
     normalize: tuple[str, ...] = ()
     body_kind: str = "auto"
     canary: bool = False
-    #: 🔴 THIS ROW RECORDS AN ANSWER THAT IS THE ORACLE'S OWN SHAPE RATHER THAN A
-    #: CONTRACT A PORT CAN HONOUR, so it is asserted against the Python server and
-    #: SKIPPED — by id, with its reason, reported in the summary — for any other
-    #: implementation. `oracle_only_why` states which artifact, and
-    #: `validate_corpus` refuses a mark with no reason: a licence to differ that
-    #: nobody can read is the same defect as an unused normalization one level up.
+    #: 🔴 THIS ROW'S FROZEN GOLDEN RECORDS AN ANSWER THAT WAS THE RETIRED ORACLE'S OWN
+    #: SHAPE (`http.server`'s or CPython's) RATHER THAN A CONTRACT THE GO SERVER HONOURS,
+    #: so it is SKIPPED — by id, with its reason, reported in the summary — on every run.
+    #: The oracle that could answer it is gone (`README.md`, "The frozen corpus"), so the
+    #: row is a RECORD of what that server said, kept beside the corpus rather than
+    #: deleted, and `oracle_only_why` must say where the part that IS a contract is
+    #: covered instead. `validate_corpus` refuses a mark with no reason: a licence to
+    #: differ that nobody can read is the same defect as an unused normalization one
+    #: level up.
     #:
     #: ⚠ IT IS THE LAST RESORT, NOT THE FIRST. A response that differs only in ONE
-    #: FIELD belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned
-    #: for both implementations; this mark stops the whole case being compared, so
-    #: whatever the row was covering has to be covered somewhere else and the
-    #: reason must say where. Four rows carry it today.
+    #: FIELD belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned.
+    #: ⚠ AND NO NEW ROW MAY CARRY IT: a new row's golden is recorded FROM the Go server
+    #: (`suite.record`), so it cannot differ from it. Four rows carry it, all frozen.
     oracle_only: bool = False
     oracle_only_why: str = ""
-    #: 🔴 THE MIRROR OF `oracle_only`: THIS ROW ADDRESSES A ROUTE ONLY THE GO SERVER
-    #: SERVES. The arcs/sessions phase extends `cmd/cairn-server` and NOT the oracle
-    #: (decision 3 of `claudedocs/plan-cairn-arcs-sessions.md`), so such a route is a
-    #: DECLARED divergence rather than a drifted one. The row is asserted against the
-    #: Go server and SKIPPED — by id, with its reason, counted — against the oracle,
-    #: which has no answer to record but its no-route 404.
-    #:
-    #: 🔴 THE MARK IS CHECKED AGAINST THE ORACLE'S TABLES IN BOTH DIRECTIONS, so it
-    #: cannot become a licence: a `go_only` row whose route the oracle DOES declare is
-    #: refused (the oracle grew it and the mark is now a lie), and an UNmarked row for
-    #: a route the oracle lacks is refused by the shrink half of the ledger below,
-    #: exactly as before. The Go side's `TestTheRouteLedgerMatchesTheConformanceCorpus`
-    #: closes the third edge — a `go_only` row for a route Go does not dispatch — so
-    #: between the two validators "Go's routes minus the oracle's" equals "the routes
-    #: `go_only` rows address", and `tests/test_go_client_ledgers.py` checks that
-    #: equation out of the running binary. ⚠ `suite.py generate` records goldens FROM
-    #: THE ORACLE and therefore records none for these rows; they are recorded from the
-    #: Go server by `run_go.sh record-go-only` and stamped `recorded_from:
-    #: cmd/cairn-server` — change detectors, not oracle witnesses (`suite.record_go_only`,
-    #: `suite.check_golden_provenance`).
-    go_only: bool = False
-    go_only_why: str = ""
     #: 🔴 THIS ROW DELIBERATELY ADDRESSES A METHOD/HEAD THE SERVER HAS NO ROUTE
     #: FOR — a `PATCH` at the entry noun, a `GET` at it, a `POST` at a read
     #: route. Such a row must NOT count as coverage of a route (its answer is a
@@ -161,8 +145,17 @@ class Corpus:
         raise CorpusError(f"no case with id {case_id!r}")
 
 
-def load_corpus(path: Path | None = None) -> Corpus:
+def load_corpus(path: Path | None = None, *, routes: set[str] | None = None) -> Corpus:
+    """Load and validate the corpus. `routes`: see `validate_corpus`."""
     raw = json.loads((path or REQUESTS_PATH).read_text(encoding="utf-8"))
+    for row in raw["cases"]:
+        unknown = sorted(k for k in row if not k.startswith("_") and k not in ROW_KEYS)
+        if unknown:
+            raise CorpusError(
+                f"case {row.get('id')!r} carries {unknown}, which this loader does not "
+                f"read. An unread key is a mark that changes nothing while looking like "
+                f"it does — refused rather than ignored."
+            )
     cases: list[Case] = []
     for row in raw["cases"]:
         row = {k: v for k, v in row.items() if not k.startswith("_")}
@@ -187,8 +180,6 @@ def load_corpus(path: Path | None = None) -> Corpus:
                 negative_route=bool(row.get("negative_route", False)),
                 oracle_only=bool(row.get("oracle_only", False)),
                 oracle_only_why=row.get("oracle_only_why", ""),
-                go_only=bool(row.get("go_only", False)),
-                go_only_why=row.get("go_only_why", ""),
             )
         )
     corpus = Corpus(
@@ -209,18 +200,27 @@ def load_corpus(path: Path | None = None) -> Corpus:
             for p in raw["relations"]["head_matches_get"]
         ),
     )
-    validate_corpus(corpus)
+    validate_corpus(corpus, routes=routes)
     return corpus
 
 
 def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
     """Every structural property the corpus must hold. Raises `CorpusError`.
 
-    `routes` overrides what the oracle's source declares. It exists so a test
-    can mutation-test the ledger guard — add a route, remove one, mark a real
-    route negative — without editing `server/server.py`. Default: the real set.
+    `routes` is the set of `<METHOD> <head>` routes the server under test DECLARES —
+    in a real run, `declared_routes(<binary>)`, read out of the Go server itself.
+
+    🔴 WITH `routes=None` THE ROUTE-LEDGER HALF (the last three checks below) DOES NOT
+    RUN, AND THAT IS STATED RATHER THAN HIDDEN. The only declaration of the route set is
+    the compiled server (`api.DeclaredRoutes()`, printed by `cairn-server -routes`), and
+    the tier that loads this module without arguments — the `tests` job, and every
+    pytest that exercises the structural guards — has no Go toolchain. The ledger is
+    enforced in the tier that HAS one, twice: `suite.py run`/`record` REFUSE to start
+    without `--server-binary` (so `run_go.sh`, the gate, always checks it), and
+    `internal/api`'s `TestTheRouteLedgerMatchesTheConformanceCorpus` reads the same
+    `requests.json`. Tests pass a synthetic set to mutation-test the guard itself.
     """
-    declared = declared_routes() if routes is None else routes
+    declared = routes
     seen: set[str] = set()
     for case in corpus.cases:
         if case.id in seen:
@@ -250,8 +250,8 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
         if case.oracle_only and not case.oracle_only_why.strip():
             raise CorpusError(
                 f"case {case.id!r} is marked oracle_only and states no reason. The "
-                f"mark stops the WHOLE case being compared for every implementation "
-                f"but the Python one, so it has to say which artifact it is excusing "
+                f"mark stops the WHOLE case being compared on every run, so it has to "
+                f"say which artifact of the retired oracle it is excusing "
                 f"and where the part that IS a contract is covered instead. An "
                 f"unexplained licence to differ is the defect `wire.py`'s "
                 f"anti-widening guard exists to prevent, one level up."
@@ -260,39 +260,8 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
             raise CorpusError(
                 f"case {case.id!r} states an oracle_only reason but is not marked "
                 f"oracle_only, so the reason describes nothing and the row IS "
-                f"compared against every implementation. Set the mark, or delete "
+                f"compared on every run. Set the mark, or delete "
                 f"the reason."
-            )
-        if case.go_only and not case.go_only_why.strip():
-            raise CorpusError(
-                f"case {case.id!r} is marked go_only and states no reason. The mark "
-                f"stops the case being compared against the oracle at all, so it has "
-                f"to say why only the Go server serves this route — a licence to "
-                f"differ nobody can read is the defect `oracle_only` refuses too."
-            )
-        if case.go_only_why.strip() and not case.go_only:
-            raise CorpusError(
-                f"case {case.id!r} states a go_only reason but is not marked go_only, "
-                f"so the reason describes nothing and the row IS compared against the "
-                f"oracle. Set the mark, or delete the reason."
-            )
-        if case.go_only and case.oracle_only:
-            raise CorpusError(
-                f"case {case.id!r} is marked BOTH go_only and oracle_only, so it would "
-                f"be compared against neither server and cover nothing."
-            )
-        if case.go_only and case.negative_route:
-            raise CorpusError(
-                f"case {case.id!r} is marked go_only AND negative_route. A negative row "
-                f"pins what a NON-route answers and is checked against the ORACLE's "
-                f"tables; there is no Go-only negative ledger, so the pair would be "
-                f"checked against nothing. Drop one mark."
-            )
-        if case.go_only and _route_of(case) is None:
-            raise CorpusError(
-                f"case {case.id!r} is marked go_only but addresses no /api/v1/ route, "
-                f"so the mark names no route for either ledger to check and claims "
-                f"nothing."
             )
 
     # 🔴 READS BEFORE WRITES. See this module's docstring: the freshness fields a
@@ -374,6 +343,8 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
                 f"case {case.id!r} is marked negative_route but addresses no "
                 f"/api/v1/ route at all, so the mark claims nothing"
             )
+        if declared is None:
+            continue
         if named in declared:
             raise CorpusError(
                 f"case {case.id!r} is marked negative_route for {named!r}, and the "
@@ -382,23 +353,8 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
                 f"behind a row that looks deliberate."
             )
 
-    # 🔴 THE GO-ONLY MARK IS CHECKED **BEFORE** COVERAGE, FOR THE REASON THE NEGATIVE
-    # SET IS: `addressed_routes` excludes `go_only` rows, so on the day the oracle
-    # grows a route that only `go_only` rows address, the coverage check below would
-    # fire first with "you never address it" — the wrong sentence for a corpus that
-    # addresses it and calls it Go-only. The specific diagnosis has to come first or
-    # it is unreachable.
-    grown = sorted(go_only_routes(corpus) & declared)
-    if grown:
-        raise CorpusError(
-            "rows marked go_only address routes the ORACLE declares: "
-            + ", ".join(grown)
-            + ". The mark says only the Go server serves the route, and it stops the "
-            "row being compared against the oracle — so for a route the oracle DOES "
-            "serve, the mark is now a lie that hides a comparison. Remove go_only "
-            "from those rows and regenerate their goldens from the oracle."
-        )
-
+    if declared is None:
+        return
     uncovered = sorted(declared - addressed_routes(corpus))
     if uncovered:
         raise CorpusError(
@@ -415,10 +371,7 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
             "the request list addresses routes the server no longer declares: "
             + ", ".join(stale)
             + ". The ledger fails when the set SHRINKS as well as when it grows; a "
-            "row for a deleted route records a 404 as if it were the contract. If "
-            "the route is one ONLY the Go server serves, mark every row addressing "
-            "it `go_only` with a `go_only_why` — a declared divergence, never a "
-            "silent one."
+            "row for a deleted route records a 404 as if it were the contract."
         )
 
 
@@ -434,64 +387,37 @@ def validate_corpus(corpus: Corpus, *, routes: set[str] | None = None) -> None:
 # without a second spelling of "is this a write".
 
 
-def declared_routes(source: Path | None = None) -> set[str]:
-    """Every `<METHOD> <head>` the oracle's source declares a route for.
+def declared_routes(binary: Path) -> set[str]:
+    """Every `<METHOD> <head>` the GO SERVER declares, read out of the RUNNING binary.
 
-    🔴 READ BY AST FROM `server/server.py`, NOT BY IMPORTING IT. Importing would
-    put the implementation inside the suite that exists to measure it from
-    outside; `tests/testlib/cairn_source.py` reads the client's constants the
-    same way, for the same reason.
+    🔴 `cairn-server -routes` PRINTS `api.DeclaredRoutes()`, which is built from the same
+    two tables the handler dispatches from — so this is the server's own declaration, not
+    a second spelling of it. It replaced an AST read of the retired Python oracle's
+    dispatch tables; with that source gone the binary is the only declaration left, and
+    asking it is the same shape `tests/test_go_client_ledgers.py` uses for `cairn -verbs`.
 
-    ⚠ WHAT THIS CANNOT SEE, stated rather than assumed away, because the guard
-    that reads it is the corpus's only defence against a route added tomorrow:
+    ⚠ WHAT THIS CANNOT SEE: a route dispatched from anywhere OTHER than those two tables.
+    `internal/api`'s `TestEveryAPIPathReachesATable` is what keeps the handler free of
+    such a branch. The non-API paths (`/healthz`, the uniform-401 catch-all) are not
+    routes in this vocabulary and are covered by ordinary cases.
 
-      * a route dispatched from anywhere OTHER than a module-level
-        `API_ROUTES = {...}` / `WRITE_ROUTES = {...}` dict literal. The server
-        documents those two tables as the only dispatch, and a test in
-        `tests/test_subsystem_store_api.py` pins `set(API_ROUTES)` against its
-        own ledger — but an `if path == "/api/v1/x"` added beside them would be
-        invisible here.
-      * a route added to a NON-PYTHON implementation. There is no source for
-        this function to read, so for the Go server this blind spot re-opens and
-        is closed on that side (`api.DeclaredRoutes()` against every row,
-        `go_only` ones included). `README.md` says so under "what this suite
-        cannot see".
-      * the non-API paths: `/healthz` and the uniform-401 catch-all are not
-        rows in either table and are covered by ordinary cases instead.
+    Refuses on an empty answer: a ledger that discovers NOTHING reports full coverage
+    over an empty set, which is the reassuring zero this guard exists to avoid.
     """
-    tree = ast.parse((source or SERVER_SOURCE).read_text(encoding="utf-8"))
-    read_heads: set[str] = set()
-    write_routes: set[str] = set()
-    for node in tree.body:
-        targets: list[ast.expr] = []
-        if isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        elif isinstance(node, ast.Assign):
-            targets = list(node.targets)
-        if not targets or not isinstance(node.value, ast.Dict):
-            continue
-        names = {t.id for t in targets if isinstance(t, ast.Name)}
-        if "API_ROUTES" in names:
-            for key in node.value.keys:
-                if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                    read_heads.add(key.value)
-        if "WRITE_ROUTES" in names:
-            for key in node.value.keys:
-                if isinstance(key, ast.Tuple) and len(key.elts) == 2:
-                    method, head = key.elts
-                    if (
-                        isinstance(method, ast.Constant)
-                        and isinstance(head, ast.Constant)
-                    ):
-                        write_routes.add(f"{method.value} {head.value}")
-    if not read_heads:
+    proc = subprocess.run(
+        [str(binary), "-routes"], capture_output=True, text=True, timeout=60, check=False
+    )
+    if proc.returncode != 0:
         raise CorpusError(
-            f"no API_ROUTES dict literal found in {source or SERVER_SOURCE}. A "
-            f"route ledger that discovers NOTHING reports full coverage over an "
-            f"empty set, which is the reassuring zero this guard exists to avoid."
+            f"`{binary} -routes` exited {proc.returncode}: {proc.stderr.strip()[:400]}"
         )
-    # Every read head is reachable by both safe methods the server allows.
-    return {f"{verb} {head}" for head in read_heads for verb in ("GET", "HEAD")} | write_routes
+    found = {line.strip() for line in proc.stdout.splitlines() if line.strip()}
+    if not found:
+        raise CorpusError(
+            f"`{binary} -routes` printed no routes. A route ledger that discovers NOTHING "
+            f"reports full coverage over an empty set."
+        )
+    return found
 
 
 def _route_of(case: Case) -> str | None:
@@ -507,35 +433,17 @@ def _route_of(case: Case) -> str | None:
 
 
 def addressed_routes(corpus: Corpus) -> set[str]:
-    """`<METHOD> <head>` for every case that addresses an ORACLE `/api/v1/` route.
+    """`<METHOD> <head>` for every case that addresses an `/api/v1/` route.
 
     Derived from the declared target, so a row cannot claim coverage it does not
     exercise. Cases aimed at `/healthz`, at a non-API path, or at a path with no
     head contribute nothing — which is correct: they cover no route. So do rows
-    marked `negative_route`, which exist to pin what a NON-route answers, and rows
-    marked `go_only`, whose route is the GO server's alone and is ledgered by
-    `go_only_routes` instead. ⚠ The Go side's `corpusRoutes` counts BOTH sets,
-    because every route here and every `go_only` route is one Go dispatches.
+    marked `negative_route`, which exist to pin what a NON-route answers. The Go
+    side's `corpusRoutes` computes the same set from the same file.
     """
     out: set[str] = set()
     for case in corpus.cases:
-        if case.negative_route or case.go_only:
-            continue
-        named = _route_of(case)
-        if named is not None:
-            out.add(named)
-    return out
-
-
-def go_only_routes(corpus: Corpus) -> set[str]:
-    """`<METHOD> <head>` for every row marked `go_only` — the DECLARED divergence.
-
-    `validate_corpus` refuses one the oracle declares; the Go side refuses one Go
-    does not dispatch. Empty until the first Go-only route lands.
-    """
-    out: set[str] = set()
-    for case in corpus.cases:
-        if not case.go_only:
+        if case.negative_route:
             continue
         named = _route_of(case)
         if named is not None:

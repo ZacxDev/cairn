@@ -16,13 +16,12 @@ import (
 // `head = parts[0]` — so the guard moved from "what does the source look like" to
 // "what does the code dispatch from".
 //
-// 🔴 AND FOR A NON-PYTHON IMPLEMENTATION THAT GUARD HAD TO BE REBUILT. The
-// conformance suite reads the ORACLE's two dict literals by AST to prove the corpus
-// addresses every declared route; there is no source for that reader to read here,
-// and `tests/conformance/README.md` says so under "what this suite cannot see". What
-// closes it on this side is `DeclaredRoutes` below, plus the Go test that compares its
-// output against `tests/conformance/requests.json` — the same ledger claim, made from
-// the same data file, failing when the set GROWS or SHRINKS.
+// 🔴 `DeclaredRoutes` BELOW IS THE ONE DECLARATION OF THE ROUTE SET. The Go test that
+// compares it against `tests/conformance/requests.json`, and the conformance suite (which
+// reads it out of the built binary through `cairn-server -routes`), make the same ledger
+// claim from the same data file, failing when the set GROWS or SHRINKS. (The suite once
+// read the retired Python oracle's two dict literals by AST instead; that reader could
+// not see a compiled program, which is why this side has its own.)
 
 // readArity counts the path components a read route takes INCLUDING the route name
 // itself, so `recall/<scope>` is 2 and `snapshot` is 1.
@@ -64,21 +63,12 @@ type writeKey struct {
 // method on the server. The KEYS are declared here as the ledger, so the set is
 // readable without reading the wiring.
 //
-// ⚠ `sessions`, `arcs`, `arc` AND `PUT arc` ARE GO-ONLY BY DECISION (decision 3 of the
-// arcs/sessions plan): `server/server.py` does not serve them, and every row addressing them in
-// `tests/conformance/requests.json` is marked `go_only`. The four places a head moves together are
-// this table, those rows, the `go_only` rows of `tests/testlib/capability_ledger.LEDGER`, and
-// `flake.nix`'s `want-go-only.txt`.
-//
-// ⚠ `sources` IS GO-ONLY ON THE SAME PRECEDENT (decision 10 of the scope-refs plan): the read of a
-// scope's declared code sources, from a journal the browser surface writes and this pod only READS.
-// Its derived `HEAD` is the ledger's one rule, kept (the plan's Q16). The dual-run gate discovers
-// routes from the oracle, so it is BLIND to this head — a named gap, not a fifth ledger.
-//
-// ⚠ `whoami` IS GO-ONLY ON THE SAME PRECEDENT: the caller's own authority as JSON, built from
-// the federation report and the read set (`whoami.go`). The oracle has no control plane and no
-// group federation to report, so extending it would serve a view of nothing. Same four places,
-// and the dual-run gate is blind to it for the same reason as `sources`.
+// ⚠ A HEAD MOVES TOGETHER IN THREE PLACES: this table, the rows addressing it in
+// `tests/conformance/requests.json` (each with a golden recorded from this server, see that
+// directory's README), and `flake.nix`'s `want.txt` for `checks.go-server-declares-its-routes`.
+// `sessions`, `arcs`, `arc`, `PUT arc`, `sources` and `whoami` were added after the Python oracle
+// stopped being extended and were declared "Go-only" until it was retired; the decisions behind
+// them are in the arcs/sessions and scope-refs plans.
 var readHeads = []string{"recall", "search", "snapshot", "sessions", "arcs", "arc", "sources", "whoami"}
 
 var writeKeys = []writeKey{

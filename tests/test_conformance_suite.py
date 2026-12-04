@@ -2,30 +2,30 @@
 
 🔴 WHAT THIS FILE IS FOR, STATED UP FRONT BECAUSE IT IS EASY TO CONFUSE WITH THE
 SUITE ITSELF. `tests/conformance/` measures the SERVER. This file measures the
-MEASURING INSTRUMENT, and the two claims it makes about it are:
+MEASURING INSTRUMENT, and the claims it makes about it are:
 
-  * NEGATIVE CONTROL — put a deliberately wrong server behind the suite and
-    watch it fail. `TestTheSuiteGoesRedOnARealMutation` does that with realistic
-    mutations (a status code moved, a header dropped, preserved mtimes truncated
-    to whole seconds, a refusal made distinguishable from an absence), and pairs
-    every one with the POSITIVE control: an unmutated copy of the same tree,
-    booted the same way, which has to pass. Without that pair, `the mutant was
-    caught` cannot be told from `the copied tree never booted`.
   * EVERY GUARD IN THE SUITE IS REACHABLE AND FAILS WITH ITS OWN MESSAGE. Each
     `TestCorpusGuards` case breaks one thing on purpose and asserts on the
     sentence THAT guard raises, never merely that something raised — a test
     satisfied by any exception is green when a neighbour's error arrives first.
+  * THE FROZEN CORPUS CANNOT MOVE. The goldens recorded from the retired Python
+    oracle are a fixed corpus (`tests/conformance/README.md`); `TestTheFrozenCorpus`
+    proves the check refuses an edited, added or deleted one, and that `record`
+    refuses to overwrite any golden.
+
+⚠ WHAT THIS FILE NO LONGER DOES, AND WHERE IT WENT. Until the oracle was retired,
+this file booted it to put a deliberately wrong server behind the suite (a negative
+control) and an unmutated copy beside it (the positive one). This tier has no Go
+toolchain, so it cannot boot the server that replaced it; the end-to-end controls
+are the `go` CI job's: `run_go.sh` against the real server (the positive control,
+with its PASS floor) and against a corpus with one golden deliberately broken (the
+negative control, which must report exactly that case as FAIL).
 
 ⚠ WHICH OF THESE ARE INVARIANT GUARDS, labelled rather than counted as
-regression coverage: `TestTheCorpusIsWellFormed`, and every part of
-`TestTheGoldensAreGenerated` EXCEPT
-`test_a_different_host_label_produces_the_same_goldens` — that one is regression
-coverage, because the defect it pins was live in this branch and it is what
-found it (the goldens were host-specific through `Content-Length`).
+regression coverage: `TestTheCorpusIsWellFormed`.
 `TestTheFramingClaim::test_it_is_NOT_asserted_where_it_could_not_fail` is
-regression coverage too, for a VACUOUS guard in an earlier version of this
-suite. Everything under `TestCorpusGuards`, `TestNormalizations`,
-`TestTheSuiteGoesRedOnARealMutation` and `TestTheRelationsCannotBeRegeneratedAway`
+regression coverage, for a VACUOUS guard in an earlier version of this suite.
+Everything under `TestCorpusGuards`, `TestNormalizations` and `TestTheFrozenCorpus`
 was watched to fail: each was run against the broken input before its assertion
 was written.
 """
@@ -33,9 +33,9 @@ was written.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -43,22 +43,28 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from conformance import cases as cases_mod  # noqa: E402
-from conformance import mutate, oracle, suite, wire  # noqa: E402
+from conformance import fixture, suite, wire  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN = ROOT / "tests" / "conformance" / "golden"
 
 # 🔴 SPELLED OUT BY HAND, NEVER IMPORTED FROM THE THING UNDER TEST. These are the
-# routes `server/server.py` declares today. `declared_routes` reads them by AST;
-# if it ever silently discovered NOTHING it would report full coverage over an
-# empty set, and comparing against an imported copy of the same dict would be
-# `x == x`.
+# routes `cmd/cairn-server` declares today (`api.DeclaredRoutes()`). This tier has no
+# Go toolchain to ask the binary, so the set the corpus addresses is checked against
+# this literal here, and against the binary itself by `run_go.sh` and by
+# `internal/api`'s `TestTheRouteLedgerMatchesTheConformanceCorpus`.
 EXPECTED_ROUTES = {
     "GET recall", "HEAD recall",
     "GET search", "HEAD search",
     "GET snapshot", "HEAD snapshot",
+    "GET sessions", "HEAD sessions",
+    "GET arcs", "HEAD arcs",
+    "GET arc", "HEAD arc",
+    "GET sources", "HEAD sources",
+    "GET whoami", "HEAD whoami",
     "POST entry",
     "PUT entry",
+    "PUT arc",
 }
 
 
@@ -77,56 +83,18 @@ def _raw_corpus() -> dict:
     return json.loads(cases_mod.REQUESTS_PATH.read_text(encoding="utf-8"))
 
 
-#: 🔴 THE REAL `go_only` ROWS, SPELLED BY HAND — never derived from the corpus under test,
-#: so a row that lost (or gained) its mark moves the assertions that read this. The
-#: arcs/sessions S2 slice added the `sessions-*` rows, S3 the arc registry's, and S5 the four
-#: `arcs-check-*` rows (the orphan check, a `?check=1` mode of the `arcs` head), and S2 of the
-#: scope-refs plan the six `sources-*` rows, and the `whoami` self-view route its five; the next
-#: Go-only route moves this set in its commit.
-GO_ONLY_IDS = (
-    "sessions-authorized", "sessions-authorized-head", "sessions-legacy-token",
-    "sessions-refused-scope", "sessions-absent-scope", "sessions-empty-scope",
-    "sessions-unreadable-scope", "sessions-unauthenticated", "sessions-arity-too-long",
-    "arcs-authorized", "arcs-authorized-head", "arcs-declared-elsewhere", "arcs-hidden-home",
-    "arcs-legacy-token", "arcs-refused-scope", "arcs-absent-scope", "arcs-no-arc",
-    "arcs-unauthenticated",
-    "sources-authorized", "sources-authorized-head", "sources-undeclared",
-    "sources-refused-scope", "sources-absent-scope", "sources-unauthenticated",
-    "whoami-authorized", "whoami-authorized-head", "whoami-narrow-reader",
-    "whoami-legacy-token", "whoami-unauthenticated",
-    "arcs-check-all-scopes", "arcs-check-scoped",
-    "arcs-check-refused-scope", "arcs-check-absent-scope",
-    "arc-authorized", "arc-authorized-head", "arc-unregistered-slug",
-    "arc-refused-home", "arc-absent-home", "arc-unauthenticated", "arc-arity-too-short",
-    "put-arc-registered", "put-arc-unchanged", "put-arc-malformed", "put-arc-refused-declared",
-    "put-arc-refused-home", "put-arc-absent-home", "put-arc-legacy", "put-arc-unauthenticated",
-)
-
-#: The relation-level skips those rows cause against the oracle, spelled by hand: four
-#: uniform-401 members, five refused-equals-absent pairs (S5 added `arcs-check`) and three
-#: head-matches-get pairs — plus, from S2 of the scope-refs plan, the `sources` route's one
-#: uniform-401 member, one refused-equals-absent pair and one head-matches-get pair — and from
-#: the `whoami` self-view route, one uniform-401 member and one head-matches-get pair (it takes
-#: no scope, so it has no refused-equals-absent pair).
-GO_ONLY_RELATION_SKIPS = 17
-
-
-def _raw_corpus_without_go_only() -> dict:
-    """The real corpus with every `go_only` row (and every relation naming one) removed.
-
-    For the tests that stand the ORACLE in for "a port" (`assert_oracle_specific=False`):
-    such a run COMPARES go_only rows, and the oracle's only answer to a Go-only route is its
-    no-route 404 — so those rows would fail for a reason unrelated to what the test measures.
-    """
-    raw = _raw_corpus()
-    gone = {c["id"] for c in raw["cases"] if c.get("go_only")}
-    raw["cases"] = [c for c in raw["cases"] if c["id"] not in gone]
-    rel = raw["relations"]
-    rel["uniform_401"] = [i for i in rel["uniform_401"] if i not in gone]
-    for key, members in (("refused_equals_absent", ("refused", "absent")),
-                         ("head_matches_get", ("head", "get"))):
-        rel[key] = [p for p in rel[key] if not any(p[m] in gone for m in members)]
-    return raw
+def _fake_binary(tmp_path: Path, stdout: str, rc: int = 0) -> Path:
+    """An executable standing in for `cairn-server -routes`: prints `stdout`, exits `rc`."""
+    path = tmp_path / "fake-cairn-server"
+    path.write_text(
+        "#!/bin/sh\n"
+        f"[ \"$1\" = -routes ] || exit 64\n"
+        f"printf '%b' {json.dumps(stdout)}\n"
+        f"exit {rc}\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
 
 
 def _records_answering(corpus: cases_mod.Corpus, status: int) -> dict:
@@ -163,9 +131,6 @@ class TestTheCorpusIsWellFormed:
         assert len(corpus.cases) > 50
         assert corpus.uniform_401
         assert corpus.scope_pairs
-
-    def test_the_route_ledger_finds_exactly_the_routes_that_exist(self):
-        assert cases_mod.declared_routes() == EXPECTED_ROUTES
 
     def test_every_declared_route_is_addressed_by_a_row(self, corpus):
         assert cases_mod.addressed_routes(corpus) == EXPECTED_ROUTES
@@ -265,44 +230,54 @@ class TestCorpusGuards:
             _corpus_from(raw, tmp_path)
         assert "states why it is here" in str(exc.value)
 
-    def test_the_route_ledger_refuses_a_source_it_found_no_table_in(self, tmp_path):
+    def test_the_route_ledger_refuses_a_binary_that_declares_nothing(self, tmp_path):
         """🔴 THE LEDGER'S OWN POSITIVE CONTROL. A discovery function that finds
         nothing reports FULL COVERAGE over an empty set — the reassuring zero.
-        It must refuse instead."""
-        empty = tmp_path / "server.py"
-        empty.write_text("X = 1\n", encoding="utf-8")
+        It must refuse instead. A stand-in executable prints no routes."""
+        binary = _fake_binary(tmp_path, "")
         with pytest.raises(cases_mod.CorpusError) as exc:
-            cases_mod.declared_routes(empty)
-        assert "no API_ROUTES dict literal" in str(exc.value)
+            cases_mod.declared_routes(binary)
+        assert "printed no routes" in str(exc.value)
 
-    def test_the_route_ledger_reads_a_synthetic_table(self, tmp_path):
-        """…and the matching NEGATIVE control: it can see a table that is there,
-        including a write row, so a green above is not `it never parses`."""
-        src = tmp_path / "server.py"
-        src.write_text(
-            'API_ROUTES: dict[str, tuple[str, int]] = {"alpha": ("_a", 2)}\n'
-            'WRITE_ROUTES: dict = {("POST", "beta"): ("_b", 3, ())}\n',
-            encoding="utf-8",
-        )
-        assert cases_mod.declared_routes(src) == {
-            "GET alpha", "HEAD alpha", "POST beta",
-        }
+    def test_the_route_ledger_reads_what_the_binary_prints(self, tmp_path):
+        """…and the matching NEGATIVE control: it reads the lines that are there,
+        so a green above is not `it never parses`."""
+        binary = _fake_binary(tmp_path, "GET alpha\nHEAD alpha\nPOST beta\n")
+        assert cases_mod.declared_routes(binary) == {"GET alpha", "HEAD alpha", "POST beta"}
+
+    def test_the_route_ledger_refuses_a_binary_that_fails(self, tmp_path):
+        binary = _fake_binary(tmp_path, "GET alpha\n", rc=78)
+        with pytest.raises(cases_mod.CorpusError) as exc:
+            cases_mod.declared_routes(binary)
+        assert "exited 78" in str(exc.value)
+
+    def test_a_row_carrying_an_unknown_key_is_refused(self, tmp_path):
+        """A retired or misspelt mark must not linger reading as live: an unread key
+        changes nothing while looking like it does."""
+        raw = _raw_corpus()
+        raw["cases"][0]["a_retired_mark"] = True
+        with pytest.raises(cases_mod.CorpusError) as exc:
+            _corpus_from(raw, tmp_path)
+        assert "which this loader does not read" in str(exc.value)
 
 
 class TestTheOracleSpecificMark:
     """🔴 THE ONE MECHANISM THAT IS ALLOWED TO SKIP A CASE, AND EVERY GUARD ON IT.
 
-    A row marked `oracle_only` records an answer that is `http.server`'s or CPython's
-    own shape rather than a contract any implementation can honour — an HTTP/0.9
-    response with no status line, a request line the framework rejects before a handler
-    exists, a body quoting the `json` module's diagnostic. It is asserted against the
-    oracle and SKIPPED, by id and with its reason, for anything else.
+    A row marked `oracle_only` holds a FROZEN golden recording an answer that was
+    `http.server`'s or CPython's own shape rather than a contract the Go server honours —
+    an HTTP/0.9 response with no status line, a request line the framework rejects before
+    a handler exists, a body quoting the `json` module's diagnostic. The oracle that could
+    answer it is retired, so it is SKIPPED on every run, by id and with its reason.
 
     ⚠ IT IS THE LAST RESORT AND NOT THE FIRST. A response differing in ONE FIELD
-    belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned for both
-    implementations; this mark stops the whole case being compared, so the guards below
-    exist to make sure it cannot be used quietly.
+    belongs in `wire.NORMALIZATIONS`, which keeps every other byte pinned; this mark
+    stops the whole case being compared, so the guards below exist to make sure it
+    cannot be used quietly.
     """
+
+    def test_skipped_on_is_exactly_the_marked_set(self, corpus):
+        assert suite.skipped_on(corpus) == {c.id for c in corpus.cases if c.oracle_only}
 
     def test_the_marked_set_is_exactly_the_four_rows_that_carry_a_reason(self, corpus):
         """An INVARIANT GUARD on today's set, spelled by hand: four rows carry the
@@ -338,76 +313,6 @@ class TestTheOracleSpecificMark:
             _corpus_from(raw, tmp_path)
         assert "is not marked oracle_only" in str(exc.value)
 
-    def test_the_oracle_run_SKIPS_NOTHING(self):
-        """🔴 THE PROPERTY THAT MAKES THE MARK SAFE. Skipping against the oracle would
-        silently stop covering the oracle's real behaviour, which is worse than
-        asserting it against a port — so `run_against_oracle` asserts every marked row
-        and `run`'s default is the strict direction.
-
-        ⚠ The oracle run DOES skip `go_only` rows (see `TestTheGoOnlyMark`) — and since
-        the arcs/sessions S2 slice the real corpus has some (33 since S3), so "nothing" became "exactly
-        the go_only ids, spelled by hand": every `oracle_only` row is still ASSERTED, and
-        no skip line names an oracle-specific row."""
-        outcome = suite.run_against_oracle()
-        assert outcome.failures == []
-        assert sorted(outcome.skipped) == sorted(GO_ONLY_IDS)
-        skips = [ln for ln in outcome.lines if ln.startswith("SKIP")]
-        assert skips, "the positive control: the go_only rows ARE skipped, and say so"
-        assert not [ln for ln in skips if "oracle-specific" in ln]
-
-    def test_skipping_is_REPORTED_by_id_and_by_reason(self, tmp_path):
-        """A skip nobody can see is indistinguishable from a pass, which is the whole
-        failure mode this suite is built against — so the run names every skipped id on
-        its own line, with the row's reason, and counts them in the summary.
-
-        The oracle stands in for a port here, so the corpus is the real one MINUS its
-        `go_only` rows, which a non-oracle run compares and the oracle cannot answer."""
-        corpus = _corpus_from(_raw_corpus_without_go_only(), tmp_path)
-        with tempfile.TemporaryDirectory(prefix="cairn-conformance-") as td:
-            with oracle.running_oracle(Path(td)) as ora:
-                outcome = suite.run(
-                    ora.base_url, ora.token_file, GOLDEN, corpus,
-                    assert_oracle_specific=False,
-                )
-        assert sorted(outcome.skipped) == sorted(
-            [
-                "post-bullets-deeply-nested-json",
-                "post-bullets-not-json",
-                "raw-malformed-absolute-target",
-                "raw-malformed-request-line",
-            ]
-        )
-        # Per-CASE skip lines only: the relation lines below are their own claim and
-        # are counted separately, because "a case was not compared" and "a relation
-        # lost a member" are different facts and folding them would make the count
-        # agree with either.
-        skip_lines = [
-            ln for ln in outcome.lines
-            if ln.startswith("SKIP ") and not ln.startswith("SKIP relation ")
-        ]
-        assert len(skip_lines) == len(outcome.skipped)
-        for line in skip_lines:
-            assert "oracle-specific: " in line
-            # …and the reason is the ROW's, not a constant this runner invented.
-            assert len(line.split("oracle-specific: ", 1)[1]) > 80
-        summary = [ln for ln in outcome.lines if ln.startswith("SUMMARY")][0]
-        assert "skipped=4" in summary
-        assert "raw-malformed-request-line" in summary
-        # 🔴 THE REQUEST IS STILL ISSUED. Only the comparison is skipped, because the
-        # request itself is part of the run's arithmetic: fifteen deliberate refusals
-        # from one client address, and a canary at the end that proves no lockout
-        # tripped. Dropping a request would change what the limiter saw.
-        assert outcome.requests == len(corpus.cases) + 1
-        # The oracle answers every one of them correctly, so a skip must not turn into
-        # a failure — and the relation whose member was skipped must still be asserted
-        # over what is left.
-        assert outcome.failures == []
-        relation_skips = [
-            ln for ln in outcome.lines if ln.startswith("SKIP relation uniform-401")
-        ]
-        assert len(relation_skips) == 1
-        assert "asserted over the remaining 14 members" in relation_skips[0]
-
     def test_a_relation_whose_every_member_is_skipped_FAILS(self, tmp_path):
         """🔴 THE ANTI-VACUITY GUARD ON THE MECHANISM. A relation left with no members
         asserts nothing at all, and reporting that as a pass is exactly the reassuring
@@ -415,9 +320,7 @@ class TestTheOracleSpecificMark:
         raw = _raw_corpus()
         members = set(raw["relations"]["uniform_401"])
         for row in raw["cases"]:
-            # A go_only member is already excused by its own mark (and may not carry
-            # both); `skipped=members` below is what removes every member either way.
-            if row["id"] in members and not row.get("go_only"):
+            if row["id"] in members:
                 row["oracle_only"] = True
                 row["oracle_only_why"] = (
                     "a synthetic mark, used only to prove the relation refuses to "
@@ -469,217 +372,6 @@ class TestTheOracleSpecificMark:
             and "both members failed their own golden" in ln
             for ln in caveated.lines
         ), caveated.lines
-
-
-#: A head NO server dispatches, standing in for the first real Go-only route. The
-#: `go_only` machinery has to be proved before any such route exists, so it is proved
-#: on this one — never by adding a public endpoint to make a test pass.
-SYNTHETIC_GO_ONLY_HEAD = "synthetic-go-only"
-SYNTHETIC_GO_ONLY_ROUTE = f"GET {SYNTHETIC_GO_ONLY_HEAD}"
-SYNTHETIC_GO_ONLY_WHY = (
-    "a synthetic Go-only route used only to prove the go_only declaration is "
-    "honoured by the oracle-side validator and the runner"
-)
-
-
-def _go_only_row(**overrides) -> dict:
-    row = {
-        "id": "synthetic-go-only-read",
-        "phase": "read",
-        "method": "GET",
-        "target": f"/api/v1/{SYNTHETIC_GO_ONLY_HEAD}/alpha-notes",
-        "principal": "wide-reader",
-        "why": "a synthetic row for the go_only machinery's own tests",
-        "go_only": True,
-        "go_only_why": SYNTHETIC_GO_ONLY_WHY,
-    }
-    row.update(overrides)
-    return {k: v for k, v in row.items() if v is not None}
-
-
-def _raw_with(row: dict) -> dict:
-    """The real corpus with `row` inserted at the head of the READ phase."""
-    raw = _raw_corpus()
-    raw["cases"].insert(0, row)
-    return raw
-
-
-class TestTheGoOnlyMark:
-    """🔴 THE MIRROR OF `oracle_only`: A ROUTE ONLY THE GO SERVER SERVES, DECLARED.
-
-    Decision 3 of the arcs/sessions plan puts new routes in `cmd/cairn-server` and not
-    in the oracle. Before this mark, such a route's rows were refused by the shrink half
-    of the ledger ("addresses routes the server no longer declares") with no way to say
-    the divergence was intended. Each guard below is shown RED on the case it must
-    refuse, asserting on ITS OWN message, beside the GREEN declared case.
-    """
-
-    def test_GREEN_a_go_only_row_for_a_route_the_oracle_lacks_is_accepted(self, tmp_path):
-        corpus = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        # The real corpus's own go_only routes, spelled by hand, plus the synthetic one.
-        assert cases_mod.go_only_routes(corpus) == {
-            SYNTHETIC_GO_ONLY_ROUTE, "GET sessions", "HEAD sessions", "GET arcs", "HEAD arcs",
-            "GET arc", "HEAD arc", "PUT arc", "GET sources", "HEAD sources",
-            "GET whoami", "HEAD whoami",
-        }
-        # …and it is NOT counted as oracle coverage, so the oracle's ledger is unmoved.
-        assert cases_mod.addressed_routes(corpus) == EXPECTED_ROUTES
-
-    def test_RED_the_same_row_UNMARKED_is_refused_as_a_route_the_oracle_lacks(self, tmp_path):
-        """The behaviour this slice exists to make declarable, unchanged for an
-        undeclared row: an unmarked row for a route the oracle does not serve is the
-        silent-divergence case, and it still fails."""
-        row = _go_only_row(go_only=None, go_only_why=None)
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(row), tmp_path)
-        assert "addresses routes the server no longer declares" in str(exc.value)
-        assert SYNTHETIC_GO_ONLY_ROUTE in str(exc.value)
-
-    def test_RED_a_go_only_mark_on_a_route_the_ORACLE_declares_is_refused(self, tmp_path):
-        """The stale-declaration direction: the oracle grew the route (here: it always
-        had it), so the mark hides a comparison."""
-        row = _go_only_row(target="/api/v1/recall/alpha-notes")
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(row), tmp_path)
-        assert "rows marked go_only address routes the ORACLE declares" in str(exc.value)
-        assert "GET recall" in str(exc.value)
-
-    def test_the_oracle_grew_check_is_REACHABLE_before_the_coverage_check(self, corpus, tmp_path):
-        """🔴 ORDER. The only rows for the synthetic route are `go_only`, so when the
-        oracle starts declaring it the coverage check ("never addresses") would fire
-        first with the wrong diagnosis if it ran first. Measured by asserting on THIS
-        message with the coverage condition also true."""
-        marked = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            cases_mod.validate_corpus(
-                marked, routes=EXPECTED_ROUTES | {SYNTHETIC_GO_ONLY_ROUTE}
-            )
-        assert "address routes the ORACLE declares" in str(exc.value)
-        assert "never addresses" not in str(exc.value)
-
-    def test_RED_a_mark_with_no_reason_is_refused(self, tmp_path):
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(_go_only_row(go_only_why="  ")), tmp_path)
-        assert "is marked go_only and states no reason" in str(exc.value)
-
-    def test_RED_a_reason_with_no_mark_is_refused(self, tmp_path):
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(_go_only_row(go_only=None)), tmp_path)
-        assert "states a go_only reason but is not marked go_only" in str(exc.value)
-
-    def test_RED_both_marks_on_one_row_is_refused(self, tmp_path):
-        row = _go_only_row(oracle_only=True, oracle_only_why="synthetic")
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(row), tmp_path)
-        assert "BOTH go_only and oracle_only" in str(exc.value)
-
-    def test_RED_go_only_on_a_negative_route_row_is_refused(self, tmp_path):
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(_go_only_row(negative_route=True)), tmp_path)
-        assert "go_only AND negative_route" in str(exc.value)
-
-    def test_RED_go_only_on_a_row_addressing_no_api_route_is_refused(self, tmp_path):
-        with pytest.raises(cases_mod.CorpusError) as exc:
-            _corpus_from(_raw_with(_go_only_row(target="/healthz")), tmp_path)
-        assert "is marked go_only but addresses no /api/v1/ route" in str(exc.value)
-
-    def test_the_ORACLE_run_skips_a_go_only_row_and_REPORTS_it(self, tmp_path):
-        """A go-only row is skipped against the oracle — declared, counted, printed —
-        and the rest of the run is untouched: 0 failures. The request is still
-        ISSUED, which is why `requests` grows by one."""
-        corpus = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        outcome = suite.run_against_oracle(corpus=corpus)
-        assert outcome.failures == []
-        assert sorted(outcome.skipped) == sorted(
-            ("synthetic-go-only-read",) + GO_ONLY_IDS
-        )
-        line = f"SKIP synthetic-go-only-read (go-only: {SYNTHETIC_GO_ONLY_WHY})"
-        assert line in outcome.lines
-        summary = [ln for ln in outcome.lines if ln.startswith("SUMMARY")][0]
-        assert f"skipped={1 + len(GO_ONLY_IDS)} [synthetic-go-only-read," in summary
-        assert outcome.requests == len(cases_mod.load_corpus().cases) + 1 + 1
-
-    def test_a_NON_oracle_run_COMPARES_a_go_only_row(self, tmp_path):
-        """…and the mirror: against anything that is not the oracle the row is
-        compared, not skipped. The oracle stands in for "a port" here, so the
-        comparison reaches `read_golden` for a row nobody recorded and refuses — which
-        is the observable proof the row was not skipped."""
-        corpus = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        with tempfile.TemporaryDirectory(prefix="cairn-conformance-") as td:
-            with oracle.running_oracle(Path(td)) as ora:
-                with pytest.raises(wire.WireError) as exc:
-                    suite.run(
-                        ora.base_url, ora.token_file, GOLDEN, corpus,
-                        assert_oracle_specific=False,
-                    )
-        assert "no golden for case 'synthetic-go-only-read'" in str(exc.value)
-
-    def test_a_skipped_go_only_relation_member_is_labelled_go_only(self, tmp_path):
-        corpus = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        assert suite.skip_label(corpus, "synthetic-go-only-read") == "go-only"
-        assert suite.skip_label(corpus, "post-bullets-not-json") == "oracle-specific"
-
-    def test_generate_records_NO_golden_for_a_go_only_row(self, tmp_path):
-        """The oracle's only answer to a Go-only route is its no-route 404; recording
-        it would file that as the contract. Generated into a scratch directory, so the
-        committed goldens are untouched."""
-        corpus = _corpus_from(_raw_with(_go_only_row()), tmp_path)
-        out = tmp_path / "golden"
-        outcome = suite.generate(out, corpus)
-        assert not (out / "synthetic-go-only-read.json").exists()
-        assert any(
-            ln.startswith("SKIP synthetic-go-only-read (go-only: ") for ln in outcome.lines
-        )
-        # The positive control: generate DID record the rest — every row but the real
-        # go_only ones, which the oracle does not record either.
-        assert len(list(out.glob("*.json"))) == (
-            len(cases_mod.load_corpus().cases) - len(GO_ONLY_IDS)
-        )
-        assert not [p for p in out.glob("*.json") if p.stem in GO_ONLY_IDS]
-
-
-class TestTheGoOnlyGoldensAreRecordedFromGoAndSaySo:
-    """🔴 THE RECORDER S0 LEFT OPEN (the plan's ledger item 4). A `go_only` golden is
-    recorded from the Go server by `run_go.sh record-go-only` and stamped
-    `recorded_from: cmd/cairn-server` — a CHANGE DETECTOR, never an oracle witness — and
-    `run` refuses a golden whose stamp disagrees with its row's mark."""
-
-    def test_every_committed_golden_carries_the_provenance_its_row_declares(self, corpus):
-        stamped = []
-        for case in corpus.cases:
-            golden = wire.read_golden(GOLDEN, case.id)
-            assert suite.check_golden_provenance(case, golden) is None, case.id
-            if "recorded_from" in golden:
-                stamped.append(case.id)
-        # The positive control, spelled by hand: exactly the go_only rows are stamped.
-        assert sorted(stamped) == sorted(GO_ONLY_IDS)
-
-    def test_RED_a_go_only_golden_without_the_stamp_is_refused(self, corpus):
-        case = corpus.by_id("sessions-authorized")
-        golden = {k: v for k, v in wire.read_golden(GOLDEN, case.id).items()
-                  if k != "recorded_from"}
-        problem = suite.check_golden_provenance(case, golden)
-        assert problem and "carries recorded_from=None" in problem
-
-    def test_RED_an_oracle_golden_WITH_the_stamp_is_refused(self, corpus):
-        case = corpus.by_id("recall-authorized")
-        golden = dict(wire.read_golden(GOLDEN, case.id))
-        golden["recorded_from"] = suite.GO_ONLY_RECORDED_FROM
-        problem = suite.check_golden_provenance(case, golden)
-        assert problem and "its golden is the ORACLE's" in problem
-
-    def test_the_recorder_REFUSES_a_server_that_does_not_serve_the_route(self, tmp_path):
-        """Pointed at the ORACLE — which answers every Go-only row with its no-route 404
-        — the recorder must refuse rather than file that 404 as the contract, and must
-        write nothing."""
-        out = tmp_path / "golden"
-        with tempfile.TemporaryDirectory(prefix="cairn-conformance-") as td:
-            with oracle.running_oracle(Path(td)) as ora:
-                with pytest.raises(suite.SuiteError) as exc:
-                    suite.record_go_only(ora.base_url, ora.token_file, out)
-        assert "no go_only row addressing GET sessions got a 2xx" in str(
-            exc.value)
-        assert not out.exists() or not list(out.glob("*.json"))
 
 
 class TestARelationCannotBeSatisfiedByTwoSERVERERRORS:
@@ -884,21 +576,6 @@ class TestTheFramingClaim:
         assert outcome.assertions == 0
         assert got == 99
 
-    def test_a_server_that_understates_every_length_is_caught(self, tmp_path):
-        """The live negative control for the framing claim, and the measurement
-        that made the read-to-EOF case necessary: with only the malformed-target
-        raw case in the corpus, this mutation failed exactly ONE framing check and
-        no report at all."""
-        server_py = mutate.mutated_server(
-            tmp_path / "tree",
-            'self.send_header("Content-Length", str(len(body)))',
-            'self.send_header("Content-Length", str(max(0, len(body) - 1)))',
-        )
-        outcome = suite.run_against_oracle(server_py=server_py)
-        framing = [f for f in outcome.failures if "smuggling primitive" in f]
-        assert len(framing) >= 2, framing
-        assert any(f.startswith("raw-recall-read-to-eof") for f in framing)
-
     def test_a_head_with_a_shorter_length_than_its_get_is_caught(self, corpus):
         outcome = suite.Outcome()
         outcome.raw_lengths = {
@@ -940,10 +617,10 @@ class TestGoldenIntegrity:
         assert "INTERNALLY INCONSISTENT" in str(exc.value)
         assert "generated, never hand-written" in str(exc.value)
 
-    def test_a_missing_golden_names_the_regeneration_command(self, tmp_path):
+    def test_a_missing_golden_names_the_record_command(self, tmp_path):
         with pytest.raises(wire.WireError) as exc:
             wire.read_golden(tmp_path, "health-unauthenticated")
-        assert "suite.py generate" in str(exc.value)
+        assert "run_go.sh record health-unauthenticated" in str(exc.value)
 
 
 class TestTheLeakGuard:
@@ -969,8 +646,8 @@ class TestTheWorldIsBuiltFromItsDeclaration:
         """🔴 THE ONE THING GIT CANNOT STORE. The snapshot contract depends on
         entry mtimes to sub-second precision, so a build that forgot to set them
         would produce a store whose order is whatever order the loop ran in."""
-        world = oracle.load_world()
-        root = oracle.build_store(tmp_path / "store", world)
+        world = fixture.load_world()
+        root = fixture.build_store(tmp_path / "store", world)
         for entry in world["entries"]:
             declared = entry["mtime"]
             actual = (root / entry["path"]).stat().st_mtime
@@ -980,17 +657,17 @@ class TestTheWorldIsBuiltFromItsDeclaration:
         """The fixture shape that a normalized tar destroys. If this ever stops
         holding, the snapshot ordering assertion loses the only input it can be
         wrong about."""
-        world = oracle.load_world()
+        world = fixture.load_world()
         mtimes = [e["mtime"] for e in world["entries"]]
         same_second = [m for m in mtimes if int(m) == int(mtimes[0])]
         assert len(same_second) >= 2
         assert len(set(same_second)) == len(same_second)
 
     def test_the_token_file_round_trips_every_declared_principal(self, tmp_path):
-        world = oracle.load_world()
-        tokens = oracle.mint_tokens(world)
-        path = oracle.write_token_file(tmp_path / "tokens", tokens, world)
-        found = oracle.principals_from_token_file(path, world)
+        world = fixture.load_world()
+        tokens = fixture.mint_tokens(world)
+        path = fixture.write_token_file(tmp_path / "tokens", tokens, world)
+        found = fixture.principals_from_token_file(path, world)
         assert set(found) == {p["name"] for p in world["principals"]}
         assert found["legacy"].identity is None
         assert found["narrow-reader"].scopes == ("beta-notes",)
@@ -1000,243 +677,175 @@ class TestTheWorldIsBuiltFromItsDeclaration:
         as if it were the contract."""
         path = tmp_path / "tokens"
         path.write_text("a" * 50 + " wide-reader alpha-notes\n", encoding="utf-8")
-        with pytest.raises(oracle.OracleError) as exc:
-            oracle.principals_from_token_file(path)
+        with pytest.raises(fixture.FixtureError) as exc:
+            fixture.principals_from_token_file(path)
         assert "not configured for this corpus" in str(exc.value)
 
     def test_no_declared_token_is_a_literal(self):
         """🔴 A REAL-LOOKING CREDENTIAL IS A FINDING IN A PUBLIC REPO whether or
         not it ever authenticated anything. The world declares principals, never
         tokens; the tokens are minted per run."""
-        world = oracle.load_world()
+        world = fixture.load_world()
         for spec in world["principals"]:
             assert "token" not in spec, spec["name"]
         # Nothing in the declaration is long enough to BE a credential: the
         # server's floor is 43 characters of `[A-Za-z0-9_-]`.
         text = (ROOT / "tests" / "conformance" / "world.json").read_text("utf-8")
         assert re.search(r"[A-Za-z0-9_-]{43,}", text) is None
-        first = oracle.mint_tokens()
-        second = oracle.mint_tokens()
+        first = fixture.mint_tokens()
+        second = fixture.mint_tokens()
         assert set(first.values()) & set(second.values()) == set()
         assert all(len(t) >= 43 for t in first.values())
 
 
 # ---------------------------------------------------------------------------
-# The instrument, validated end to end.
+# The frozen corpus, and the goldens recorded from the Go server.
 # ---------------------------------------------------------------------------
 
 
-class TestTheSuitePassesAgainstTheOracle:
-    def test_it_passes_and_it_issued_something(self):
-        """🔴 THE POSITIVE CONTROL, AND THE COUNTS ARE REPORTED. `0 failures`
-        over 0 requests is the failure mode this asserts against."""
-        outcome = suite.run_against_oracle()
-        assert outcome.failures == []
-        assert outcome.requests == len(cases_mod.load_corpus().cases) + 1  # + canary
-        assert outcome.assertions > 300
-        result_lines = [
-            ln for ln in outcome.lines if ln.startswith(("PASS ", "FAIL "))
-        ]
-        skip_lines = [ln for ln in outcome.lines if ln.startswith("SKIP ")]
-        # Read the CONTENT, not an exit code: count the runner's own lines. Every line
-        # but SUMMARY is a verdict or a declared go-only skip — one per go_only case and
-        # one per relation entry naming such a case.
-        assert len(skip_lines) == len(GO_ONLY_IDS) + GO_ONLY_RELATION_SKIPS
-        assert all("go-only" in ln for ln in skip_lines)
-        assert len(result_lines) == len(outcome.lines) - 1 - len(skip_lines)
-        assert not [ln for ln in result_lines if ln.startswith("FAIL")]
-
-    def test_adding_a_case_moves_the_numbers(self, tmp_path):
-        """…and the count is not a constant somebody typed: a corpus with one
-        row removed issues one fewer request and makes fewer assertions."""
-        raw = _raw_corpus()
-        full = cases_mod.load_corpus()
-        # Drop a row nothing else references.
-        raw["cases"] = [c for c in raw["cases"] if c["id"] != "recall-mode-full"]
-        smaller = _corpus_from(raw, tmp_path)
-        assert len(smaller.cases) == len(full.cases) - 1
-        outcome = suite.run_against_oracle(corpus=smaller)
-        assert outcome.failures == []
-        assert outcome.requests == len(full.cases)  # one fewer case, plus the canary
+#: 🔴 THE ROWS WHOSE GOLDENS WERE RECORDED FROM THE GO SERVER, SPELLED BY HAND — never
+#: derived from the goldens under test, so a golden that lost (or gained) its stamp moves
+#: the assertion that reads this. They are the routes added after the oracle stopped
+#: being extended (sessions, the arc registry, code sources, whoami). A new row's golden
+#: is recorded with `run_go.sh record` and moves this set in its commit.
+GO_RECORDED_IDS = (
+    "sessions-authorized", "sessions-authorized-head", "sessions-legacy-token",
+    "sessions-refused-scope", "sessions-absent-scope", "sessions-empty-scope",
+    "sessions-unreadable-scope", "sessions-unauthenticated", "sessions-arity-too-long",
+    "arcs-authorized", "arcs-authorized-head", "arcs-declared-elsewhere", "arcs-hidden-home",
+    "arcs-legacy-token", "arcs-refused-scope", "arcs-absent-scope", "arcs-no-arc",
+    "arcs-unauthenticated",
+    "sources-authorized", "sources-authorized-head", "sources-undeclared",
+    "sources-refused-scope", "sources-absent-scope", "sources-unauthenticated",
+    "whoami-authorized", "whoami-authorized-head", "whoami-narrow-reader",
+    "whoami-legacy-token", "whoami-unauthenticated",
+    "arcs-check-all-scopes", "arcs-check-scoped",
+    "arcs-check-refused-scope", "arcs-check-absent-scope",
+    "arc-authorized", "arc-authorized-head", "arc-unregistered-slug",
+    "arc-refused-home", "arc-absent-home", "arc-unauthenticated", "arc-arity-too-short",
+    "put-arc-registered", "put-arc-unchanged", "put-arc-malformed", "put-arc-refused-declared",
+    "put-arc-refused-home", "put-arc-absent-home", "put-arc-legacy", "put-arc-unauthenticated",
+)
 
 
-class TestTheSuiteGoesRedOnARealMutation:
-    """🔴 THE NEGATIVE CONTROL. Realistic mutations, not textbook ones."""
+class TestTheFrozenCorpus:
+    """🔴 THE GOLDENS RECORDED FROM THE RETIRED ORACLE ARE A FIXED CORPUS.
 
-    #: `(label, old, new, at_least)` — `at_least` is the smallest number of
-    #: failures the mutation must produce. Deliberately not the exact count: the
-    #: claim is `this is caught`, and pinning the blast radius would make every
-    #: new case in the corpus a change to this table.
-    MUTATIONS = [
-        pytest.param(
-            '404, b"not found\\n", headers={"X-Store-Status": "not-found"}',
-            '403, b"not found\\n", headers={"X-Store-Status": "not-found"}',
-            id="one-status-code-moved",
-        ),
-        pytest.param(
-            '                "X-Store-Exit": str(code),\n',
-            "",
-            id="one-header-dropped",
-        ),
-        pytest.param(
-            "info.mtime = st.st_mtime",
-            "info.mtime = int(st.st_mtime)",
-            id="snapshot-mtimes-truncated-to-whole-seconds",
-        ),
-        pytest.param(
-            'selected.append((entry, f"{scope.name}/{entry.name}"))',
-            'selected.insert(0, (entry, f"{scope.name}/{entry.name}"))',
-            id="snapshot-members-reordered",
-        ),
-        pytest.param(
-            "raise ValueError(f\"{name} must be an integer, got {values[-1]!r}\") from None",
-            "return None",
-            id="a-bad-query-parameter-silently-defaults",
-        ),
-    ]
+    Nothing can re-record one: the reference server is deleted, and re-recording from the
+    Go server would certify Go against itself. So the unstamped set is pinned by count
+    and content, a stamp may name only `cmd/cairn-server`, and `record` refuses to
+    overwrite anything."""
 
-    def test_the_unmutated_copy_passes(self, tmp_path):
-        """🔴 THE PAIR THE NEGATIVE CONTROLS NEED. Same copy mechanics, same
-        symlinked `lib/`, no edit — so a red below is the MUTATION and not the
-        harness."""
-        server_py = mutate.unmutated_server(tmp_path / "tree")
-        outcome = suite.run_against_oracle(server_py=server_py)
-        assert outcome.failures == []
-        assert outcome.requests > 50
-
-    @pytest.mark.parametrize("old,new", MUTATIONS)
-    def test_a_mutation_is_caught(self, tmp_path, old, new):
-        server_py = mutate.mutated_server(tmp_path / "tree", old, new)
-        outcome = suite.run_against_oracle(server_py=server_py)
-        assert outcome.failures, "the mutation was NOT caught"
-        assert [ln for ln in outcome.lines if ln.startswith("FAIL")]
-
-    def test_a_mutation_pattern_that_matches_nothing_is_refused(self, tmp_path):
-        """🔴 THE MUTATION SWEEP'S OWN FALSE SURVIVED. A pattern that matched
-        nothing yields an UNMUTATED server, which passes — and the run would be
-        reported as `this mutation was not caught`."""
-        with pytest.raises(mutate.MutationError) as exc:
-            mutate.mutated_server(tmp_path / "tree", "this text is not in server.py", "x")
-        assert "occurs 0 time(s)" in str(exc.value)
-
-
-class TestTheRelationsCannotBeRegeneratedAway:
-    """🔴 THE CLAIM A PER-RESPONSE GOLDEN CANNOT MAKE.
-
-    Each of these mutations is one a fresh set of goldens would ABSORB: record
-    the divergent responses, compare each to its own file, and the suite is green
-    over a server that now discriminates. The relational assertions are the only
-    thing standing in the way, so the test is that `generate` REFUSES.
-    """
-
-    def test_a_refused_scope_that_leaks_the_scope_revision_is_refused(self, tmp_path):
-        server_py = mutate.mutated_server(
-            tmp_path / "tree",
-            "if visible_scopes is not None and rc.normalize_ref(scope) not in {",
-            "if False and rc.normalize_ref(scope) not in {",
+    def test_the_committed_corpus_is_the_frozen_one(self):
+        assert suite.check_frozen_corpus(GOLDEN) == []
+        assert suite.frozen_corpus_digest(GOLDEN) == (
+            suite.FROZEN_ORACLE_GOLDENS, suite.FROZEN_ORACLE_DIGEST
         )
-        outcome = suite.run_against_oracle(server_py=server_py)
-        red = [ln for ln in outcome.lines if ln.startswith("FAIL relation refused")]
-        assert red, "the refused-equals-absent relation did not fire"
+
+    def test_the_frozen_count_is_the_literal_128(self):
+        """The constant spelled by hand once more, so an edit to it is a visible diff
+        here as well as in `suite.py`."""
+        assert suite.FROZEN_ORACLE_GOLDENS == 128
+
+    def test_exactly_the_go_recorded_rows_are_stamped(self, corpus):
+        stamped = []
+        for case in corpus.cases:
+            golden = wire.read_golden(GOLDEN, case.id)
+            assert suite.check_golden_provenance(case, golden) is None, case.id
+            if "recorded_from" in golden:
+                assert golden["recorded_from"] == "cmd/cairn-server", case.id
+                stamped.append(case.id)
+        assert sorted(stamped) == sorted(GO_RECORDED_IDS)
+        assert len(corpus.cases) == len(GO_RECORDED_IDS) + suite.FROZEN_ORACLE_GOLDENS
+
+    def _copy(self, tmp_path: Path) -> Path:
+        dest = tmp_path / "golden"
+        dest.mkdir()
+        for path in GOLDEN.glob("*.json"):
+            (dest / path.name).write_bytes(path.read_bytes())
+        return dest
+
+    def test_RED_an_edited_frozen_golden_is_refused(self, tmp_path):
+        golden = self._copy(tmp_path)
+        path = golden / "recall-authorized.json"
+        path.write_text(path.read_text("utf-8").replace('"status"', '"status" ', 1), "utf-8")
+        problems = suite.check_frozen_corpus(golden)
+        assert len(problems) == 1 and "one of them was edited" in problems[0]
+
+    def test_RED_a_deleted_frozen_golden_is_refused(self, tmp_path):
+        golden = self._copy(tmp_path)
+        (golden / "recall-authorized.json").unlink()
+        problems = suite.check_frozen_corpus(golden)
+        assert len(problems) == 1 and "127 unstamped golden(s)" in problems[0]
+
+    def test_RED_a_NEW_unstamped_golden_is_refused(self, tmp_path):
+        """A golden added without a stamp would claim the reference implementation
+        recorded it — which nothing can do any more."""
+        golden = self._copy(tmp_path)
+        rec = json.loads((golden / "sessions-authorized.json").read_text("utf-8"))
+        del rec["recorded_from"]
+        rec["case"] = "synthetic-new-row"
+        (golden / "synthetic-new-row.json").write_text(wire.dumps(rec), "utf-8")
+        problems = suite.check_frozen_corpus(golden)
+        assert len(problems) == 1 and "129 unstamped golden(s)" in problems[0]
+
+    def test_a_stamped_golden_moves_neither_number(self, tmp_path):
+        """The control on the three REDs: a Go-recorded golden is outside the freeze, so
+        adding one is not refused — the count is of the frozen set and nothing else."""
+        golden = self._copy(tmp_path)
+        rec = json.loads((golden / "sessions-authorized.json").read_text("utf-8"))
+        rec["case"] = "synthetic-new-row"
+        (golden / "synthetic-new-row.json").write_text(wire.dumps(rec), "utf-8")
+        assert suite.check_frozen_corpus(golden) == []
+
+    def test_RED_a_stamp_naming_anything_else_is_refused(self, corpus):
+        case = corpus.by_id("recall-authorized")
+        golden = dict(wire.read_golden(GOLDEN, case.id))
+        golden["recorded_from"] = "server/server.py"
+        problem = suite.check_golden_provenance(case, golden)
+        assert problem and "nothing else records one" in problem
+
+    def test_record_REFUSES_to_overwrite_a_frozen_golden(self, tmp_path):
+        """🔴 THE ONE THING `record` MUST NEVER DO. It refuses before it sends a single
+        request, so no server is needed to prove it."""
         with pytest.raises(suite.SuiteError) as exc:
-            suite.generate(tmp_path / "golden", server_py=server_py)
-        assert "violates a relational property" in str(exc.value)
-        assert "enumeration API" in str(exc.value)
+            suite.record("http://127.0.0.1:9", tmp_path / "tokens",
+                         ["recall-authorized"], GOLDEN)
+        assert "already has a golden" in str(exc.value)
+        assert "never re-recorded" in str(exc.value)
 
-    def test_a_head_that_reports_a_length_of_zero_is_refused(self, tmp_path):
-        """The classic naive-HEAD bug: no body, so report no length. The goldens
-        CANNOT see it on the report routes — `Content-Length` is normalized away
-        there, because its value is host-dependent — so the HEAD/GET relation is
-        the only thing that does."""
-        server_py = mutate.mutated_server(
-            tmp_path / "tree",
-            'self.send_header("Content-Length", str(len(body)))',
-            'self.send_header("Content-Length", '
-            'str(0 if self.command == "HEAD" else len(body)))',
-        )
-        outcome = suite.run_against_oracle(server_py=server_py)
-        red = [ln for ln in outcome.lines if ln.startswith("FAIL relation head")]
-        assert red, "the head-matches-get relation did not fire"
+    def test_record_REFUSES_an_oracle_only_row(self, tmp_path):
         with pytest.raises(suite.SuiteError) as exc:
-            suite.generate(tmp_path / "golden", server_py=server_py)
-        assert "violates a relational property" in str(exc.value)
+            suite.record("http://127.0.0.1:9", tmp_path / "tokens",
+                         ["post-bullets-not-json"], tmp_path / "empty")
+        assert "marked oracle_only" in str(exc.value)
 
-    def test_a_401_that_says_why_is_refused(self, tmp_path):
-        server_py = mutate.mutated_server(
-            tmp_path / "tree",
-            "        self._audit(path, 401, status)\n        self._unauthorized()",
-            "        self._audit(path, 401, status)\n"
-            "        self._respond(401, UNAUTHORIZED_BODY, headers={"
-            "\"WWW-Authenticate\": 'Bearer realm=\"subsystem-store\"', "
-            '"X-Store-Status": status})',
-        )
-        outcome = suite.run_against_oracle(server_py=server_py)
-        red = [ln for ln in outcome.lines if ln.startswith("FAIL relation uniform-401")]
-        assert red, "the uniform-401 relation did not fire"
+    def test_record_REFUSES_an_empty_request(self, tmp_path):
         with pytest.raises(suite.SuiteError) as exc:
-            suite.generate(tmp_path / "golden", server_py=server_py)
-        assert "violates a relational property" in str(exc.value)
+            suite.record("http://127.0.0.1:9", tmp_path / "tokens", [], GOLDEN)
+        assert "no case id named" in str(exc.value)
+
+    def test_run_and_record_REQUIRE_the_server_binary(self, capsys):
+        """🔴 `--server-binary` is what keeps the route ledger inside the gate: without
+        it the corpus would be replayed unvalidated against the routes the server
+        declares."""
+        for command in ("run", "record"):
+            argv = [command, "--base-url", "http://127.0.0.1:9", "--token-file", "t"]
+            if command == "record":
+                argv.append("recall-authorized")
+            with pytest.raises(SystemExit) as exc:
+                suite.main(argv)
+            assert exc.value.code == 2
+            assert "--server-binary" in capsys.readouterr().err
 
 
-class TestTheGoldensAreGenerated:
-    """INVARIANT GUARDS, and the determinism proof made permanent."""
-
-    def test_two_generator_runs_agree_and_match_what_is_committed(self, tmp_path):
-        """🔴 DETERMINISM IS PROVEN, NOT ASSUMED, AND THE SAME RUN PROVES THE
-        GOLDENS ON DISK ARE GENERATED. Two independent runs — fresh world, fresh
-        oracle, fresh tokens, a later wall clock — must agree with each other AND
-        with the committed set. Any instability that survives the declared
-        normalizations is a defect in the suite, not noise to retry past."""
-        first = tmp_path / "one"
-        second = tmp_path / "two"
-        suite.generate(first)
-        suite.generate(second)
-        names = sorted(p.name for p in first.glob("*.json"))
-        assert names == sorted(p.name for p in second.glob("*.json"))
-        # The committed set is the oracle's PLUS the go_only goldens, which the oracle
-        # never records (`run_go.sh record-go-only` does, from the Go server).
-        go_only = {f"{i}.json" for i in GO_ONLY_IDS}
-        committed = sorted(p.name for p in GOLDEN.glob("*.json"))
-        assert go_only <= set(committed)
-        assert names == [n for n in committed if n not in go_only]
-        unstable, uncommitted = [], []
-        for name in names:
-            a = (first / name).read_text(encoding="utf-8")
-            b = (second / name).read_text(encoding="utf-8")
-            c = (GOLDEN / name).read_text(encoding="utf-8")
-            if a != b:
-                unstable.append(name)
-            if a != c:
-                uncommitted.append(name)
-        assert unstable == []
-        assert uncommitted == [], (
-            "the committed goldens are not what the generator produces. Run "
-            "`python3 tests/conformance/suite.py generate` and commit the diff."
-        )
-
-    def test_a_different_host_label_produces_the_same_goldens(self, tmp_path):
-        """🔴 THE SECOND POINT ON THE DIMENSION THAT ACTUALLY MOVED, and this is
-        the check that found a real defect rather than confirming an assumption.
-
-        Two generator runs on ONE host agree even when a field depends on the
-        host, so a same-host determinism check is STRUCTURALLY BLIND to
-        host-dependence. Changing only `CAIRN_HOST` moved 21 goldens: the body
-        normalizations had removed the machine identity from the BODY, but
-        `Content-Length` counts the bytes the server sent — and the identity
-        varies in LENGTH, not merely in value. `report-content-length` plus
-        `check_framing` is the fix; this test is what would have caught it.
-        """
-        out = tmp_path / "other-host"
-        suite.generate(
-            out, extra_env={"CAIRN_HOST": "a-completely-different-and-longer-label"}
-        )
-        differing = [
-            p.name
-            for p in sorted(out.glob("*.json"))
-            if p.read_text(encoding="utf-8")
-            != (GOLDEN / p.name).read_text(encoding="utf-8")
-        ]
-        assert differing == [], (
-            "these goldens depend on the machine that generated them, so CI — or "
-            "anyone else's checkout — cannot reproduce them"
-        )
+def test_the_suite_does_not_import_a_deleted_module():
+    """The oracle-booting module and the mutation helper went with the oracle; a
+    stale import would make the suite unusable rather than wrong, but say so here."""
+    root = ROOT / "tests" / "conformance"
+    assert not (root / "oracle.py").exists()
+    assert not (root / "mutate.py").exists()
+    for path in root.glob("*.py"):
+        text = path.read_text("utf-8")
+        assert "import oracle" not in text and "oracle import" not in text, path.name
+    assert os.access(root / "run_go.sh", os.X_OK)
