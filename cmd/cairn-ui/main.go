@@ -339,6 +339,26 @@ func main() {
 		"host:port of the THIRD listener serving the four memo routes, the three transcript read routes and (single-user only) the two transcript search routes to agents' narrowed journal credentials "+
 			"(machine tokens only). NO DEFAULT: unset, there is no listener. Needs -control-journal and -db-dsn")
 	dsnDefault, dsnErr := databaseDSNDefault(os.Getenv)
+	logQueryDefault, logQueryErr := logQueryDSNDefault(os.Getenv)
+	logQueryDSN := flag.String(flagLogQueryDSN, logQueryDefault,
+		"PostgreSQL connection string for the DEDICATED, SELECT-only role the L2 SQL route (`cairn log query`) runs "+
+			"as, on a READ-ONLY PHYSICAL STANDBY of -db-dsn's database. cairn-ui never creates that role: it is "+
+			"provisioned once on the PRIMARY by -"+flagProvisionLogQuery+", and cairn-ui only VERIFIES it (and that "+
+			"this connection is not -db-dsn's own server) when the route comes up and every minute while it serves; "+
+			"any failure is a 503 on that verb alone. NO DEFAULT: unset, there is no SQL route. Single-user instances "+
+			"only (prefer $"+EnvUILogQueryDSN+": a flag value is in argv)")
+	provisionLogQueryMode := flag.Bool(flagProvisionLogQuery, false,
+		"ONE-SHOT OPERATOR MODE: create or repair the query role named by $"+EnvUILogQueryDSN+" (its user and password) and "+
+			"its two views for -"+flagWorkerOwner+", through -db-dsn as a SUPERUSER connection to the PRIMARY, then exit. "+
+			"A physical standby receives the result by replication")
+	logQueryMainRole := flag.String(flagLogQueryMainRole, "",
+		"REQUIRED with -"+flagProvisionLogQuery+": the role cairn-ui RUNS AS (the user in its own -db-dsn), granted "+
+			"back every function provisioning revokes from PUBLIC. It must OWN schema_migrations (the role that applied "+
+			"the schema), or provisioning refuses and names the owner. No default: -db-dsn in that mode is a superuser")
+	logQueryAllowShared := flag.Bool(flagLogQueryAllowShared, false,
+		"accept a $"+EnvUILogQueryDSN+" that reaches the SAME server as -db-dsn. Without it the SQL verb stays "+
+			"UNAVAILABLE (503, logged; cairn-ui otherwise serves): a statement's memory is bounded by nothing, so the "+
+			"SQL route belongs on an isolated standby")
 	dbDSN := flag.String("db-dsn", dsnDefault,
 		"PostgreSQL connection string for the session and invite tables; without one, sessions live in "+
 			"-session-file and no invitation can be held (prefer $"+EnvUIDatabase+": a flag value is in argv)")
@@ -384,6 +404,22 @@ func main() {
 	if dsnErr != nil {
 		fmt.Fprintln(os.Stderr, "cairn-ui: "+dsnErr.Error())
 		os.Exit(exitConfig)
+	}
+	if logQueryErr != nil {
+		fmt.Fprintln(os.Stderr, "cairn-ui: "+logQueryErr.Error())
+		os.Exit(exitConfig)
+	}
+	// 🔴 THE PROVISIONING MODE runs here and exits: it needs no journal, no store and no listener.
+	if *provisionLogQueryMode {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*dbConnectTimeout)
+		err := provisionLogQuery(ctx, os.Stdout, *dbDSN, *logQueryDSN, *workerOwner, *logQueryMainRole)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cairn-ui: -"+flagProvisionLogQuery+": "+err.Error()+". Nothing was provisioned "+
+				"unless this says otherwise; the connection strings are deliberately not echoed")
+			os.Exit(exitConfig)
+		}
+		os.Exit(0)
 	}
 	// 🔴 THE CLIENT LISTENER'S FLAG IS JUDGED HERE, BEFORE ANYTHING IS OPENED: what it needs (a journal,
 	// a database, an allowlist for a reachable bind) is all on the command line and in the
@@ -876,6 +912,21 @@ func main() {
 		transcriptReads, clause = transcriptReadSide(transcripts, *store, workerFlags.singleUser, logIndex)
 		workerModeLine += clause
 	}
+	// 🔴 THE L2 SQL ROUTE (Phase 2 of the v1 event-log plan): with a query-role DSN on a single-user
+	// instance it is a GATE that verifies the role in the background and serves only once it does; any
+	// failure disables the SQL verb, never this surface. Only a DSN that cannot parse refuses to start
+	// (`logquery.go`).
+	logQueryLog := func(line string) { fmt.Fprintln(os.Stderr, "cairn-ui: "+line) }
+	logQuery, logQueryClause, err := logQuerySetup(*logQueryDSN, pgDB, transcriptReads, workerConf.owner,
+		*logQueryAllowShared, logQueryLog)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error()+". Refusing to start; the connection string is deliberately not echoed")
+		os.Exit(exitConfig)
+	}
+	workerModeLine += logQueryClause
+	if logQuery != nil {
+		transcriptReads = transcriptReads.WithQuerier(logQuery)
+	}
 
 	clientAPIModeLine := "client API off (no -" + flagClientAPIAddr + ")"
 	var clientAPIServer *http.Server
@@ -1162,6 +1213,9 @@ func main() {
 	if logIndexer != nil && transcriptReads.LogEnabled() {
 		go logIndexer.Run(ctx, transcriptReads)
 	}
+	if logQuery != nil {
+		go logQuery.run(ctx)
+	}
 	if clientAPIServer != nil {
 		go func() {
 			<-ctx.Done()
@@ -1314,7 +1368,7 @@ func controlJournalDefault(get func(string) string) (string, error) {
 // than a reader going half-blind — and a THIRD raw reader added without a line here fails
 // the same test's membership check.
 var rawEnvNames = []string{EnvUIControlJournal, EnvUIDatabase, EnvUIAppName, EnvUIAppShortName, EnvUIAppIconVariant,
-	EnvUIInstanceName}
+	EnvUIInstanceName, EnvUILogQueryDSN}
 
 // databaseDSNDefault is the `-db-dsn` flag's default, and the SECOND place this surface's
 // configuration meets the blank policy.

@@ -191,6 +191,11 @@ var migrations = []Migration{
 		},
 	},
 	{
+		// 🔴 THE L2 SQL ROUTE'S VIEWS (`log_sessions`, `log_units`, `logquery.go`) DEPEND ON THESE
+		// TABLES' COLUMNS and are NOT a migration (the operator mode creates them): a later migration that
+		// drops or retypes a column they read fails until they are dropped, and must say so — drop them
+		// first, then re-run `cairn-ui -provision-log-query-role`, which drops and recreates them.
+		//
 		// 🔴 THE L2 TRANSCRIPT INDEX (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`, §3.1):
 		// [TranscriptIndex]'s three tables. DERIVED from the transcript archive and rebuildable from it
 		// — the indexer's backfill is the live path from each stream's cursor — so a rollback that
@@ -392,7 +397,10 @@ func (d *DB) migrateThrough(ctx context.Context, through int) error {
 //	DELETE FROM schema_migrations WHERE version = 4;
 //
 // The three `transcript_*` tables stay and the older build ignores them. They are DERIVED, so they
-// may also be dropped (`DROP TABLE transcript_index_cursors, transcript_units, transcript_sessions`):
+// may also be dropped — 🔴 the L2 SQL route's two VIEWS first, which depend on them and make the
+// `DROP TABLE` fail while they exist (`DROP VIEW IF EXISTS log_units, log_sessions; DROP TABLE
+// transcript_index_cursors, transcript_units, transcript_sessions`; `cairn-ui
+// -provision-log-query-role` recreates the views after a re-upgrade):
 // re-upgrading re-creates them and the indexer's backfill refills them from the archive. ⚠ While the
 // older build runs, a session deleted from the archive keeps its rows (that build has no cascade
 // hook); the newer build's backfill forgets every root the archive no longer holds before it

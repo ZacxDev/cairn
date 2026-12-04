@@ -43,7 +43,9 @@
 // 🔴 AND TWO L2 SEARCH ROUTES (Phase 1 of `claudedocs/plan-cairn-v1-event-log.md`) under
 // [transcriptwire.LogPathPrefix] — `list` and `search`, through `transcript.Store.AnswerLog`, which
 // re-checks every session a hit names through `transcript.Store.View`. They are GATED ([Handler.gated]):
-// only where `cairn-ui` runs `-transcript-single-user` with a database do they exist at all.
+// only where `cairn-ui` runs `-transcript-single-user` with a database do they exist at all. A THIRD,
+// `query` (Phase 2: one read-only SELECT over two owner-scoped views, `transcript.Store.AnswerQuery`),
+// is gated more narrowly still: it also needs `cairn-ui`'s dedicated query role.
 //
 // 🔴 ONE ANSWER FOR EVERY MISS (decision 4, T12). A scope the caller cannot read, a scope that
 // does not exist, an id that does not exist, an id asked under a scope it does not belong to and
@@ -172,6 +174,9 @@ var routes = map[routeKey]func(*Handler, http.ResponseWriter, *http.Request, ide
 	// [Handler.gated]. `cairn log read` is the records route above.
 	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogList}:   (*Handler).logList,
 	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch}: (*Handler).logSearch,
+	// The L2 SQL route (Phase 2): GATED MORE NARROWLY than the two above — it also needs the query role
+	// (`transcript.Store.QueryEnabled`). See [Handler.gated].
+	{http.MethodGet, transcriptwire.LogPathPrefix + transcriptwire.RouteLogQuery}: (*Handler).logQuery,
 }
 
 // gated is whether `path` is a route this listener answers as ABSENT on this deployment: the search
@@ -181,7 +186,14 @@ var routes = map[routeKey]func(*Handler, http.ResponseWriter, *http.Request, ide
 // 🔴 ABSENT, NOT REFUSED: the same `http.NotFound` an unknown path gets, BEFORE authentication and
 // whatever the method — so a multi-user instance does not even say that the feature exists, and a
 // caller cannot tell a gated route from one this build never had.
+//
+// 🔴 THE SQL ROUTE HAS ITS OWN, NARROWER GATE — `transcript.Store.QueryEnabled`: everything search needs
+// (so a MULTI-USER instance never has it — operator decision Q2) AND a dedicated query role. Ruled on
+// before the prefix, so no deployment can serve it on search's gate alone.
 func (h *Handler) gated(path string) bool {
+	if path == transcriptwire.LogPathPrefix+transcriptwire.RouteLogQuery {
+		return !h.cfg.Transcripts.QueryEnabled()
+	}
 	return strings.HasPrefix(path, transcriptwire.LogPathPrefix) && !h.cfg.Transcripts.LogEnabled()
 }
 
@@ -505,6 +517,19 @@ func (h *Handler) logRead(w http.ResponseWriter, r *http.Request, id identity.Id
 	status, body, err := h.cfg.Transcripts.AnswerLog(r.Context(), transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, route, r.URL.Query())
 	if err != nil {
 		h.cfg.Log("client-api: log " + route + " failed: " + err.Error())
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(body)
+}
+
+// logQuery answers the SQL route through `transcript.Store.AnswerQuery`, with the request's own
+// authority. The statement is never logged: it can carry the words an agent searched for.
+func (h *Handler) logQuery(w http.ResponseWriter, r *http.Request, id identity.Identity) {
+	status, body, err := h.cfg.Transcripts.AnswerQuery(r.Context(), transcript.Viewer{Principal: id.Principal, Auth: id.Auth}, r.URL.Query())
+	if err != nil {
+		h.cfg.Log("client-api: log query failed: " + err.Error())
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")

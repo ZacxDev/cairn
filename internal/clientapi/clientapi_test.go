@@ -187,8 +187,11 @@ func TestTheClientRouteLedgerMatchesTheDispatchTable(t *testing.T) {
 	}
 	// The L2 search routes (Phase 1 of the v1 event-log plan): two GET rows, GATED — dispatched only
 	// where the transcript store serves search (`TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch`).
+	// And the L2 SQL route (Phase 2), gated more narrowly still
+	// (`TestTheQueryRouteIsAbsentUnlessTheStoreHasAQueryRole`).
 	logRows := []string{
 		"GET /client/v1/log/list",
+		"GET /client/v1/log/query",
 		"GET /client/v1/log/search",
 	}
 	want := append(append(append([]string{}, logRows...), memoRows[:2]...), transcriptRows...)
@@ -612,8 +615,9 @@ func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 		}
 	}
 	r := newRigWith(t, nil, base.WithPolicy(single).WithIndex(ix))
-	if off, on := len(newRig(t, nil).h.ServedRoutes()), len(r.h.ServedRoutes()); off != len(clientapi.ClientRoutes())-2 || on != len(clientapi.ClientRoutes()) {
-		t.Errorf("ServedRoutes counts %d without search and %d with it, want the ledger less the two search rows, and all of it", off, on)
+	// With search and no query role, the SQL row is still absent (its own gate).
+	if off, on := len(newRig(t, nil).h.ServedRoutes()), len(r.h.ServedRoutes()); off != len(clientapi.ClientRoutes())-3 || on != len(clientapi.ClientRoutes())-1 {
+		t.Errorf("ServedRoutes counts %d without search and %d with it, want the ledger less the three log rows, and all of it but the SQL row", off, on)
 	}
 	for _, path := range paths {
 		if got := r.do(http.MethodGet, path, "", peerA, nil); got.status != http.StatusUnauthorized || got.body != clientapi.UnauthorizedBody {

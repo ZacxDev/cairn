@@ -25,6 +25,7 @@ import (
 //	cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX] [--session ID] [--limit N]
 //	cairn log read   SESSION --from SEQ [--to SEQ] [--stream S]
 //	cairn log read   SESSION --around SEQ [--context N] [--stream S]
+//	cairn log query  SQL [--limit N] [--json]   (Phase 2: `logquery.go`)
 //
 // 🔴 THE OUTPUT FORMAT IS A CONTRACT: an eval harness parses it. A search hit is one line,
 // `<session> #<seq>  <ts>  <role>/<kind>[:tool]  cwd=<cwd>` (plus `  stream=<s>` for a hit outside the
@@ -47,7 +48,7 @@ import (
 // does not serve search; 5 any other answer; 11 unrouted.
 
 // logActions is the closed action set.
-var logActions = []string{"list", "search", "read"}
+var logActions = []string{"list", "search", "read", "query"}
 
 // logOnlyFlags is every flag only `log` takes, kept by name in [Options.LogParams].
 var logOnlyFlags = map[string]bool{
@@ -59,6 +60,7 @@ var logActionFlags = map[string][]string{
 	"list":   {"--since", "--until", "--cwd", "--limit", "--session"},
 	"search": {"--since", "--until", "--cwd", "--limit", "--session"},
 	"read":   {"--from", "--to", "--around", "--context", "--stream"},
+	"query":  {"--limit", "--json"},
 }
 
 // logCommonFlags is what every action takes.
@@ -100,9 +102,12 @@ var logNotes = logQuerySyntax + "\n" +
 	"  read SESSION    the stored records verbatim: --from SEQ [--to SEQ], or --around SEQ [--context N]\n" +
 	"                  (default " + strconv.Itoa(DefaultLogContext) + ", at most " + strconv.Itoa(MaxLogContext) + "); --stream for a hit outside `main`\n" +
 	"\n" +
+	"  query SQL       ONE read-only SELECT over your sessions (below); a table, or the answer's JSON with --json\n" +
+	"\n" +
 	"DATE is YYYY-MM-DD (an --until date includes that day) or an RFC 3339 time.\n" +
 	"It asks cairn-ui's client listener ($CAIRN_UI_URL) with your own credential ($CAIRN_UI_TOKEN). Search\n" +
-	"exists only on a single-user instance (cairn-ui -transcript-single-user with a database)."
+	"exists only on a single-user instance (cairn-ui -transcript-single-user with a database).\n" +
+	"\n" + logQueryNotes
 
 // logQuerySyntax is the first thing `cairn log --help` says after the verb's line, because an agent
 // reads it before writing a QUERY: what the syntax IS, and that grep's is not it.
@@ -124,6 +129,11 @@ func Log(env Env, opts Options) (int, error) {
 			fmt.Fprintf(env.Stderr, "cairn: log %s does not take %s (takes: %s)\n", action, flag, strings.Join(allowed, ", "))
 			return ExitUsage, nil
 		}
+	}
+	// `--json` is a boolean, so it never reaches LogFlagsGiven: only `query` takes it.
+	if opts.JSON && action != "query" {
+		fmt.Fprintf(env.Stderr, "cairn: log %s does not take --json (takes: %s)\n", action, strings.Join(allowed, ", "))
+		return ExitUsage, nil
 	}
 	if bad := UnboundedTimeoutReason(opts.Timeout); bad != "" {
 		fmt.Fprintln(env.Stderr, "cairn: log: "+bad)
@@ -155,6 +165,9 @@ func Log(env Env, opts Options) (int, error) {
 		fmt.Fprintf(env.Stderr, "cairn: instance=%s\n", label)
 	}
 	a := transcriptRequest(cfg, path, transcriptTimeout(opts.Timeout))
+	if action == "query" {
+		return logQueryAnswer(env, cfg, a, opts.JSON, alias), nil
+	}
 	switch {
 	case a.err != nil && a.status == 0:
 		fmt.Fprintf(env.Stderr, "🔴 cairn: log: nothing was read — %s unreachable: %v\n", cfg.URL, a.err)
@@ -264,6 +277,9 @@ func logRequestPath(env Env, action string, opts Options) (string, int) {
 		return transcriptwire.ClientPathPrefix + transcriptwire.RouteRecords + "?" + q.Encode(), ExitOK
 	}
 
+	if action == "query" {
+		return logQueryPath(usage, opts)
+	}
 	q := url.Values{}
 	switch action {
 	case "search":

@@ -58,6 +58,12 @@ TIER_FILES = (
     # c), and — over a real archive and the real indexer — the deletion cascade (b) and the unit count
     # (a). Every one of them is SQL, invisible to `go test ./...`.
     "internal/pgstore/transcriptindex_pgtest_test.go",
+    # The L2 SQL ROUTE's executor (Phase 2 of the v1 event-log plan): the provisioned query role, its
+    # startup check, the owner-filtered views and the ESCAPE BATTERY — the phase's exit criterion, every
+    # escape refused on production and reached on a weakened role. The export file carries no test: it
+    # names the executor's layers so the battery can remove them.
+    "internal/pgstore/logquery_pgtest_test.go",
+    "internal/pgstore/export_logquery_pgtest_test.go",
     # 🔴 THE TIER IS TWO PACKAGES NOW, AND THE SECOND ONE IS THE PROGRAM RATHER THAN THE
     # SQL. `cmd/cairn-ui`'s DSN branch — schema applied, session table moved off disk, an
     # `Inviting` that is not nil — is invisible without a server, exactly like the SQL, so
@@ -81,6 +87,9 @@ TIER_FILES = (
     # L2 TRANSCRIPT SEARCH on the real binary (Phase 1 of the v1 event-log plan): `main`'s wiring — the
     # indexer RUN, the index on the read side, the indexer in the archive's deletion cascade.
     "cmd/cairn-ui/transcriptsearch_pgtest_test.go",
+    # The L2 SQL ROUTE on the real binary (Phase 2): the role provisioned through the main connection and
+    # wired only on a single-user instance; Q2's refusal on a multi-user one.
+    "cmd/cairn-ui/logquery_pgtest_test.go",
 )
 RUNNER = "tests/pgtest/run.sh"
 CI = ".github/workflows/ci.yml"
@@ -171,6 +180,39 @@ DECLARED_TESTS = {
         "TestAQueryWithNothingToLookForIsRefused",
         "TestAWindowStepThatRunsOutIsTooBroadNotAnError",
         "TestALongSessionThatStartedBeforeTheWindowIsInIt",
+    },
+    "internal/pgstore/logquery_pgtest_test.go": {
+        "TestTheEscapeBatteryIsRefusedAndEachEscapeReachesAWeakenedRole",
+        "TestTheViewsServeOnlyTheBoundOwnersRows",
+        "TestTheViewColumnsAreWhatTheHelpSays",
+        "TestTheAnswerIsCappedByRowsAndBytesAndKeepsItsOrderAndTypes",
+        "TestTheProductionPoolKeepsNoConnection",
+        "TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt",
+        "TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing",
+        "TestTheProductionExecutorRunsEveryLayer",
+        # The isolation round (operator decision on #328): the operator mode's idempotence and old-role
+        # cleanup, the main role's grant-back (D2), the server identity, and a check that writes nothing.
+        "TestProvisioningIsIdempotentAndDropsTheRolesItCreatedUnderOtherNames",
+        "TestTheMainRoleKeepsEveryRevokedFunction",
+        "TestTheServerIdentityTellsTheSameServerApart",
+        "TestVerificationWritesNothing",
+        # #328 audit round 1: no takeover of a role provisioning did not create, the main role required,
+        # and the provisioning open never migrates.
+        "TestProvisioningRefusesToTakeOverARoleItDidNotCreate",
+        "TestProvisioningNeedsTheMainRole",
+        "TestOpenForProvisioningNeverMigrates",
+        # #328 audit round 2: the main role must own schema_migrations.
+        "TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema",
+    },
+    "internal/pgstore/export_logquery_pgtest_test.go": set(),
+    "cmd/cairn-ui/logquery_pgtest_test.go": {
+        "TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles",
+        "TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned",
+        "TestASharedServerOrADownStandbyIsA503NotAnOutage",
+        "TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent",
+        # #328 audit round 1: a non-superuser main role survives provisioning; the mode never migrates.
+        "TestProvisioningKeepsANonSuperuserMainRoleWorking",
+        "TestTheProvisioningModeNeverMigrates",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",

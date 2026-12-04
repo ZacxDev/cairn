@@ -426,7 +426,7 @@ exit criterion.
 |---|---|---|
 | **0 — harness** | Port the eval harness: arms (L0 only, L2 only, both, none), pluggable models, synthetic fixture world. | Synthetic set runs green in CI; on the private set it reproduces the recorded baseline within ±1 answer per arm per model; no-tools arm = 0. |
 | **1 — L2 single-user** — *closed on ordering, 2026-12-03 (§6.1)* | Index schema, ingest, backfill, deletion inside the cascade; `sessions_list/search/read`; CLI verbs on the client listener. Single-user instances only. | (a) per stream, indexed units = classifier output over the archive (count both, report the pair); (b) a deleted or swept session returns `UnseenBody` from all four tools — test shown RED before the cascade change; (c) a ranking test proves `ts_rank` order is unchanged by adding hidden rows; (d) eval, RELATIVE over N repeats of one run (`gate --compare`; the operator's choice, replacing absolute scores): mean(l2) ≥ mean(memlog) − (max − min of memlog within the run), mean(both) ≥ mean(l0), and the no-tools arm = 0 in every repeat — measured in §6.1. |
-| **2 — SQL, single-user** | `sessions_query` on a SELECT-only login role, caps. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
+| **2 — SQL, single-user** — *built, not deployed; battery met, eval not run (§6.2)* | `sessions_query` on a SELECT-only login role, caps. Shipped as `cairn log query SQL [--json]`. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
 | **3 — L0 slim + consolidation** | Fact shape, citations, invalidation; consolidation plugin; agents stop the per-session append ritual. | 100% of new facts cite ≥1 event visible to every reader of their scope (checked, not sampled); seeded contradictions in a synthetic world are marked invalidated; eval "curated-store facts" category stays ≥ 7/8 pooled and weak-model "both" does not drop. |
 | **4 — shared instances** | §5's six preconditions; a materialised, refreshed trailer-walk result so `View` re-checks are cheap at list scale. | Authz battery: each prefilter clause and the re-check mutated one at a time, each caught by its OWN failing test; identical bodies for absent/hidden/deleted across all tools; held-back re-measured on indexed text and recorded; operator decision recorded. |
 | **5 — deletions** | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row; `leakscan` still passes with both controls. |
@@ -466,6 +466,52 @@ ordering, not of those margins.
 
 **Decision (operator, 2026-12-03): close Phase 1 on the ordering result.** A formal relative gate waits on
 a grader whose noise is below the margin it gates.
+
+### 6.2 Phase 2 — built; the battery is met, the eval is not run
+
+**The guarantee, as implemented** (`internal/pgstore/logquery.go`; `internal/transcript/README.md`, "The L2 SQL
+route"). `cairn log query` runs ONE statement as a dedicated role on a **read-only physical standby** (operator
+decision on #328). The role:
+
+- holds SELECT on two views and nothing else outside the catalogs;
+- is a member of no role and has no CREATE or TEMP;
+- cannot execute `set_config`, the advisory locks, `pg_notify`, the backend-signal functions or the SPI functions
+  (`*_to_xml*`, `ts_stat`, `ts_rewrite`);
+- defaults to read-only, 5 s and a 256 MB temp-file limit.
+
+The views are security barriers whose definitions filter on the one owner as a literal. The statement runs as a
+subquery through one Parse, in `BEGIN READ ONLY`, always rolled back, on a connection per request. It is capped
+at 1,000 rows and 1 MiB.
+
+Provisioning is a one-shot operator mode against the PRIMARY (`cairn-ui -provision-log-query-role`). It is not a
+migration, for three reasons: roles are cluster-wide, the password is a secret, and the PUBLIC REVOKEs need a
+superuser. It grants the revoked functions back to the main role, named by the REQUIRED `-log-query-main-role`,
+so `cairn-ui` never needs to be one. It never migrates, and it refuses to take over an existing role it did not
+create. `cairn-ui` only verifies — when the route comes up and every 60 s while it serves — and it refuses a
+query connection on its own server unless `-log-query-allow-shared-primary`.
+
+🔴 **Any SQL-verb failure disables only the verb**: a 503 with the reason, a loud line per state change, and a
+backoff re-verify. Only an unparseable DSN refuses to start.
+
+🔴 **Memory is not bounded by any layer**: isolation confines the blast radius to the standby, and the standby's
+limit is the operator's sizing decision.
+
+**Why the view is search's guarantee here and only here:** aggregates name no session, so there is nothing for
+`Store.View` to re-check. Under the single-user policy `View` admits every credential of the uploader for every
+session the archive holds, so the owner filter IS the verdict, save a deletion in flight. On a shared instance it
+would over-serve a narrowed credential (owner-only sessions) and could not express the scope arm.
+
+**Exit criterion, battery half — met in the Postgres tier:** 33 escapes, each refused by the production executor
+over the role as the operator mode provisions it, and reached by a weakened one (a superuser twin, or §3.3's
+service-login-plus-`SET ROLE`). Each of the layers a row names refuses it alone (67 single-layer refusals). `LOCK`
+is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
+
+**Exit criterion, eval half (R9) — OPEN, not measured.** The eval was not run for this phase. The `l2` and `both`
+arms (`tests/memeval/arms.py`) do not offer `query`, so a run today measures Phase 1's surface. Closing it needs
+`query` in those arms' verbs and tool text, and a run beside §6.1's.
+
+**Open from the #328 sandbox audit:** finding 🟢 7, recorded as open by the coordinator. Its text was not in this
+branch's context; it is in the audit report.
 
 ## 7. Open questions for the operator
 
