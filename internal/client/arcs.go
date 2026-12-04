@@ -15,8 +15,9 @@ import (
 )
 
 // THE ARC-REGISTRY VERBS — `arcs`, `arc-show`, `arc-register` — the Go-only surface of the
-// arcs/sessions S3 slice (decision 3 of `claudedocs/plan-cairn-arcs-sessions.md`; declared by the
-// `go_only` rows of `tests/testlib/capability_ledger.LEDGER`).
+// arcs/sessions S3 slice (decision 3 of `claudedocs/plan-cairn-arcs-sessions.md`; declared by
+// rows of `tests/testlib/capability_ledger.LEDGER`, which carried a Go-only mark until the Python
+// oracle was retired).
 //
 // 🔴 ALL THREE ASK THE POD, NONE READS THE CACHE. Registrations live in the pod's journal and are
 // deliberately NOT in the snapshot (which the retired `tests/dualrun/` byte-compared against the

@@ -14,7 +14,7 @@ import (
 //
 // 🔴 GO-ONLY BY DECISION (the arcs precedent): the retired `server/server.py` never served it, the
 // corpus rows addressing it are CHANGE DETECTORS recorded from `cmd/cairn-server` (once marked
-// `go_only`; the mark was folded away with the oracle), and the contract
+// Go-only; the mark was folded away with the oracle), and the contract
 // witnesses are the literal bodies in `internal/api`'s sources tests — which also pin the two
 // states the one-boot corpus cannot send (unconfigured, and the 503 for an unreadable journal).
 //

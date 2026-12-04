@@ -49,9 +49,10 @@ var commonReadFlags = []string{"--scope", "--repo", "--no-sync"}
 // has; there is no equivalent for a compiled binary, so an undeclared Go-only verb (or a Go
 // client that silently LOST one) would leave that gate green. `cairn -verbs` prints this table
 // and `tests/test_go_client_ledgers.py` reads it out of the RUNNING binary — the same shape, and
-// for the same reason, as `cairn-server -routes`. A verb here that the Python client lacks is
-// legal IFF a `go_only` row of `tests/testlib/capability_ledger.LEDGER` declares it (decision 3
-// of the arcs/sessions plan), and must also appear in `flake.nix`'s `want-go-only-verbs.txt`.
+// for the same reason, as `cairn-server -routes`. A verb added here needs a row in
+// `tests/testlib/capability_ledger.LEDGER` and a line in `flake.nix`'s `want-all-verbs.txt`, or
+// both gates go red. (Until the Python client was retired, a verb it lacked was legal only behind
+// a Go-only mark on that row; the mark was folded away with the oracle.)
 func Verbs() []Verb {
 	return []Verb{
 		{Name: "sync", Ledger: LedgerNone, Help: "refresh the local cache from the pod",
@@ -85,7 +86,7 @@ func Verbs() []Verb {
 			Run:   func(e Env, o Options) (int, error) { return Report(e, o, true) }},
 		// 🔴 GO-ONLY, DECLARED: the Python client has no `sessions` (decision 3 of the
 		// arcs/sessions plan), and the `scope-sessions` row of `capability_ledger.LEDGER` plus
-		// `flake.nix`'s `want-go-only-verbs.txt` are what make that legal. It renders through the
+		// `flake.nix`'s `want-all-verbs.txt` are what make that legal. It renders through the
 		// SAME `report.Sessions` the pod's `sessions/<scope>` route does.
 		{Name: "sessions", Ledger: LedgerResolved, Help: "which sessions wrote attributed bullets in the scope, with coverage",
 			Flags: commonReadFlags, Run: Sessions},
@@ -113,13 +114,13 @@ func Verbs() []Verb {
 			Flags: []string{"--scope", "--repo", "--slug", "--from"}, Run: ArcRegister},
 		// 🔴 GO-ONLY, DECLARED: the scope's declared code sources (S3 of the scope-refs plan) — the
 		// `scope-sources` row of `capability_ledger.LEDGER` and `flake.nix`'s
-		// `want-go-only-verbs.txt` make that legal. Read-only: the browser surface is the ONLY
+		// `want-all-verbs.txt` make that legal. Read-only: the browser surface is the ONLY
 		// writer (decision 5), so there is no `sources-set` verb and there must not be one. Asks the
 		// pod and prints its body verbatim, the arc verbs' shape — see `SourcesShow`.
 		{Name: "sources", Ledger: LedgerResolved, Help: "which code (repositories and branch) the scope declares it describes (asks the pod)",
 			Flags: []string{"--scope", "--repo"}, Run: SourcesShow},
 		// 🔴 GO-ONLY, DECLARED: the reference auditor (S5 of the scope-refs plan) — the `audit-refs`
-		// row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`. It exits on
+		// row of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`. It exits on
 		// DOCTOR'S 0/9/10 at its own call site (decision 8), like `arcs --check`. Read-only: it writes
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
@@ -169,7 +170,7 @@ func Verbs() []Verb {
 		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
 			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —
-		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`
+		// the `memo-*` rows of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`
 		// make that legal. FLAT and hyphenated for the arc verbs' reason: ONE `Writes` bit each. They
 		// talk to `cairn-ui`'s client listener (`CAIRN_UI_URL`), never the pod — see `memo.go`.
 		{Name: "memo-check", Ledger: LedgerResolved, Help: "print memos this session has not seen, as one fenced UNTRUSTED block (asks the memo listener)",
@@ -183,14 +184,14 @@ func Verbs() []Verb {
 			Flags: []string{"--scope", "--repo", "--id"}, Run: MemoRetract},
 		// 🔴 GO-ONLY, DECLARED: the agent read API's client (S8 of the transcripts plan, decision 17; Q15
 		// adopted under O13) — the `transcript` row of `capability_ledger.LEDGER` and `flake.nix`'s
-		// `want-go-only-verbs.txt`. ONE verb whose positional is the action (`skeleton`, `records`,
+		// `want-all-verbs.txt`. ONE verb whose positional is the action (`skeleton`, `records`,
 		// `tool`): all three read, so the one `Writes` bit the flat-verb ruling protects is the same for
 		// each. It asks `cairn-ui`'s client listener (`CAIRN_UI_URL`) — see `transcript.go`. Class `*`:
 		// it prints ANOTHER session's transcript, whose visibility set may hold any scope (decision 3a).
 		{Name: "transcript", Ledger: LedgerAll, Help: "read a stored session transcript: skeleton | records | tool (asks cairn-ui's client listener)",
 			Notes: transcriptNotes, Flags: transcriptVerbFlags(), Run: Transcript},
 		// 🔴 GO-ONLY, DECLARED: L2 search over the stored transcripts (Phase 1 of the v1 event-log
-		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`.
+		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-all-verbs.txt`.
 		// ONE verb with the action as its positional, `transcript`'s shape and for its reason: all three
 		// actions READ. Class `*`, `transcript`'s: it prints other sessions' content. See `log.go`.
 		{Name: "log", Ledger: LedgerAll, Help: "search the stored session transcripts: list | search QUERY | read SESSION | query SQL — QUERY is full-text (words, \"phrases\", OR, -exclude), not regex",

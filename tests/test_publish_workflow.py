@@ -1902,16 +1902,16 @@ def test_the_controls_can_fail() -> None:
     # The package-set extractor must SEE a build that names only the Go output —
     # text a substring search for `…server-image` (the retired Python pod's
     # attribute) reads as present, because it is a prefix of `server-image-go`.
-    go_only = "      - run: nix build .#packages.x86_64-linux.server-image-go --no-link\n"
-    assert flake_packages_built(go_only) == {"server-image-go"}
-    assert flake_packages_built(go_only) != PUBLISHED_FLAKE_PACKAGES
-    assert "nix build .#packages.x86_64-linux.server-image" in go_only, (
+    go_image_only = "      - run: nix build .#packages.x86_64-linux.server-image-go --no-link\n"
+    assert flake_packages_built(go_image_only) == {"server-image-go"}
+    assert flake_packages_built(go_image_only) != PUBLISHED_FLAKE_PACKAGES
+    assert "nix build .#packages.x86_64-linux.server-image" in go_image_only, (
         "the naive substring search is satisfied by Go-only text — which is why "
         "the shipped guard compares a SET of names instead"
     )
     # …and the retired attribute coming BACK is a distinct member, not absorbed
     # by its longer sibling: the equality goes red on it.
-    retired = go_only + "      - run: nix build .#packages.x86_64-linux.server-image --no-link\n"
+    retired = go_image_only + "      - run: nix build .#packages.x86_64-linux.server-image --no-link\n"
     assert flake_packages_built(retired) == {"server-image", "server-image-go"}
     assert flake_packages_built(retired) - PUBLISHED_FLAKE_PACKAGES == {"server-image"}
 

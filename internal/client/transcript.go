@@ -17,7 +17,7 @@ import (
 
 // THE `transcript` VERB — S8 of `claudedocs/plan-cairn-plugins.md` (decision 17; Q15 adopted under
 // O13), Go-only and declared (the `transcript` row of `tests/testlib/capability_ledger.LEDGER`,
-// `flake.nix`'s `want-go-only-verbs.txt`, residual 11 of `tests/parity/README.md`) until the oracle
+// the flake's separate Go-only verb list, residual 11 of `tests/parity/README.md`) until the oracle
 // was retired and the Go-only mark was folded away.
 //
 //	cairn transcript skeleton --session ID

@@ -10,7 +10,7 @@ out of the RUNNING processes and compares them against the ledger in BOTH direct
 
 (Until the Python client was retired, half of each comparison was the Python parser, the Python
 server's tables or the `cairn` script's AST, and a Go-only verb or route was legal only if a
-`go_only` row declared it. With one implementation left the comparisons were RE-POINTED at the
+Go-only-marked row declared it. With one implementation left the comparisons were RE-POINTED at the
 ledger, not deleted — the retirement ledger said so, `claudedocs/plan-cairn-v1-event-log.md` §6.2 — and the Go-only mark
 was folded away.)
 

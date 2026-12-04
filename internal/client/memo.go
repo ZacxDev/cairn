@@ -23,8 +23,8 @@ import (
 )
 
 // THE MEMO VERBS — `memo-check`, `memo-read`, `memo-send`, `memo-retract` — S3 of
-// `claudedocs/plan-cairn-scope-mail.md` (decision 8), Go-only and declared (the `go_only` rows of
-// `tests/testlib/capability_ledger.LEDGER`, `flake.nix`'s `want-go-only-verbs.txt`, residual 11 of
+// `claudedocs/plan-cairn-scope-mail.md` (decision 8), Go-only and declared (Go-only-marked rows of
+// `tests/testlib/capability_ledger.LEDGER`, the flake's separate Go-only verb list, residual 11 of
 // `tests/parity/README.md`) until the oracle was retired and the Go-only mark was folded away;
 // they are ordinary rows of that ledger now.
 //
