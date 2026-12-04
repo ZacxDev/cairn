@@ -339,6 +339,11 @@ func main() {
 		"host:port of the THIRD listener serving the four memo routes, the three transcript read routes and (single-user only) the two transcript search routes to agents' narrowed journal credentials "+
 			"(machine tokens only). NO DEFAULT: unset, there is no listener. Needs -control-journal and -db-dsn")
 	dsnDefault, dsnErr := databaseDSNDefault(os.Getenv)
+	logQueryDefault, logQueryErr := logQueryDSNDefault(os.Getenv)
+	logQueryDSN := flag.String(flagLogQueryDSN, logQueryDefault,
+		"PostgreSQL connection string for the DEDICATED, SELECT-only role the L2 SQL route (`cairn log query`) runs "+
+			"as; provisioned on start through -db-dsn (which must be a superuser). NO DEFAULT: unset, there is no SQL "+
+			"route. Single-user instances only (prefer $"+EnvUILogQueryDSN+": a flag value is in argv)")
 	dbDSN := flag.String("db-dsn", dsnDefault,
 		"PostgreSQL connection string for the session and invite tables; without one, sessions live in "+
 			"-session-file and no invitation can be held (prefer $"+EnvUIDatabase+": a flag value is in argv)")
@@ -383,6 +388,10 @@ func main() {
 	// on whether the flag was also given: the policy is about the LINE the operator wrote.
 	if dsnErr != nil {
 		fmt.Fprintln(os.Stderr, "cairn-ui: "+dsnErr.Error())
+		os.Exit(exitConfig)
+	}
+	if logQueryErr != nil {
+		fmt.Fprintln(os.Stderr, "cairn-ui: "+logQueryErr.Error())
 		os.Exit(exitConfig)
 	}
 	// 🔴 THE CLIENT LISTENER'S FLAG IS JUDGED HERE, BEFORE ANYTHING IS OPENED: what it needs (a journal,
@@ -876,6 +885,22 @@ func main() {
 		transcriptReads, clause = transcriptReadSide(transcripts, *store, workerFlags.singleUser, logIndex)
 		workerModeLine += clause
 	}
+	// 🔴 THE L2 SQL ROUTE (Phase 2 of the v1 event-log plan): only with a query-role DSN, only on a
+	// single-user instance, and only once the role is provisioned and VERIFIED — every other case with a
+	// DSN refuses to start (`logquery.go`).
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), dbConnectTimeout)
+		querier, clause, err := openLogQuery(ctx, *logQueryDSN, pgDB, transcriptReads, workerConf.owner)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error()+". Refusing to start; the connection string is deliberately not echoed")
+			os.Exit(exitConfig)
+		}
+		if querier != nil {
+			transcriptReads = transcriptReads.WithQuerier(querier)
+			workerModeLine += clause
+		}
+	}
 
 	clientAPIModeLine := "client API off (no -" + flagClientAPIAddr + ")"
 	var clientAPIServer *http.Server
@@ -1314,7 +1339,7 @@ func controlJournalDefault(get func(string) string) (string, error) {
 // than a reader going half-blind — and a THIRD raw reader added without a line here fails
 // the same test's membership check.
 var rawEnvNames = []string{EnvUIControlJournal, EnvUIDatabase, EnvUIAppName, EnvUIAppShortName, EnvUIAppIconVariant,
-	EnvUIInstanceName}
+	EnvUIInstanceName, EnvUILogQueryDSN}
 
 // databaseDSNDefault is the `-db-dsn` flag's default, and the SECOND place this surface's
 // configuration meets the blank policy.

@@ -124,6 +124,20 @@ var pgstoreLedger = map[string]string{
 	"SearchWindow":             "const",
 	"SearchBudget":             "const",
 	"TranscriptIndex.Sessions": "(*TranscriptIndex) func(context.Context, transcript.IndexList) ([]transcript.IndexSession, error)",
+	// ── the L2 SQL route (Phase 2): no memo text — the query role cannot read `memos` (the escape
+	// battery's `read memos` row), and its answers are `transcript.QueryAnswer`, over two transcript views ──
+	"LogQuerier":               "struct",
+	"OpenLogQuery":             "func(context.Context, string, string) (*LogQuerier, error)",
+	"LogQuerier.Close":         "(*LogQuerier) func() error",
+	"LogQuerier.Owner":         "(*LogQuerier) func() string",
+	"LogQuerier.Query":         "(*LogQuerier) func(context.Context, string, int, int) (transcript.QueryAnswer, error)",
+	"ProvisionLogQueryRole":    "func(context.Context, *DB, string, string, string) error",
+	"VerifyLogQueryRole":       "func(context.Context, *sql.DB) error",
+	"LogQueryDSNCredentials":   "func(string) (string, string, error)",
+	"ErrLogQueryCredentials":   `var = errors.New("pgstore: the query-role connection string names no user or no password")`,
+	"LogQueryStatementTimeout": "const",
+	"LogSessionsView":          "const",
+	"LogUnitsView":             "const",
 	// The batch's `jsonb` row: exported FIELDS of an unexported type (they are `encoding/json`'s).
 	"unitRow.At":    "*time.Time",
 	"unitRow.Bytes": "int",

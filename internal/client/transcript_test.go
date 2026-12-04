@@ -65,6 +65,13 @@ func newTranscriptStub(t *testing.T) *transcriptStub {
 				return
 			}
 			code, body, _ := ls.AnswerLog(r.Context(), s.viewer, route, r.URL.Query())
+			if route == transcriptwire.RouteLogQuery { // the SQL route (`logquery_test.go`)
+				if !ls.QueryEnabled() {
+					http.NotFound(w, r)
+					return
+				}
+				code, body, _ = ls.AnswerQuery(r.Context(), s.viewer, r.URL.Query())
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(code)
 			_, _ = w.Write(body)

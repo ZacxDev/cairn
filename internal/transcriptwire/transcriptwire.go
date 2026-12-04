@@ -158,3 +158,96 @@ type LogListBody struct {
 	Sessions []LogSession `json:"sessions"`
 	More     bool         `json:"more"`
 }
+
+// ---------------------------------------------------------------- the L2 SQL route
+
+// RouteLogQuery is the L2 SQL route (Phase 2 of `claudedocs/plan-cairn-v1-event-log.md`): ONE read-only
+// SELECT over two owner-scoped views, `LogPathPrefix + RouteLogQuery`.
+//
+// 🔴 IT EXISTS ONLY WHERE THE SEARCH ROUTES DO AND, ON TOP OF THAT, WHERE `cairn-ui` WAS GIVEN A DSN FOR
+// THE DEDICATED QUERY ROLE. A shared (multi-user) instance never serves it in v1 (operator decision
+// Q2); the client listener answers it there exactly as it answers a path that is no route.
+const RouteLogQuery = "query"
+
+// ParamSQL is the query route's statement; [ParamLimit] is its row cap.
+const ParamSQL = "sql"
+
+// The query route's row cap: the default and the most a caller may ask for.
+const (
+	LogQueryDefaultRows = 100
+	LogQueryMaxRows     = 1000
+)
+
+// LogQuerySchema is the version of [LogQueryBody]. A consumer branches on it; a change to the body's
+// shape that an old consumer would misread is a new number.
+const LogQuerySchema = 1
+
+// RawJSON is one JSON value carried verbatim — Postgres's own `to_json` rendering of a cell. A type
+// of its own so this package stays import-free.
+type RawJSON []byte
+
+// MarshalJSON writes the value as it is; an empty value is `null`.
+func (r RawJSON) MarshalJSON() ([]byte, error) {
+	if len(r) == 0 {
+		return []byte("null"), nil
+	}
+	return r, nil
+}
+
+// String is the value's JSON text, so a value prints as itself.
+func (r RawJSON) String() string { return string(r) }
+
+// UnmarshalJSON keeps the value's bytes.
+func (r *RawJSON) UnmarshalJSON(b []byte) error {
+	*r = append((*r)[:0], b...)
+	return nil
+}
+
+// LogQueryColumn is one column of an answer: its name and its Postgres type name.
+type LogQueryColumn struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// LogQueryView is one view the SQL route reads.
+type LogQueryView struct {
+	Name    string
+	About   string
+	Columns []LogQueryColumn
+}
+
+// LogQueryViews is EVERY relation the SQL route's role may read, with its columns in order and their
+// types as `information_schema` spells them — the client's help prints it, and the Postgres tier
+// (`TestTheViewColumnsAreWhatTheHelpSays`) reads the same thing back out of the database, so the help
+// cannot name a column the view lacks.
+var LogQueryViews = []LogQueryView{
+	{Name: "log_sessions", About: "one row per stored session of yours", Columns: []LogQueryColumn{
+		{"session", "text"}, {"host", "text"}, {"runtime", "text"}, {"cwd", "text"}, {"first_prompt", "text"},
+		{"first_at", "timestamp with time zone"}, {"last_at", "timestamp with time zone"}}},
+	{Name: "log_units", About: "one row per indexed unit (what was said or done) of those sessions", Columns: []LogQueryColumn{
+		{"session", "text"}, {"stream", "text"}, {"seq", "bigint"}, {"unit", "integer"},
+		{"at", "timestamp with time zone"}, {"class", "text"}, {"tool_name", "text"}, {"call_id", "text"},
+		{"text", "text"}, {"text_bytes", "integer"}, {"tsv_en", "tsvector"}}},
+}
+
+// The reasons an answer was cut short.
+const (
+	TruncatedByRows  = "rows"
+	TruncatedByBytes = "bytes"
+)
+
+// LogQueryTruncation says an answer holds fewer rows than the statement produced, and which cap cut it.
+type LogQueryTruncation struct {
+	By       string `json:"by"`
+	RowCap   int    `json:"row_cap"`
+	ByteCap  int    `json:"byte_cap"`
+	Returned int    `json:"returned"`
+}
+
+// LogQueryBody is the query route's answer: the columns, then each row's values in column order.
+type LogQueryBody struct {
+	Schema    int                 `json:"schema"`
+	Columns   []LogQueryColumn    `json:"columns"`
+	Rows      [][]RawJSON         `json:"rows"`
+	Truncated *LogQueryTruncation `json:"truncated,omitempty"`
+}

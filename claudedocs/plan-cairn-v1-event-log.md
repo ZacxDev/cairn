@@ -426,7 +426,7 @@ exit criterion.
 |---|---|---|
 | **0 — harness** | Port the eval harness: arms (L0 only, L2 only, both, none), pluggable models, synthetic fixture world. | Synthetic set runs green in CI; on the private set it reproduces the recorded baseline within ±1 answer per arm per model; no-tools arm = 0. |
 | **1 — L2 single-user** — *closed on ordering, 2026-12-03 (§6.1)* | Index schema, ingest, backfill, deletion inside the cascade; `sessions_list/search/read`; CLI verbs on the client listener. Single-user instances only. | (a) per stream, indexed units = classifier output over the archive (count both, report the pair); (b) a deleted or swept session returns `UnseenBody` from all four tools — test shown RED before the cascade change; (c) a ranking test proves `ts_rank` order is unchanged by adding hidden rows; (d) eval, RELATIVE over N repeats of one run (`gate --compare`; the operator's choice, replacing absolute scores): mean(l2) ≥ mean(memlog) − (max − min of memlog within the run), mean(both) ≥ mean(l0), and the no-tools arm = 0 in every repeat — measured in §6.1. |
-| **2 — SQL, single-user** | `sessions_query` on a SELECT-only login role, caps. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
+| **2 — SQL, single-user** — *built, not deployed; battery met, eval not run (§6.2)* | `sessions_query` on a SELECT-only login role, caps. Shipped as `cairn log query SQL [--json]`. | An escape battery — `set_config` on any setting, `RESET ROLE`, temp-table writes, multi-statement, `pg_sleep` beyond the timeout, reading any table outside the views — each refused, each shown to succeed on a deliberately weakened role (positive control). Eval not lower than Phase 1. |
 | **3 — L0 slim + consolidation** | Fact shape, citations, invalidation; consolidation plugin; agents stop the per-session append ritual. | 100% of new facts cite ≥1 event visible to every reader of their scope (checked, not sampled); seeded contradictions in a synthetic world are marked invalidated; eval "curated-store facts" category stays ≥ 7/8 pooled and weak-model "both" does not drop. |
 | **4 — shared instances** | §5's six preconditions; a materialised, refreshed trailer-walk result so `View` re-checks are cheap at list scale. | Authz battery: each prefilter clause and the re-check mutated one at a time, each caught by its OWN failing test; identical bodies for absent/hidden/deleted across all tools; held-back re-measured on indexed text and recorded; operator decision recorded. |
 | **5 — deletions** | §4's remove rows. Independent of 1–4; can run in parallel. | CI green with the oracle and its gates gone; the P8 retirement ledger has a disposition per row; `leakscan` still passes with both controls. |
@@ -466,6 +466,41 @@ ordering, not of those margins.
 
 **Decision (operator, 2026-12-03): close Phase 1 on the ordering result.** A formal relative gate waits on
 a grader whose noise is below the margin it gates.
+
+### 6.2 Phase 2 — built; the battery is met, the eval is not run
+
+**The guarantee, as implemented** (`internal/pgstore/logquery.go`; `internal/transcript/README.md`, "The L2 SQL
+route"). `cairn log query` runs ONE statement on a connection that logs in as a dedicated role. `cairn-ui`
+provisions that role itself, through its own superuser connection, whenever `$CAIRN_UI_LOG_QUERY_DSN` is set
+(not a numbered migration: roles are cluster-wide, the password is a secret, and the REVOKEs below need a
+superuser — the main role is one in the reference deployment, checked live), then logs in as it and refuses
+to start unless the role verifies. The role:
+
+- holds SELECT on two views and nothing else outside the system catalogs;
+- is a member of no role and has no CREATE or TEMP;
+- cannot execute `set_config`, the advisory-lock family, `pg_notify`, the two backend-signal functions or the
+  `query_to_xml` family (revoked from PUBLIC in that database);
+- defaults to read-only, 5 s and a 256 MB temp-file limit.
+
+The views are security barriers filtered to the ONE owner the role is bound to (`current_user` →
+`-worker-owner`). The statement runs as a subquery, through one Parse, in `BEGIN READ ONLY` with `SET LOCAL`
+timeouts, always rolled back, on a connection opened for it and closed after. It is capped at 1,000 rows and
+1 MiB, and a shared instance never serves it (`cairn-ui` refuses to start with the DSN there).
+
+**Why the view is search's guarantee here and only here:** aggregates name no session, so there is nothing for
+`Store.View` to re-check. Under the single-user policy `View` admits every credential of the uploader for every
+session the archive holds, so the owner filter IS the verdict, save a deletion in flight. On a shared instance
+it would over-serve a narrowed credential (owner-only sessions), could not express the scope arm, and would need
+a per-request setting, which is `set_config`'s hole.
+
+**Exit criterion, battery half — met in the Postgres tier:** 31 escapes, each refused by the production
+executor and reached by a weakened one (a superuser twin, or §3.3's service-login-plus-`SET ROLE`). Each of
+the layers a row names refuses it alone: 65 single-layer refusals, the layer set measured rather than
+assumed. `LOCK` is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
+
+**Exit criterion, eval half — NOT measured.** The eval was not run for this phase. The `l2` and `both` arms
+(`tests/memeval/arms.py`) do not offer `query` yet, so a run today measures Phase 1's surface. Measuring this
+needs `query` added to those arms' verbs and tool text, then a run beside §6.1's.
 
 ## 7. Open questions for the operator
 

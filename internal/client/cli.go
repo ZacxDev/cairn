@@ -178,7 +178,7 @@ func Verbs() []Verb {
 		// plan) — the `log` row of `capability_ledger.LEDGER` and `flake.nix`'s `want-go-only-verbs.txt`.
 		// ONE verb with the action as its positional, `transcript`'s shape and for its reason: all three
 		// actions READ. Class `*`, `transcript`'s: it prints other sessions' content. See `log.go`.
-		{Name: "log", Ledger: LedgerAll, Help: "search the stored session transcripts: list | search QUERY | read SESSION — QUERY is full-text (words, \"phrases\", OR, -exclude), not regex",
+		{Name: "log", Ledger: LedgerAll, Help: "search the stored session transcripts: list | search QUERY | read SESSION | query SQL — QUERY is full-text (words, \"phrases\", OR, -exclude), not regex",
 			Notes: logNotes, Flags: logVerbFlags(), Run: Log},
 	}
 }
@@ -296,7 +296,7 @@ func Usage(verb string) string {
 		}
 		if v.Name == "log" {
 			b.WriteString("  <action>        (required, positional: " + strings.Join(logActions, ", ") + ")\n")
-			b.WriteString("  <operand>       (search: the QUERY; read: the SESSION)\n")
+			b.WriteString("  <operand>       (search: the QUERY; read: the SESSION; query: the SQL)\n")
 		}
 		b.WriteString("\n")
 		b.WriteString(exitLegendText())

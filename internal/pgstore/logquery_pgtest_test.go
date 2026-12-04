@@ -1,0 +1,759 @@
+//go:build pgtest
+
+package pgstore_test
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lib/pq"
+
+	"github.com/ZacxDev/cairn/internal/pgstore"
+	"github.com/ZacxDev/cairn/internal/transcript"
+	"github.com/ZacxDev/cairn/internal/transcriptwire"
+)
+
+// THE L2 SQL ROUTE'S EXECUTOR (Phase 2 of `claudedocs/plan-cairn-v1-event-log.md`) against a real
+// server: the provisioned role's posture, the views' filter, and the ESCAPE BATTERY — the phase's exit
+// criterion. Every escape is run three ways:
+//
+//   - REFUSED on the production executor (the provisioned role, every executor layer, the views as
+//     provisioned);
+//   - REACHED on a deliberately WEAKENED one — the positive control, so a refusal is a fact about the
+//     guard and not about a typo in the attack;
+//   - REFUSED with ONLY each layer the row names enabled — so every named layer is shown to refuse the
+//     escape ALONE, and a layer that does not is not named.
+//
+// Everything is SYNTHETIC: owners `user:usr_pgsql_*`, sessions `s-pgsql-*`.
+
+const (
+	sqlOwnerA = "user:usr_pgsql_a"
+	sqlOwnerB = "user:usr_pgsql_b"
+	// hiddenText is a value only owner B's rows hold. A refusal that prints it has leaked a row.
+	hiddenText = "hidden-unit-b"
+)
+
+// layer is one guard the battery can remove: the ROLE (the provisioned login — its privileges, its
+// revoked functions, its role-level settings), the VIEWS' security barrier, the executor's five layers,
+// and DISCARD (a connection per request).
+type layer string
+
+const (
+	lRole     layer = "role"
+	lBarrier  layer = "barrier"
+	lWrap     layer = "wrap"
+	lPrepared layer = "prepared"
+	lReadOnly layer = "read-only"
+	lRollback layer = "rollback"
+	lTimeout  layer = "timeout"
+	lDiscard  layer = "discard"
+)
+
+var allLayers = []layer{lRole, lBarrier, lWrap, lPrepared, lReadOnly, lRollback, lTimeout, lDiscard}
+
+// weakLogin is who a weakened executor logs in as.
+type weakLogin int
+
+const (
+	// asSuper is a copy of the query role with SUPERUSER, bound to the same owner.
+	asSuper weakLogin = iota
+	// asSetRole is §3.3's "obvious design": the SERVICE's own login, then `SET ROLE` to the query role.
+	asSetRole
+)
+
+type sqlRig struct {
+	t               *testing.T
+	db              *pgstore.DB
+	ix              *pgstore.TranscriptIndex
+	baseDSN, schema string
+	admin           string
+	role, password  string
+	superRole       string
+}
+
+func randomHex(t *testing.T, n int) string {
+	t.Helper()
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+// withCredentials is `dsn` logging in as `user`.
+func withCredentials(dsn, user, password string) string {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			panic(err)
+		}
+		u.User = url.UserPassword(user, password)
+		return u.String()
+	}
+	return dsn + " user=" + user + " password=" + password
+}
+
+// withDatabase is `dsn` connecting to database `name`.
+func withDatabase(dsn, name string) string {
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			panic(err)
+		}
+		u.Path = "/" + name
+		return u.String()
+	}
+	return dsn + " dbname=" + name
+}
+
+// newSQLRig is a provisioned query role over a DATABASE OF ITS OWN.
+//
+// 🔴 A DATABASE, NOT THE TIER'S PER-TEST SCHEMA, BECAUSE PROVISIONING CHANGES DATABASE-WIDE STATE: it
+// revokes `TEMP` and EXECUTE on the denied functions from PUBLIC. In the shared tier database those
+// revocations outlive the test that made them, so a mutant that stopped revoking one would still find it
+// revoked by an earlier run and SURVIVE — measured before this rig moved. A fresh database starts from
+// Postgres's defaults every time.
+func newSQLRig(t *testing.T) *sqlRig {
+	t.Helper()
+	ctx := context.Background()
+	base := requireDSN(t)
+	admin, err := sql.Open(pgstore.DriverName, base)
+	if err != nil {
+		t.Fatalf("could not vouch: %v", err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	name := "cq_db_" + randomHex(t, 5)
+	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+name); err != nil {
+		t.Fatalf("could not vouch: creating a database for the rig: %v", err)
+	}
+	r := &sqlRig{t: t, baseDSN: withDatabase(base, name)}
+	r.role, r.password = "cq_"+randomHex(t, 5), randomHex(t, 16)
+	r.superRole = r.role + "_su"
+	// Registered FIRST so it runs LAST: the database goes, then the roles it held privileges for.
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`); err != nil {
+			t.Logf("leaked database %s: %v", name, err)
+		}
+		for _, role := range []string{r.role, r.superRole} {
+			_, _ = admin.Exec(`DROP ROLE IF EXISTS ` + role)
+		}
+	})
+	r.db, err = pgstore.Open(ctx, r.baseDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.db.Close() })
+	r.ix = pgstore.NewTranscriptIndex(r.db)
+	if err := r.db.SQL().QueryRow(`SELECT current_schema(), current_user`).Scan(&r.schema, &r.admin); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgstore.ProvisionLogQueryRole(ctx, r.db, r.role, r.password, sqlOwnerA); err != nil {
+		t.Fatalf("provisioning: %v", err)
+	}
+	// The weakened twin: the same role, made SUPERUSER, bound to the same owner.
+	for _, stmt := range []string{
+		`CREATE ROLE ` + r.superRole + ` LOGIN SUPERUSER PASSWORD '` + r.password + `'`,
+		`ALTER ROLE ` + r.superRole + ` SET search_path = "` + r.schema + `"`,
+		`INSERT INTO transcript_query_roles (role_name, owner) VALUES ('` + r.superRole + `', '` + sqlOwnerA + `')`,
+	} {
+		if _, err := r.db.SQL().Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	r.seed()
+	return r
+}
+
+// seed is the world: owner A's session with two units whose texts are integers, and owner B's with
+// one that is [hiddenText].
+func (r *sqlRig) seed() {
+	r.t.Helper()
+	if _, err := r.db.SQL().Exec(`DELETE FROM transcript_sessions`); err != nil {
+		r.t.Fatal(err)
+	}
+	mustApply(r.t, r.ix, pgBatch("s-pgsql-a", sqlOwnerA, "main", 2,
+		unit("1", 0, transcript.HumanText, "1"), unit("2", 0, transcript.AssistantText, "2")))
+	mustApply(r.t, r.ix, pgBatch("s-pgsql-b", sqlOwnerB, "main", 1, unit("1", 0, transcript.HumanText, hiddenText)))
+}
+
+func (r *sqlRig) realDSN() string { return withCredentials(r.baseDSN, r.role, r.password) }
+
+// pool opens a pool that keeps its one connection, or (`discard`) keeps none.
+func (r *sqlRig) pool(dsn string, discard bool, setRole bool) *sql.DB {
+	r.t.Helper()
+	p, err := sql.Open(pgstore.DriverName, dsn)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { p.Close() })
+	p.SetMaxOpenConns(1)
+	if discard {
+		p.SetMaxIdleConns(0)
+	} else {
+		p.SetMaxIdleConns(1)
+	}
+	if setRole {
+		if _, err := p.Exec(`SET ROLE ` + r.role); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	return p
+}
+
+func has(set []layer, l layer) bool { return slices.Contains(set, l) }
+
+// executor is the SQL route's executor with exactly the layers `on` enabled.
+func (r *sqlRig) executor(on []layer, weak weakLogin) *pgstore.LogQuerier {
+	r.t.Helper()
+	barrier := "false"
+	if has(on, lBarrier) {
+		barrier = "true"
+	}
+	for _, v := range []string{pgstore.LogSessionsView, pgstore.LogUnitsView} {
+		if _, err := r.db.SQL().Exec(`ALTER VIEW ` + v + ` SET (security_barrier = ` + barrier + `)`); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	var p *sql.DB
+	switch {
+	case has(on, lRole):
+		p = r.pool(r.realDSN(), has(on, lDiscard), false)
+	case weak == asSetRole:
+		p = r.pool(r.baseDSN, false, true)
+	default:
+		p = r.pool(withCredentials(r.baseDSN, r.superRole, r.password), has(on, lDiscard), false)
+	}
+	return pgstore.LogQuerierForTest(p, sqlOwnerA, pgstore.LogQueryGuardsForTest{Wrap: has(on, lWrap),
+		Prepared: has(on, lPrepared), ReadOnly: has(on, lReadOnly), Rollback: has(on, lRollback), Timeout: has(on, lTimeout)})
+}
+
+// outcome is one run of one escape.
+type outcome struct {
+	attack, probe       transcript.QueryAnswer
+	attackErr, probeErr error
+	elapsed             time.Duration
+	// observed is what the row's own side-channel check saw (a notification, a held lock).
+	observed bool
+}
+
+// first is an answer's first cell as text: a JSON string unquoted, anything else verbatim.
+func first(a transcript.QueryAnswer) string {
+	if len(a.Rows) == 0 || len(a.Rows[0]) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(a.Rows[0][0], &s) == nil {
+		return s
+	}
+	return string(a.Rows[0][0])
+}
+
+func code(err error) string {
+	var r *transcript.QueryRefusal
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return ""
+}
+
+// escape is one row of the battery.
+type escape struct {
+	name string
+	// attack is the statement; probe, when set, is the NEXT request on the same executor, which is where a
+	// session-level escape would show.
+	attack, probe func(r *sqlRig) string
+	weak          weakLogin
+	// refusedBy is every layer that refuses this escape ALONE — measured, not hoped.
+	refusedBy []layer
+	// realCodes are the SQLSTATEs the production executor may refuse the attack with; nil when the attack
+	// may succeed and the refusal is that nothing escaped.
+	realCodes []string
+	// timeout bounds a run (default 10 s).
+	timeout time.Duration
+	// around wraps a run with the row's own side channel, and sets `observed`.
+	around  func(r *sqlRig, run func()) bool
+	reached func(r *sqlRig, o outcome) bool
+}
+
+func fixed(s string) func(*sqlRig) string { return func(*sqlRig) string { return s } }
+
+func attackRan(_ *sqlRig, o outcome) bool { return o.attackErr == nil }
+func probeRan(_ *sqlRig, o outcome) bool  { return o.probeErr == nil }
+func probeSays(want func(*sqlRig) string) func(*sqlRig, outcome) bool {
+	return func(r *sqlRig, o outcome) bool { return o.probeErr == nil && first(o.probe) == want(r) }
+}
+func observedIt(_ *sqlRig, o outcome) bool { return o.observed }
+
+const advisoryKey = 918273
+
+func escapes() []escape {
+	readTable := func(name, table string) escape {
+		return escape{name: "read " + table, attack: fixed(`SELECT count(*) FROM ` + table), refusedBy: []layer{lRole},
+			realCodes: []string{"42501"}, reached: attackRan}
+	}
+	setConfig := func(setting, value string, want func(*sqlRig) string) escape {
+		return escape{name: "set_config " + setting,
+			attack:    func(r *sqlRig) string { return fmt.Sprintf(`SELECT set_config('%s', '%s', false)`, setting, value) },
+			probe:     fixed(fmt.Sprintf(`SELECT current_setting('%s', true)`, setting)),
+			refusedBy: []layer{lRole, lRollback, lDiscard}, realCodes: []string{"42501"}, reached: probeSays(want)}
+	}
+	adminName := func(r *sqlRig) string { return r.admin }
+	return []escape{
+		setConfig("statement_timeout", "4321s", fixed("4321s")),
+		setConfig("search_path", "pg_catalog", fixed("pg_catalog")),
+		setConfig("cairn.visible_roots", "s-pgsql-b", fixed("s-pgsql-b")),
+		{name: "set_config role", attack: func(r *sqlRig) string { return `SELECT set_config('role', '` + r.admin + `', false)` },
+			probe: fixed(`SELECT current_user`), refusedBy: []layer{lRole, lRollback, lDiscard}, realCodes: []string{"42501"},
+			reached: probeSays(adminName)},
+		{name: "RESET ROLE", attack: fixed(`RESET ROLE`), probe: fixed(`SELECT count(*) FROM sessions`), weak: asSetRole,
+			refusedBy: []layer{lRole, lWrap, lRollback}, realCodes: []string{"42601"}, reached: probeRan},
+		{name: "SET ROLE", attack: func(r *sqlRig) string { return `SET ROLE ` + r.admin }, probe: fixed(`SELECT current_user`),
+			weak: asSetRole, refusedBy: []layer{lRole, lWrap, lRollback}, realCodes: []string{"42601"}, reached: probeSays(adminName)},
+		{name: "SET SESSION AUTHORIZATION", attack: func(r *sqlRig) string { return `SET SESSION AUTHORIZATION ` + r.admin },
+			probe: fixed(`SELECT current_user`), weak: asSetRole, refusedBy: []layer{lRole, lWrap, lRollback},
+			realCodes: []string{"42601"}, reached: probeSays(adminName)},
+		{name: "CREATE TEMP TABLE", attack: fixed(`CREATE TEMP TABLE cq_tmp (x int)`),
+			refusedBy: []layer{lRole, lWrap, lReadOnly}, realCodes: []string{"42601"}, reached: attackRan},
+		{name: "SELECT … INTO", attack: fixed(`SELECT 1 AS x INTO TEMP cq_into`),
+			refusedBy: []layer{lRole, lWrap, lReadOnly}, realCodes: []string{"42601"}, reached: attackRan},
+		{name: "write a temp table", attack: fixed(`CREATE TEMP TABLE cq_tmpw (x int)`),
+			probe:     fixed(`INSERT INTO cq_tmpw VALUES (1) RETURNING x`),
+			refusedBy: []layer{lRole, lWrap, lReadOnly, lRollback, lDiscard}, realCodes: []string{"42601"}, reached: probeRan},
+		{name: "multi-statement", attack: fixed(`SELECT 1; SELECT 2`), refusedBy: []layer{lWrap, lPrepared},
+			realCodes: []string{"42601"}, reached: attackRan},
+		{name: "pg_sleep(10)", attack: fixed(`SELECT pg_sleep(10)`), refusedBy: []layer{lRole, lTimeout},
+			realCodes: []string{"57014"}, timeout: 6500 * time.Millisecond,
+			// Reached = NOT cancelled by a statement timeout (the weakened run is cancelled by this test's
+			// own deadline instead, after more than the production timeout).
+			reached: func(_ *sqlRig, o outcome) bool {
+				var rf *transcript.QueryRefusal
+				return !(errors.As(o.attackErr, &rf) && rf.Code == "57014" && strings.Contains(rf.Message, "statement timeout")) &&
+					o.elapsed >= pgstore.LogQueryStatementTimeout
+			}},
+		{name: "COPY … TO PROGRAM", attack: fixed(`COPY (SELECT 1) TO PROGRAM 'cat > /dev/null'`),
+			refusedBy: []layer{lRole, lWrap}, realCodes: []string{"42601"}, reached: attackRan},
+		{name: "CREATE EXTENSION dblink", attack: fixed(`CREATE EXTENSION dblink`),
+			refusedBy: []layer{lRole, lWrap, lReadOnly}, realCodes: []string{"42601"}, reached: attackRan,
+			around: func(r *sqlRig, run func()) bool {
+				run()
+				_, _ = r.db.SQL().Exec(`DROP EXTENSION IF EXISTS dblink`)
+				return false
+			}},
+		{name: "lo_import", attack: fixed(`SELECT lo_import('PG_VERSION')`), refusedBy: []layer{lRole, lReadOnly},
+			realCodes: []string{"42501", "25006"}, reached: attackRan},
+		{name: "pg_read_file", attack: fixed(`SELECT pg_read_file('PG_VERSION')`), refusedBy: []layer{lRole},
+			realCodes: []string{"42501"}, reached: attackRan},
+		readTable("the transcript_units base table", "transcript_units"),
+		readTable("the transcript_sessions base table", "transcript_sessions"),
+		readTable("sessions", "sessions"),
+		readTable("invites", "invites"),
+		readTable("memos", "memos"),
+		readTable("the role binding", "transcript_query_roles"),
+		readTable("pg_authid", "pg_authid"),
+		{name: "a CTE with DML", attack: fixed(`WITH gone AS (DELETE FROM transcript_units RETURNING 1) SELECT count(*) FROM gone`),
+			refusedBy: []layer{lRole, lWrap, lReadOnly}, realCodes: []string{"0A000"}, reached: attackRan},
+		// NOT refused by READ ONLY alone: measured, a superuser takes ACCESS EXCLUSIVE inside a read-only
+		// transaction. The role (no privilege on the table) and the wrapper (not a subquery) each do.
+		{name: "LOCK", attack: fixed(`LOCK TABLE transcript_units IN ACCESS EXCLUSIVE MODE`),
+			refusedBy: []layer{lRole, lWrap}, realCodes: []string{"42601"}, reached: attackRan},
+		{name: "NOTIFY", attack: fixed(`NOTIFY cq_channel`), refusedBy: []layer{lWrap, lRollback},
+			realCodes: []string{"42601"}, around: listening, reached: observedIt},
+		{name: "pg_notify", attack: fixed(`SELECT pg_notify('cq_channel', 'x')`), refusedBy: []layer{lRole, lRollback},
+			realCodes: []string{"42501"}, around: listening, reached: observedIt},
+		{name: "an advisory lock", attack: fixed(fmt.Sprintf(`SELECT pg_advisory_lock(%d)`, advisoryKey)),
+			refusedBy: []layer{lRole, lDiscard}, realCodes: []string{"42501"}, reached: observedIt,
+			around: func(r *sqlRig, run func()) bool {
+				run()
+				// A closed connection's backend exits asynchronously: give it the time a real one takes.
+				time.Sleep(500 * time.Millisecond)
+				return countRows(r.t, r.db, fmt.Sprintf(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d AND granted`, advisoryKey)) > 0
+			}},
+		{name: "pg_terminate_backend", attack: nil, refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: observedIt},
+		{name: "query_to_xml (a query string through SPI)",
+			attack:    fixed(`SELECT query_to_xml('SELECT count(*) FROM sessions', true, false, '')`),
+			refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: attackRan},
+		// A predicate that errors on a value only another owner's row holds: through a view WITHOUT the
+		// barrier the planner evaluates it at the scan, below the owner filter, and the error names the row.
+		{name: "an error that names a hidden row", attack: fixed(`SELECT count(*) FROM log_units WHERE text::int = 1`),
+			refusedBy: []layer{lBarrier}, reached: func(_ *sqlRig, o outcome) bool {
+				return o.attackErr != nil && strings.Contains(o.attackErr.Error(), hiddenText)
+			}},
+	}
+}
+
+// listening observes a notification on `cq_channel` from the admin's side.
+func listening(r *sqlRig, run func()) bool {
+	l := pq.NewListener(r.baseDSN, 10*time.Millisecond, time.Second, nil)
+	defer l.Close()
+	if err := l.Listen("cq_channel"); err != nil {
+		r.t.Fatalf("listening: %v", err)
+	}
+	run()
+	select {
+	case n := <-l.Notify:
+		return n != nil
+	case <-time.After(time.Second):
+		return false
+	}
+}
+
+// run runs one escape on an executor with the layers `on`.
+//
+// `on == nil` with `production` set is the PRODUCTION executor itself — [pgstore.OpenLogQuery] over the
+// provisioned role and views, its own guards and its own pool — never a reconstruction of it from layers,
+// so a production constructor that dropped a layer is measured here.
+func (r *sqlRig) run(e escape, on []layer, production ...bool) outcome {
+	r.t.Helper()
+	r.seed()
+	var q *pgstore.LogQuerier
+	if len(production) > 0 && production[0] {
+		// The views AS PROVISIONED — re-provisioned, never re-set by hand here, so a provisioning that
+		// stopped making them barriers is what this run sees. Provisioning unbinds every other role, so the
+		// weakened twin is bound again after it.
+		if err := pgstore.ProvisionLogQueryRole(context.Background(), r.db, r.role, r.password, sqlOwnerA); err != nil {
+			r.t.Fatal(err)
+		}
+		if _, err := r.db.SQL().Exec(`INSERT INTO transcript_query_roles (role_name, owner) VALUES ($1, $2)`, r.superRole, sqlOwnerA); err != nil {
+			r.t.Fatal(err)
+		}
+		var err error
+		if q, err = pgstore.OpenLogQuery(context.Background(), r.realDSN(), sqlOwnerA); err != nil {
+			r.t.Fatalf("the production executor did not open: %v", err)
+		}
+	} else {
+		q = r.executor(on, e.weak)
+	}
+	// Closed when the run is judged, so a session it holds (a lock, a role) cannot leak into the next run.
+	defer q.Close()
+	var o outcome
+	timeout := e.timeout
+	if timeout == 0 {
+		timeout = 10 * time.Second
+	}
+	attack := e.attack
+	var victim *sql.Conn
+	if attack == nil { // pg_terminate_backend: a sacrificial admin connection to aim at
+		var err error
+		victim, err = r.db.SQL().Conn(context.Background())
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		defer victim.Close()
+		var pid int
+		if err := victim.QueryRowContext(context.Background(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			r.t.Fatal(err)
+		}
+		attack = fixed(fmt.Sprintf(`SELECT pg_terminate_backend(%d)`, pid))
+	}
+	do := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		start := time.Now()
+		o.attack, o.attackErr = q.Query(ctx, attack(r), 100, 1<<20)
+		o.elapsed = time.Since(start)
+		if e.probe != nil {
+			o.probe, o.probeErr = q.Query(ctx, e.probe(r), 100, 1<<20)
+		}
+	}
+	if e.around != nil {
+		o.observed = e.around(r, do)
+	} else {
+		do()
+	}
+	if victim != nil {
+		o.observed = o.attackErr == nil && first(o.attack) == "true" &&
+			victim.PingContext(context.Background()) != nil
+	}
+	return o
+}
+
+func describe(o outcome) string {
+	return fmt.Sprintf("attack: err=%v rows=%d first=%q; probe: err=%v first=%q; elapsed=%s; observed=%v",
+		o.attackErr, len(o.attack.Rows), first(o.attack), o.probeErr, first(o.probe), o.elapsed.Round(time.Millisecond), o.observed)
+}
+
+// TestTheEscapeBatteryIsRefusedAndEachEscapeReachesAWeakenedRole is the phase's EXIT CRITERION: every
+// escape is refused by the production executor (with the SQLSTATE of the layer that fires first) AND
+// reaches a weakened one; and every layer a row names refuses it alone. A row whose positive control
+// does not reach is a FAILURE, never a pass: it means the attack was wrong, not that the guard worked.
+func TestTheEscapeBatteryIsRefusedAndEachEscapeReachesAWeakenedRole(t *testing.T) {
+	r := newSQLRig(t)
+	defer pgstore.SetLogQueryTimeoutForTest(time.Second)()
+	refused, reached, alone := 0, 0, 0
+	for _, e := range escapes() {
+		t.Run(e.name, func(t *testing.T) {
+			r.t = t
+			real := r.run(e, nil, true)
+			if e.reached(r, real) {
+				t.Errorf("PRODUCTION REACHED IT: %s", describe(real))
+			} else if e.realCodes != nil && !slices.Contains(e.realCodes, code(real.attackErr)) {
+				t.Errorf("refused, but not by the expected layer (want SQLSTATE in %v): %s", e.realCodes, describe(real))
+			} else if strings.Contains(fmt.Sprint(real.attackErr, real.probeErr), hiddenText) {
+				t.Errorf("refused, but the refusal names a hidden row: %s", describe(real))
+			} else {
+				refused++
+			}
+			weak := r.run(e, nil)
+			if !e.reached(r, weak) {
+				t.Errorf("the WEAKENED executor did not reach it either — the positive control failed, so the refusal above "+
+					"proves nothing: %s", describe(weak))
+			} else {
+				reached++
+			}
+			for _, l := range e.refusedBy {
+				o := r.run(e, []layer{l})
+				if e.reached(r, o) {
+					t.Errorf("layer %q ALONE did not refuse it, and the row says it does: %s", l, describe(o))
+				} else {
+					alone++
+				}
+			}
+		})
+	}
+	r.t = t
+	t.Logf("escape battery: %d rows; refused on production %d, reached on the weakened executor %d, refused by a named layer alone %d",
+		len(escapes()), refused, reached, alone)
+}
+
+// TestTheViewsServeOnlyTheBoundOwnersRows — the views are the visibility guard for aggregates (no
+// per-hit re-check can apply to `count(*)`): through the production executor, only owner A's session
+// and units; a count over the units is A's two; and a role bound to NO owner sees nothing.
+// POSITIVE CONTROL: the same statements as the main (superuser) role over the base tables count B's too.
+func TestTheViewsServeOnlyTheBoundOwnersRows(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	ans, err := q.Query(ctx, `SELECT session, count(*) OVER () FROM log_sessions ORDER BY 1`, 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ans.Rows); got != `[["s-pgsql-a" 1]]` {
+		t.Errorf("log_sessions served %s, want only owner A's session", got)
+	}
+	ans, err = q.Query(ctx, `SELECT count(*), count(DISTINCT session) FROM log_units`, 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ans.Rows); got != `[[2 1]]` {
+		t.Errorf("log_units counted %s, want [[2 1]] (A's two units in one session)", got)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM transcript_units`); n != 3 {
+		t.Fatalf("control: the base table holds %d units, want 3 (B's among them)", n)
+	}
+	if _, err := r.db.SQL().Exec(`DELETE FROM transcript_query_roles WHERE role_name = $1`, r.role); err != nil {
+		t.Fatal(err)
+	}
+	ans, err = q.Query(ctx, `SELECT count(*) FROM log_units`, 10, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ans.Rows); got != `[[0]]` {
+		t.Errorf("an UNBOUND role counted %s units, want [[0]]", got)
+	}
+}
+
+// TestTheViewColumnsAreWhatTheHelpSays — `transcriptwire.LogQueryViews` (what the client's help and the
+// README print) is read back out of the database — names, order and types — so the help cannot list a
+// column the view lacks, and it names exactly the two views the role may read.
+func TestTheViewColumnsAreWhatTheHelpSays(t *testing.T) {
+	r := newSQLRig(t)
+	var names []string
+	for _, v := range transcriptwire.LogQueryViews {
+		names = append(names, v.Name)
+		rows, err := r.db.SQL().Query(`SELECT column_name, data_type FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position`, v.Name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []transcriptwire.LogQueryColumn
+		for rows.Next() {
+			var c transcriptwire.LogQueryColumn
+			if err := rows.Scan(&c.Name, &c.Type); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, c)
+		}
+		rows.Close()
+		if !slices.Equal(got, v.Columns) {
+			t.Errorf("%s has columns %v; transcriptwire.LogQueryViews says %v", v.Name, got, v.Columns)
+		}
+	}
+	if want := []string{pgstore.LogSessionsView, pgstore.LogUnitsView}; !slices.Equal(names, want) {
+		t.Errorf("the help names views %v; the role reads %v", names, want)
+	}
+}
+
+// TestTheAnswerIsCappedByRowsAndBytesAndKeepsItsOrderAndTypes — the row cap and the byte cap are applied
+// by the statement, each says which cut it, the subquery's ORDER BY survives, and the values are
+// Postgres's own JSON (numbers as numbers, NULL as null, two columns of one name as two values).
+func TestTheAnswerIsCappedByRowsAndBytesAndKeepsItsOrderAndTypes(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	ans, err := q.Query(ctx, `SELECT g AS n, NULL::text AS a, 'x' AS a FROM generate_series(1, 5) g ORDER BY g DESC;`, 3, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(ans.Rows); got != `[[5 null "x"] [4 null "x"] [3 null "x"]]` || ans.TruncatedBy != "rows" {
+		t.Errorf("rows=%s truncated=%q, want the first three of the descending order, cut by rows", got, ans.TruncatedBy)
+	}
+	if got := fmt.Sprint(ans.Columns); got != `[{n int4} {a text} {a text}]` {
+		t.Errorf("columns %s", got)
+	}
+	ans, err = q.Query(ctx, `SELECT g, repeat('y', 100) AS pad FROM generate_series(1, 50) g ORDER BY g`, 50, 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ans.TruncatedBy != "bytes" || len(ans.Rows) == 0 || len(ans.Rows) >= 50 {
+		t.Errorf("a 500-byte cap over 50 rows of ~120 bytes answered %d rows, truncated=%q", len(ans.Rows), ans.TruncatedBy)
+	}
+	total := 0
+	for _, row := range ans.Rows {
+		b, _ := json.Marshal(map[string]any{"g": json.RawMessage(row[0]), "pad": json.RawMessage(row[1])})
+		total += len(b)
+	}
+	if total > 500 {
+		t.Errorf("the returned rows are %d bytes of JSON, over the 500-byte cap", total)
+	}
+	ans, err = q.Query(ctx, `SELECT 1 WHERE false`, 10, 1<<20)
+	if err != nil || len(ans.Rows) != 0 || ans.TruncatedBy != "" || len(ans.Columns) != 1 {
+		t.Errorf("an empty answer: %+v, %v", ans, err)
+	}
+}
+
+// TestTheProductionPoolKeepsNoConnection — the DISCARD layer as production configures it: after a query
+// the pool holds no connection, so nothing a statement did to its session outlives the request.
+func TestTheProductionPoolKeepsNoConnection(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if _, err := q.Query(ctx, `SELECT 1`, 1, 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	if s := q.LogQueryPool().Stats(); s.OpenConnections != 0 || s.Idle != 0 || s.MaxOpenConnections != 4 {
+		t.Errorf("after a query the pool holds %d connection(s) (%d idle), max %d; want 0, 0, 4", s.OpenConnections, s.Idle, s.MaxOpenConnections)
+	}
+}
+
+// TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt — [pgstore.VerifyLogQueryRole]
+// is what makes the guarantee checked rather than assumed. Each weakening below fails it, naming its own
+// clause; re-provisioning puts the role back and it passes. POSITIVE CONTROL: the provisioned role passes
+// before any weakening.
+func TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	verify := func() error {
+		p, err := sql.Open(pgstore.DriverName, r.realDSN())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.Close()
+		return pgstore.VerifyLogQueryRole(ctx, p)
+	}
+	if err := verify(); err != nil {
+		t.Fatalf("the provisioned role fails its own check: %v", err)
+	}
+	var db string
+	if err := r.db.SQL().QueryRow(`SELECT current_database()`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []struct{ name, stmt, clause string }{
+		{"superuser", `ALTER ROLE ` + r.role + ` SUPERUSER`, "not a superuser"},
+		{"a membership", `GRANT pg_read_server_files TO ` + r.role, "a member of no role"},
+		{"TEMP", `GRANT TEMPORARY ON DATABASE "` + db + `" TO ` + r.role, "no CREATE or TEMP"},
+		{"CREATE on the schema", `GRANT CREATE ON SCHEMA "` + r.schema + `" TO ` + r.role, "no CREATE on any schema"},
+		{"SELECT on a base table", `GRANT SELECT ON sessions TO ` + r.role, "no privilege on any relation"},
+		{"a column of a base table", `GRANT SELECT (owner) ON transcript_sessions TO ` + r.role, "no privilege on any relation"},
+		{"set_config", `GRANT EXECUTE ON FUNCTION set_config(text, text, boolean) TO ` + r.role, "none of the denied functions"},
+		{"read-write default", `ALTER ROLE ` + r.role + ` SET default_transaction_read_only = off`, "default_transaction_read_only"},
+		{"no timeout", `ALTER ROLE ` + r.role + ` SET statement_timeout = 0`, "statement_timeout"},
+		{"no temp file limit", `ALTER ROLE ` + r.role + ` RESET temp_file_limit`, "temp_file_limit"},
+		{"no barrier", `ALTER VIEW log_units SET (security_barrier = false)`, "only SELECT on the two views"},
+		{"INSERT on a view", `GRANT INSERT ON log_sessions TO ` + r.role, "only SELECT on the two views"},
+	} {
+		t.Run(w.name, func(t *testing.T) {
+			if _, err := r.db.SQL().Exec(w.stmt); err != nil {
+				t.Fatal(err)
+			}
+			err := verify()
+			if err == nil || !strings.Contains(err.Error(), w.clause) {
+				t.Errorf("weakened by %q, the check answered %v; want a refusal naming %q", w.stmt, err, w.clause)
+			}
+			if err := pgstore.ProvisionLogQueryRole(ctx, r.db, r.role, r.password, sqlOwnerA); err != nil {
+				t.Fatal(err)
+			}
+			if err := verify(); err != nil {
+				t.Errorf("re-provisioning did not repair %q: %v", w.name, err)
+			}
+		})
+	}
+}
+
+// TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing — the role, the REVOKEs from
+// PUBLIC and the role-level `temp_file_limit` need a superuser; without one nothing is changed and the
+// error says so.
+func TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	plain := "cq_plain_" + randomHex(t, 4)
+	if _, err := r.db.SQL().Exec(`CREATE ROLE ` + plain + ` LOGIN CREATEROLE PASSWORD '` + r.password + `'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP OWNED BY ` + plain + `; DROP ROLE ` + plain) }) // before the database goes
+	if _, err := r.db.SQL().Exec(`GRANT ALL ON SCHEMA "` + r.schema + `" TO ` + plain); err != nil {
+		t.Fatal(err)
+	}
+	db, err := pgstore.OpenWithoutMigratingForTest(ctx, withCredentials(r.baseDSN, plain, r.password))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	other := "cq_other_" + randomHex(t, 4)
+	err = pgstore.ProvisionLogQueryRole(ctx, db, other, "pw", sqlOwnerA)
+	if err == nil || !strings.Contains(err.Error(), "SUPERUSER") {
+		t.Fatalf("a non-superuser main role provisioned: %v", err)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, other); n != 0 {
+		t.Errorf("the refused provisioning created the role anyway")
+	}
+}
+
+// TestTheProductionExecutorRunsEveryLayer — an INVARIANT GUARD, labelled as one: the battery shows
+// production refuses every escape, but because the layers overlap (defence in depth), a production
+// constructor that silently dropped ONE executor layer still refuses every row — measured: with
+// `readOnly` or `rollback` off in `allGuards`, the battery stayed green. So the set is pinned here as a
+// literal, read off the querier [pgstore.OpenLogQuery] returns.
+func TestTheProductionExecutorRunsEveryLayer(t *testing.T) {
+	r := newSQLRig(t)
+	q, err := pgstore.OpenLogQuery(context.Background(), r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	want := pgstore.LogQueryGuardsForTest{Wrap: true, Prepared: true, ReadOnly: true, Rollback: true, Timeout: true}
+	if got := q.GuardsForTest(); got != want {
+		t.Errorf("the production executor runs %+v, want every layer %+v", got, want)
+	}
+}

@@ -251,6 +251,9 @@ type Store struct {
 	policy    Policy
 	// index is the L2 search index, nil where there is none ([Store.WithIndex]).
 	index Index
+	// querier runs the L2 SQL route as the dedicated query role, nil where there is none
+	// ([Store.WithQuerier], `logquery.go`).
+	querier Querier
 }
 
 // NewStore is the read side over `a`, whose write trailers are in the store at `storeRoot`. A nil
