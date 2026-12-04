@@ -232,5 +232,5 @@ class TestTheFlakeListsAreTheLedger:
     def test_the_ledger_is_not_vacuous(self):
         """The positive control on both projections, spelled by hand: a truncated ledger
         would otherwise agree with an equally truncated heredoc."""
-        assert len(ledger_verbs()) == 26  # +refs, +parse, +fold (#326)
+        assert len(ledger_verbs()) == 27  # +refs, +parse, +fold (#326), +hostid (#333)
         assert len(ledger_route_names()) == 19

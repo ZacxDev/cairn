@@ -167,6 +167,10 @@ func Verbs() []Verb {
 		// not an entry's, so no consumer keeps a copy of the fold.
 		{Name: "fold", Ledger: LedgerNone, Help: "the reader's ref fold of each string in a JSON array (--file FILE, or - for stdin): its ref and its path components' refs; offline, --json only",
 			Flags: []string{"--file", "--json"}, Run: Fold},
+		// `hostid` (Phase 5): `internal/hostid`'s answer to "which machine am I" — the label, what
+		// decided it, the machine id and their join — so no consumer keeps a copy of the precedence.
+		{Name: "hostid", Ledger: LedgerNone, Help: "which machine this is: the host identity every `host:` line prints, its label and the source that decided it (env var or hostname); --json adds the full machine id",
+			Flags: []string{"--json"}, Run: HostID},
 		{Name: "associate", Ledger: LedgerResolved, Help: "which entries of the scope a list of repo-relative paths names (--paths-from FILE, or - for stdin)",
 			Flags: []string{"--scope", "--repo", "--no-sync", "--paths-from", "--min-paths", "--json"}, Run: Associate},
 		// 🔴 GO-ONLY, DECLARED: scope mail's four verbs (S3 of the scope-mail plan, decision 8) —

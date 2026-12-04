@@ -111,6 +111,7 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 			}
 			return probe{"offline", []string{"fold", "--json", "--file", p}, "", nil}
 		},
+		"hostid": func(string) probe { return probe{"offline", []string{"hostid"}, "", nil} },
 		"associate": func(home string) probe {
 			p := filepath.Join(home, "paths.txt")
 			if err := os.WriteFile(p, []byte("internal/widget/main.go\n"), 0o644); err != nil {
@@ -126,7 +127,8 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 	}{{"arcs", probe{"arc", []string{"arcs", "--check", "--scope", "alpha-notes"}, "", nil}},
 		// The machine-readable forms read exactly what their text forms read.
 		{"recall", probe{"offline", []string{"recall", "--no-sync", "--scope", "beta-notes", "--json"}, "beta-notes", nil}},
-		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}}}
+		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}},
+		{"hostid", probe{"offline", []string{"hostid", "--json"}, "", nil}}}
 
 	const session = "ses-ledger-class"
 	run := func(t *testing.T, verb string, class LedgerClass, p probe, home string) {

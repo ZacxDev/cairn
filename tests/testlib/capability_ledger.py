@@ -339,6 +339,18 @@ LEDGER: tuple[Capability, ...] = (
         note="`--file PATH|-` (a JSON array of strings), `--json` (required): each string's "
              "`NormalizeRef` and `PathRefs`",
     ),
+    # Phase 5: `internal/hostid`'s "which machine am I" — the label, what decided it, the machine id
+    # and their join — so no consumer keeps a copy of the CAIRN_HOST/ASIB_HOST/ACTIVITY_HOST rule.
+    Capability(
+        name="hostid",
+        effect=READS,
+        cli="hostid",
+        route=None,
+        no_route_because="its subject is THIS machine's environment and machine id; the pod "
+                         "cannot observe either",
+        note="`--json` (the versioned `hostid` document: host, label, label_source, label_env, "
+             "machine_id)",
+    ),
     Capability(
         name="cache-validate",
         effect=READS,
