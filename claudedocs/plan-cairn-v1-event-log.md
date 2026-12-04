@@ -470,37 +470,47 @@ a grader whose noise is below the margin it gates.
 ### 6.2 Phase 2 — built; the battery is met, the eval is not run
 
 **The guarantee, as implemented** (`internal/pgstore/logquery.go`; `internal/transcript/README.md`, "The L2 SQL
-route"). `cairn log query` runs ONE statement on a connection that logs in as a dedicated role. `cairn-ui`
-provisions that role itself, through its own superuser connection, whenever `$CAIRN_UI_LOG_QUERY_DSN` is set
-(not a numbered migration: roles are cluster-wide, the password is a secret, and the REVOKEs below need a
-superuser — the main role is one in the reference deployment, checked live), then logs in as it and refuses
-to start unless the role verifies. The role:
+route"). `cairn log query` runs ONE statement as a dedicated role on a **read-only physical standby** (operator
+decision on #328). The role:
 
-- holds SELECT on two views and nothing else outside the system catalogs;
+- holds SELECT on two views and nothing else outside the catalogs;
 - is a member of no role and has no CREATE or TEMP;
-- cannot execute `set_config`, the advisory-lock family, `pg_notify`, the two backend-signal functions or the
-  `query_to_xml` family (revoked from PUBLIC in that database);
+- cannot execute `set_config`, the advisory locks, `pg_notify`, the backend-signal functions or the SPI functions
+  (`*_to_xml*`, `ts_stat`, `ts_rewrite`);
 - defaults to read-only, 5 s and a 256 MB temp-file limit.
 
-The views are security barriers filtered to the ONE owner the role is bound to (`current_user` →
-`-worker-owner`). The statement runs as a subquery, through one Parse, in `BEGIN READ ONLY` with `SET LOCAL`
-timeouts, always rolled back, on a connection opened for it and closed after. It is capped at 1,000 rows and
-1 MiB, and a shared instance never serves it (`cairn-ui` refuses to start with the DSN there).
+The views are security barriers whose definitions filter on the one owner as a literal. The statement runs as a
+subquery through one Parse, in `BEGIN READ ONLY`, always rolled back, on a connection per request. It is capped
+at 1,000 rows and 1 MiB.
+
+Provisioning is a one-shot operator mode against the PRIMARY (`cairn-ui -provision-log-query-role`). It is not a
+migration, for three reasons: roles are cluster-wide, the password is a secret, and the PUBLIC REVOKEs need a
+superuser. It grants the revoked functions back to the main role, so `cairn-ui` never needs to be one. At startup
+`cairn-ui` only verifies, and it refuses a query connection on its own server unless
+`-log-query-allow-shared-primary`.
+
+🔴 **Any SQL-verb failure disables only the verb**: a 503 with the reason, a loud line per state change, and a
+backoff re-verify. Only an unparseable DSN refuses to start.
+
+🔴 **Memory is not bounded by any layer**: isolation confines the blast radius to the standby, and the standby's
+limit is the operator's sizing decision.
 
 **Why the view is search's guarantee here and only here:** aggregates name no session, so there is nothing for
 `Store.View` to re-check. Under the single-user policy `View` admits every credential of the uploader for every
-session the archive holds, so the owner filter IS the verdict, save a deletion in flight. On a shared instance
-it would over-serve a narrowed credential (owner-only sessions), could not express the scope arm, and would need
-a per-request setting, which is `set_config`'s hole.
+session the archive holds, so the owner filter IS the verdict, save a deletion in flight. On a shared instance it
+would over-serve a narrowed credential (owner-only sessions) and could not express the scope arm.
 
-**Exit criterion, battery half — met in the Postgres tier:** 31 escapes, each refused by the production
-executor and reached by a weakened one (a superuser twin, or §3.3's service-login-plus-`SET ROLE`). Each of
-the layers a row names refuses it alone: 65 single-layer refusals, the layer set measured rather than
-assumed. `LOCK` is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
+**Exit criterion, battery half — met in the Postgres tier:** 33 escapes, each refused by the production executor
+over the role as the operator mode provisions it, and reached by a weakened one (a superuser twin, or §3.3's
+service-login-plus-`SET ROLE`). Each of the layers a row names refuses it alone (67 single-layer refusals). `LOCK`
+is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
 
-**Exit criterion, eval half — NOT measured.** The eval was not run for this phase. The `l2` and `both` arms
-(`tests/memeval/arms.py`) do not offer `query` yet, so a run today measures Phase 1's surface. Measuring this
-needs `query` added to those arms' verbs and tool text, then a run beside §6.1's.
+**Exit criterion, eval half (R9) — OPEN, not measured.** The eval was not run for this phase. The `l2` and `both`
+arms (`tests/memeval/arms.py`) do not offer `query`, so a run today measures Phase 1's surface. Closing it needs
+`query` in those arms' verbs and tool text, and a run beside §6.1's.
+
+**Open from the #328 sandbox audit:** finding 🟢 7, recorded as open by the coordinator. Its text was not in this
+branch's context; it is in the audit report.
 
 ## 7. Open questions for the operator
 

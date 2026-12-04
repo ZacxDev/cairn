@@ -344,6 +344,16 @@ func main() {
 		"PostgreSQL connection string for the DEDICATED, SELECT-only role the L2 SQL route (`cairn log query`) runs "+
 			"as; provisioned on start through -db-dsn (which must be a superuser). NO DEFAULT: unset, there is no SQL "+
 			"route. Single-user instances only (prefer $"+EnvUILogQueryDSN+": a flag value is in argv)")
+	provisionLogQueryMode := flag.Bool(flagProvisionLogQuery, false,
+		"ONE-SHOT OPERATOR MODE: create or repair the query role named by $"+EnvUILogQueryDSN+" (its user and password) and "+
+			"its two views for -"+flagWorkerOwner+", through -db-dsn as a SUPERUSER connection to the PRIMARY, then exit. "+
+			"A physical standby receives the result by replication")
+	logQueryMainRole := flag.String(flagLogQueryMainRole, "",
+		"with -"+flagProvisionLogQuery+": the role cairn-ui runs as, granted back every function provisioning revokes "+
+			"from PUBLIC (default: the -db-dsn connection's own user)")
+	logQueryAllowShared := flag.Bool(flagLogQueryAllowShared, false,
+		"accept a $"+EnvUILogQueryDSN+" that reaches the SAME server as -db-dsn. Without it that refuses to start: a "+
+			"statement's memory is bounded by nothing, so the SQL route belongs on an isolated standby")
 	dbDSN := flag.String("db-dsn", dsnDefault,
 		"PostgreSQL connection string for the session and invite tables; without one, sessions live in "+
 			"-session-file and no invitation can be held (prefer $"+EnvUIDatabase+": a flag value is in argv)")
@@ -393,6 +403,18 @@ func main() {
 	if logQueryErr != nil {
 		fmt.Fprintln(os.Stderr, "cairn-ui: "+logQueryErr.Error())
 		os.Exit(exitConfig)
+	}
+	// 🔴 THE PROVISIONING MODE runs here and exits: it needs no journal, no store and no listener.
+	if *provisionLogQueryMode {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*dbConnectTimeout)
+		err := provisionLogQuery(ctx, os.Stdout, *dbDSN, *logQueryDSN, *workerOwner, *logQueryMainRole)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "cairn-ui: -"+flagProvisionLogQuery+": "+err.Error()+". Nothing was provisioned "+
+				"unless this says otherwise; the connection strings are deliberately not echoed")
+			os.Exit(exitConfig)
+		}
+		os.Exit(0)
 	}
 	// 🔴 THE CLIENT LISTENER'S FLAG IS JUDGED HERE, BEFORE ANYTHING IS OPENED: what it needs (a journal,
 	// a database, an allowlist for a reachable bind) is all on the command line and in the
@@ -885,21 +907,20 @@ func main() {
 		transcriptReads, clause = transcriptReadSide(transcripts, *store, workerFlags.singleUser, logIndex)
 		workerModeLine += clause
 	}
-	// 🔴 THE L2 SQL ROUTE (Phase 2 of the v1 event-log plan): only with a query-role DSN, only on a
-	// single-user instance, and only once the role is provisioned and VERIFIED — every other case with a
-	// DSN refuses to start (`logquery.go`).
-	{
-		ctx, cancel := context.WithTimeout(context.Background(), dbConnectTimeout)
-		querier, clause, err := openLogQuery(ctx, *logQueryDSN, pgDB, transcriptReads, workerConf.owner)
-		cancel()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error()+". Refusing to start; the connection string is deliberately not echoed")
-			os.Exit(exitConfig)
-		}
-		if querier != nil {
-			transcriptReads = transcriptReads.WithQuerier(querier)
-			workerModeLine += clause
-		}
+	// 🔴 THE L2 SQL ROUTE (Phase 2 of the v1 event-log plan): with a query-role DSN on a single-user
+	// instance it is a GATE that verifies the role in the background and serves only once it does; any
+	// failure disables the SQL verb, never this surface. Only a DSN that cannot parse refuses to start
+	// (`logquery.go`).
+	logQueryLog := func(line string) { fmt.Fprintln(os.Stderr, "cairn-ui: "+line) }
+	logQuery, logQueryClause, err := logQuerySetup(*logQueryDSN, pgDB, transcriptReads, workerConf.owner,
+		*logQueryAllowShared, logQueryLog)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cairn-ui: "+err.Error()+". Refusing to start; the connection string is deliberately not echoed")
+		os.Exit(exitConfig)
+	}
+	workerModeLine += logQueryClause
+	if logQuery != nil {
+		transcriptReads = transcriptReads.WithQuerier(logQuery)
 	}
 
 	clientAPIModeLine := "client API off (no -" + flagClientAPIAddr + ")"
@@ -1186,6 +1207,9 @@ func main() {
 	// throughout, and an upload to a root waits on it for one bounded batch at most.
 	if logIndexer != nil && transcriptReads.LogEnabled() {
 		go logIndexer.Run(ctx, transcriptReads)
+	}
+	if logQuery != nil {
+		go logQuery.run(ctx)
 	}
 	if clientAPIServer != nil {
 		go func() {

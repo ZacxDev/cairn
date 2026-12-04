@@ -190,11 +190,19 @@ DECLARED_TESTS = {
         "TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt",
         "TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing",
         "TestTheProductionExecutorRunsEveryLayer",
+        # The isolation round (operator decision on #328): the operator mode's idempotence and old-role
+        # cleanup, the main role's grant-back (D2), the server identity, and a check that writes nothing.
+        "TestProvisioningIsIdempotentAndDropsTheRolesItCreatedUnderOtherNames",
+        "TestTheMainRoleKeepsEveryRevokedFunction",
+        "TestTheServerIdentityTellsTheSameServerApart",
+        "TestVerificationWritesNothing",
     },
     "internal/pgstore/export_logquery_pgtest_test.go": set(),
     "cmd/cairn-ui/logquery_pgtest_test.go": {
-        "TestTheBinaryServesSQLOnlyThroughItsProvisionedRole",
-        "TestTheBinaryRefusesAQueryRoleOnAnInstanceWithoutSearch",
+        "TestTheProvisioningModeIsIdempotentAndDropsItsOldRoles",
+        "TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned",
+        "TestASharedServerOrADownStandbyIsA503NotAnOutage",
+        "TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",

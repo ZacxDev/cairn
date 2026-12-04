@@ -34,3 +34,22 @@ func TestTheQueryDSNsCredentialsAreReadInBothSpellings(t *testing.T) {
 		t.Error("an unterminated quote parsed")
 	}
 }
+
+// TestSameIsTheIdentityPair — the isolation check's predicate: one server is the same `system_identifier`
+// AND recovery state; a PHYSICAL STANDBY shares the primary's identifier and differs in recovery, so it is
+// NOT the same server; another cluster differs in the identifier.
+func TestSameIsTheIdentityPair(t *testing.T) {
+	primary := pgstore.ServerIdentity{SystemID: "7300000000000000001", InRecovery: false}
+	for _, tc := range []struct {
+		other pgstore.ServerIdentity
+		same  bool
+	}{
+		{primary, true},
+		{pgstore.ServerIdentity{SystemID: primary.SystemID, InRecovery: true}, false},
+		{pgstore.ServerIdentity{SystemID: "7300000000000000002", InRecovery: false}, false},
+	} {
+		if got := primary.Same(tc.other); got != tc.same {
+			t.Errorf("Same(%+v) = %v, want %v", tc.other, got, tc.same)
+		}
+	}
+}

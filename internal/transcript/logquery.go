@@ -72,7 +72,8 @@ type Querier interface {
 	// Owner is the uploader key (`<kind>:<id>`) the role's views are bound to.
 	Owner() string
 	// Query runs `sql` and answers at most `maxRows` rows and `maxBytes` bytes of row JSON. A
-	// statement the database or the executor refused is a [*QueryRefusal].
+	// statement the database or the executor refused is a [*QueryRefusal]; a querier that cannot run
+	// anything right now answers [*QueryUnavailable].
 	Query(ctx context.Context, sql string, maxRows, maxBytes int) (QueryAnswer, error)
 }
 
@@ -99,6 +100,18 @@ func (e *QueryRefusal) Error() string {
 	}
 	return e.Code + ": " + e.Message
 }
+
+// QueryUnavailable is a querier that cannot run statements RIGHT NOW — its database is unreachable, its
+// role does not verify, or its server is not isolated — answered as a 503 carrying the reason, never as a
+// 500 and never as the route's absence: the route exists, the database behind it is down.
+type QueryUnavailable struct {
+	Reason string
+}
+
+func (e *QueryUnavailable) Error() string { return "the SQL route is unavailable: " + e.Reason }
+
+// ErrorSQLUnavailable is the 503 body's `error`.
+const ErrorSQLUnavailable = "sql-unavailable"
 
 // WithQuerier is a copy of `s` that answers the SQL route through `q`. Nil stays nil.
 func (s *Store) WithQuerier(q Querier) *Store {
@@ -159,7 +172,11 @@ func (s *Store) AnswerQuery(ctx context.Context, viewer Viewer, q url.Values) (i
 	defer cancel()
 	ans, err := s.querier.Query(ctx, stmt, rows, MaxQueryAnswerBytes)
 	var refused *QueryRefusal
+	var unavailable *QueryUnavailable
 	switch {
+	case errors.As(err, &unavailable):
+		return http.StatusServiceUnavailable, append(marshal(map[string]string{"error": ErrorSQLUnavailable,
+			"reason": unavailable.Reason}), '\n'), nil
 	case errors.As(err, &refused):
 		return http.StatusBadRequest, append(marshal(map[string]string{"error": "bad-request",
 			"detail": transcriptwire.ParamSQL + ": " + refused.Error()}), '\n'), nil

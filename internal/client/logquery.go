@@ -24,8 +24,8 @@ import (
 // a consumer branches on `schema` rather than on this client's rendering.
 //
 // Exits are `log`'s: 0 served; 2 usage, and a statement the database refused (the 400 carries its
-// SQLSTATE); 3 nothing was read (unreachable, the credential refused, an instance without the route, or a
-// credential that is not the instance owner's); 5 any other answer.
+// SQLSTATE); 3 nothing was read (unreachable, the credential refused, an instance without the route, a
+// credential that is not the instance owner's, or the route UNAVAILABLE — its 503); 5 any other answer.
 
 // logQueryCellChars bounds one printed cell of the table.
 const logQueryCellChars = 60
@@ -119,6 +119,16 @@ func logQueryAnswer(env Env, cfg UIConfig, a memoAnswer, asJSON bool, alias stri
 			fmt.Fprintf(env.Stderr, "cairn: log query: the listener refused the request%s\n", oneLineSuffix(a.body))
 		}
 		return ExitUsage
+	case a.status == http.StatusServiceUnavailable:
+		var down struct {
+			Error  string `json:"error"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(a.body, &down) == nil && down.Error == "sql-unavailable" {
+			fmt.Fprintf(env.Stderr, "🔴 cairn: log query: nothing was read — the SQL route on %s is UNAVAILABLE right now "+
+				"(it re-checks by itself; search still works): %s\n", cfg.URL, down.Reason)
+			return ExitUnreachableNoCache
+		}
 	case a.status == http.StatusUnauthorized:
 		fmt.Fprintf(env.Stderr, "🔴 cairn: log query: nothing was read — %s refused the credential in %s (HTTP 401; or this "+
 			"host is locked out by earlier failures, up to 15 min)\n", cfg.URL, EnvUIToken)

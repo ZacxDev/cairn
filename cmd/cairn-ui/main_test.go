@@ -466,6 +466,9 @@ const reexecEnv = "CAIRN_UI_TEST_REEXEC_AS_MAIN"
 // testRefreshEnv lets a re-exec'd child run its refresh loop fast enough to assert on.
 const testRefreshEnv = "CAIRN_UI_TEST_REFRESH_INTERVAL"
 
+// testLogQueryRetryEnv lets a re-exec'd child re-verify the SQL route's role fast enough to assert on.
+const testLogQueryRetryEnv = "CAIRN_UI_TEST_LOG_QUERY_RETRY"
+
 // TestMain exists for ONE case, and it is here rather than in that case because Go allows
 // exactly one per package.
 //
@@ -494,6 +497,15 @@ func TestMain(m *testing.M) {
 				os.Exit(2)
 			}
 			refreshInterval = interval
+		}
+		// The SQL gate's re-verification backoff, shortened the same way and refused the same way.
+		if raw, set := os.LookupEnv(testLogQueryRetryEnv); set {
+			interval, err := time.ParseDuration(raw)
+			if err != nil || interval <= 0 {
+				fmt.Fprintf(os.Stderr, "cairn-ui test child: %s must be a positive duration, got %q\n", testLogQueryRetryEnv, raw)
+				os.Exit(2)
+			}
+			logQueryRetryInitial, logQueryRetryCap = interval, interval
 		}
 		// ⚠ `flag.CommandLine` IS **NOT** CLEAN HERE, AND THE COMMENT THAT SAID IT WAS —
 		// "`testing.Init` has not run, so it holds only `main`'s flags" — WAS MEASURED

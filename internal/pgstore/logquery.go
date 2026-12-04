@@ -23,47 +23,71 @@ import (
 // anything this file parses; the executor's own layers (below) are defence in depth, and the escape
 // battery in `logquery_pgtest_test.go` measures which layer refuses which escape.
 //
+// 🔴 ISOLATION (operator decision on #328): the query connection is meant to reach a READ-ONLY PHYSICAL
+// STANDBY of the main database, not the primary. The role, its views and its grants are created ON THE
+// PRIMARY by an operator mode ([ProvisionLogQueryRole], `cairn-ui -provision-log-query-role`) and arrive
+// on the standby by replication; at startup `cairn-ui` only VERIFIES the role ([VerifyLogQueryRole],
+// which writes nothing) and refuses a query connection that reaches the SAME server as its main one
+// ([ServerIdentity]) unless told otherwise.
+//
 // 🔴 THE GUARANTEE, AS IMPLEMENTED. A statement run here:
 //   - reads rows of the two views [LogSessionsView] and [LogUnitsView] and nothing else outside the
 //     system catalogs — the role holds SELECT on those two views, USAGE on their schema, and no other
 //     table, sequence, column or schema privilege ([VerifyLogQueryRole] refuses to enable the route
 //     otherwise, so a later stray GRANT disables the verb rather than widening it);
-//   - sees only rows of sessions uploaded by the ONE owner the role is bound to: each view filters on
-//     `transcript_query_roles`, keyed on `current_user`, and is a SECURITY BARRIER, so no expression of
-//     the caller's that is not leakproof is evaluated on a row the filter rejects;
+//   - sees only rows of sessions uploaded by the ONE owner the views were provisioned for: the owner is a
+//     LITERAL in each view's definition, and each view is a SECURITY BARRIER, so no expression of the
+//     caller's that is not leakproof is evaluated on a row the filter rejects;
 //   - cannot change who it is or what it may do: the role is a member of no role, is not a superuser,
-//     cannot create anything (no CREATE on the database or any schema, no TEMP), and `set_config`,
-//     the advisory-lock family, `pg_notify`, the two backend-signalling functions and the five
-//     dynamic-SQL XML functions are not executable by it ([logQueryDeniedFunctions]);
+//     cannot create anything (no CREATE on the database or any schema, no TEMP), and cannot execute the
+//     functions on [logQueryDeniedFunctions] (`set_config`, the advisory-lock family, `pg_notify`, the
+//     two backend-signalling functions, and the XML, `ts_stat` and `ts_rewrite` functions that run a
+//     query string or a table scan through SPI — the ones known, not a proven-complete set);
 //   - runs in a READ ONLY transaction that is always ROLLED BACK, under `statement_timeout`
 //     ([LogQueryStatementTimeout]), `work_mem` and a role-level `temp_file_limit`, on a connection
 //     opened for this request and closed after it — so no setting, lock, `LISTEN` or temp object
 //     survives the request;
-//   - is a subquery of the executor's own SELECT, sent through the extended protocol (one Parse), so a
-//     second statement, a utility statement and a data-modifying CTE are syntax errors;
+//   - is a subquery of the executor's own SELECT, sent through the extended protocol (one Parse): a
+//     second statement and a utility statement are syntax errors (42601), and a data-modifying CTE is
+//     refused by the parser as not allowed below the top level (0A000);
 //   - answers at most `maxRows` rows and `maxBytes` bytes of row JSON, both cut by the statement itself.
 //
+// 🔴 MEMORY IS NOT BOUNDED. No layer here bounds a single statement's MEMORY: `work_mem` bounds a sort or
+// a hash, not a value — `SELECT repeat('x', 9e8), repeat('y', 9e8)` was measured driving one backend to
+// 6 GiB and running 7.36 s past the 5 s timeout. ISOLATION ON A STANDBY CONFINES THE BLAST RADIUS TO THE
+// STANDBY: an OOM there restarts the replica, never the main database. The standby's memory limit is the
+// operator's sizing decision, not a property of this code.
+//
 // ⚠ WHAT IT DOES NOT CLAIM. The role can read the system catalogs PUBLIC can read: table and column
-// NAMES, function definitions, settings, and per-table statistics such as `pg_class.reltuples` — on a
-// single-user instance those describe the owner's own data. `pg_stats` is filtered to tables the role
-// can SELECT (none of the base tables), and `pg_statistic`/`pg_authid` are refused. It can call the
-// volatile catalog functions not on the deny list (`pg_sleep` among them — the timeout is what bounds
-// it). Narrowing the catalog further needs per-object REVOKEs from PUBLIC that affect every role in
-// the database, and is not done. And full-text matching through a view cannot use the text index
-// (`@@` is not leakproof, so the barrier evaluates it after the owner filter): SQL is for structure
-// and aggregates; `cairn log search` is the text search.
+// NAMES, function definitions (the owner literal in the views among them), settings, and per-table
+// statistics such as `pg_class.reltuples` — on a single-user instance those describe the owner's own
+// data. `pg_stats` is filtered to tables the role can SELECT (none of the base tables), and
+// `pg_statistic`/`pg_authid` are refused. It can call the volatile catalog functions not on the deny
+// list (`pg_sleep` among them — the timeout is what bounds it). And full-text matching through a view
+// cannot use the text index (`@@` is not leakproof, so the barrier evaluates it after the owner filter):
+// SQL is for structure and aggregates; `cairn log search` is the text search.
 
-// The two views the query role may read, and the table binding each role to its owner.
+// The two views the query role may read.
+//
+// 🔴 THEY DEPEND ON `transcript_sessions`/`transcript_units` COLUMNS (migration 4): a migration that drops
+// or retypes one of those columns fails while the views exist. Drop them first
+// (`DROP VIEW IF EXISTS log_units, log_sessions`) and re-run the provisioning mode after, which drops and
+// recreates them every time.
 const (
 	LogSessionsView = "log_sessions"
 	LogUnitsView    = "log_units"
-	logQueryRoles   = "transcript_query_roles"
 )
+
+// logQueryRoleComment marks a role [ProvisionLogQueryRole] created, so a later run under another name can
+// find and drop it. It is followed by the DATABASE's name: roles and their comments are CLUSTER-wide, so a
+// mark without it let a run for one database drop the query role of another database on the same cluster
+// — measured, when two databases provisioned at once in the Postgres tier (2BP01 on the drop).
+const logQueryRoleComment = "cairn log-query role (cairn-ui -provision-log-query-role) for database "
 
 // The query route's bounds inside the database.
 const (
 	// LogQueryStatementTimeout bounds one statement (§3.3 proposes 5 s). Set per transaction AND as
-	// the role's default, so the role layer alone still bounds a statement.
+	// the role's default, so the role layer alone still bounds a statement's TIME — never its memory.
 	LogQueryStatementTimeout = 5 * time.Second
 	logQueryWorkMem          = "32MB"
 	// logQueryTempFileLimit is the role's `temp_file_limit`. A superuser-only setting, so it is set ON
@@ -89,8 +113,17 @@ var logQueryTimeout = LogQueryStatementTimeout
 //     migration lock among them;
 //   - `pg_notify` queues a notification;
 //   - `pg_terminate_backend` and `pg_cancel_backend` signal other backends of the same role;
-//   - `query_to_xml` and its siblings run a query STRING through SPI — a second statement the
-//     subquery wrapper never parsed.
+//   - `query_to_xml`, `cursor_to_xml`, `ts_stat`, `ts_rewrite` and the `table_/schema_/database_to_xml`
+//     families run a query STRING, or a scan of a named relation, through SPI — a second statement the
+//     subquery wrapper never parsed. ⚠ The list is the #328 audit's plus the rest of the `*_to_xml*`
+//     family; it was NOT derived from Postgres's C source, so "every SPI-running function" is not
+//     claimed — the role's privileges, not this list, are what stop such a query reading a base table.
+//
+// 🔴 WHY FROM PUBLIC AND NOT FROM THE ROLE: a role-level REVOKE does nothing while PUBLIC holds the grant,
+// and there is no per-role "deny". So the revocation is database-wide, and [ProvisionLogQueryRole] GRANTS
+// every one of these back to the MAIN role explicitly — `cairn-ui` never depends on being a superuser to
+// call them. Another non-superuser role in the database does lose them; the reversal recipe is on
+// [ProvisionLogQueryRole].
 //
 // 🔴 A CLOSED LIST, AND [VerifyLogQueryRole] FAILS WHEN ANY NAME HERE RESOLVES TO NO FUNCTION, so a typo
 // cannot read as "not executable".
@@ -103,6 +136,10 @@ var logQueryDeniedFunctions = []string{
 	"pg_notify",
 	"pg_terminate_backend", "pg_cancel_backend",
 	"query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema", "cursor_to_xml", "cursor_to_xmlschema",
+	"table_to_xml", "table_to_xml_and_xmlschema", "table_to_xmlschema",
+	"schema_to_xml", "schema_to_xml_and_xmlschema", "schema_to_xmlschema",
+	"database_to_xml", "database_to_xml_and_xmlschema", "database_to_xmlschema",
+	"ts_stat", "ts_rewrite",
 	"pg_logical_emit_message",
 }
 
@@ -110,30 +147,23 @@ var logQueryDeniedFunctions = []string{
 var logQuerySensitiveCatalogs = []string{"pg_authid", "pg_statistic", "pg_statistic_ext_data", "pg_user_mapping",
 	"pg_largeobject"}
 
-// logQueryViewSQL is the two views and the binding table, created by [ProvisionLogQueryRole].
-//
-// 🔴 `current_user` IN A VIEW IS THE INVOKER, NOT THE VIEW'S OWNER: a view checks the underlying tables'
-// privileges as its owner, but evaluates `current_user` in the caller's session. The binding is keyed on
-// it, and the role cannot change it (see the package comment above).
+// logQueryViewFormats are the two views, as `format()` strings taking the owner as `%1$L` — a LITERAL in
+// the definition, so the views are the authority on whose rows they serve, and re-provisioning for
+// another owner rewrites them.
 //
 // 🔴 `security_barrier`: without it the planner may push a caller's predicate below the owner filter
 // and evaluate it — and raise its error, carrying a value — on another owner's row. The battery
 // carries the leak, and shows it on a view with the option removed.
-var logQueryViewSQL = []string{
-	`CREATE TABLE IF NOT EXISTS ` + logQueryRoles + ` (
-		role_name TEXT PRIMARY KEY,
-		owner     TEXT NOT NULL
-	)`,
-	`CREATE OR REPLACE VIEW ` + LogSessionsView + ` WITH (security_barrier = true) AS
+var logQueryViewFormats = []string{
+	`CREATE VIEW ` + LogSessionsView + ` WITH (security_barrier = true) AS
 		SELECT s.root AS session, s.host, s.runtime, s.cwd, s.first_prompt, s.first_at, s.last_at
 		FROM transcript_sessions s
-		WHERE s.owner = (SELECT r.owner FROM ` + logQueryRoles + ` r WHERE r.role_name = current_user::text)`,
-	`CREATE OR REPLACE VIEW ` + LogUnitsView + ` WITH (security_barrier = true) AS
+		WHERE s.owner = %1$L`,
+	`CREATE VIEW ` + LogUnitsView + ` WITH (security_barrier = true) AS
 		SELECT u.root AS session, u.stream, u.seq, u.unit, u.at, u.class, u.tool_name, u.call_id, u.text,
 		       u.text_bytes, u.tsv_en
 		FROM transcript_units u
-		WHERE u.root IN (SELECT s.root FROM transcript_sessions s
-		                 WHERE s.owner = (SELECT r.owner FROM ` + logQueryRoles + ` r WHERE r.role_name = current_user::text))`,
+		WHERE u.root IN (SELECT s.root FROM transcript_sessions s WHERE s.owner = %1$L)`,
 }
 
 // ErrLogQueryCredentials is a query DSN with no user or no password.
@@ -226,21 +256,44 @@ func parseKeyValueDSN(s string) (map[string]string, error) {
 	}
 }
 
-// ProvisionLogQueryRole creates or repairs the query role `role` — password `password`, bound to
-// `owner` — and the two views, in ONE transaction. Idempotent: every statement converges the role to
-// the same state, so a weakened role is put back.
+// LogQueryProvisioning is what [ProvisionLogQueryRole] makes.
+type LogQueryProvisioning struct {
+	// Role and Password are the query role's login (from the query DSN).
+	Role, Password string
+	// Owner is the ONE uploader key (`<kind>:<id>`) the views serve — `-worker-owner`.
+	Owner string
+	// MainRole is the role `cairn-ui` runs as, granted back every function revoked from PUBLIC. "" is
+	// the provisioning connection's own `session_user`.
+	MainRole string
+}
+
+// ProvisionLogQueryRole is the OPERATOR MODE's work (`cairn-ui -provision-log-query-role`), run against
+// the PRIMARY with an admin connection, in ONE transaction: it drops and recreates the two views for
+// `p.Owner`, creates or repairs the role, sets its role-level settings and grants, revokes TEMP and
+// [logQueryDeniedFunctions] from PUBLIC and grants those functions back to the main role, and drops every
+// role an earlier run created under ANOTHER name. Idempotent: every statement converges the database to
+// the same state, so a weakened role is put back. A physical standby receives all of it by replication.
 //
-// 🔴 IT NEEDS A SUPERUSER, AND THAT IS CHECKED RATHER THAN ASSUMED: `CREATE ROLE`, `REVOKE … FROM
-// PUBLIC` on `pg_catalog` functions (owned by the bootstrap superuser) and a role-level
-// `temp_file_limit` all require one. Run by a role without it, the transaction fails at the first
-// such statement and nothing is changed — `cmd/cairn-ui` then refuses to start, naming this.
+// 🔴 IT NEEDS A SUPERUSER, AND THAT IS CHECKED RATHER THAN ASSUMED: `CREATE ROLE`, `REVOKE … FROM PUBLIC`
+// on `pg_catalog` functions (owned by the bootstrap superuser) and a role-level `temp_file_limit` all
+// require one. Run by a role without it, nothing is changed. `cairn-ui` itself does NOT need to be one:
+// at runtime it only verifies, and the revoked functions are granted back to its role.
 //
-// ⚠ TWO OF ITS STATEMENTS CHANGE THE DATABASE FOR EVERY ROLE, NOT JUST THIS ONE: `TEMP` on the
-// database, and EXECUTE on [logQueryDeniedFunctions], are revoked from PUBLIC (PUBLIC's grant would
-// otherwise reach the role whatever is revoked from it directly). A superuser is unaffected; any other
-// non-superuser role in this database loses them.
-func ProvisionLogQueryRole(ctx context.Context, db *DB, role, password, owner string) error {
-	if role == "" || password == "" || owner == "" {
+// ⚠ TWO OF ITS STATEMENTS CHANGE THE DATABASE FOR EVERY ROLE: `TEMP` on the database, and EXECUTE on the
+// deny list, are revoked from PUBLIC (PUBLIC's grant would otherwise reach the query role whatever is
+// revoked from it directly). Any non-superuser role other than the main one loses them. REVERSAL, on the
+// primary, as a superuser:
+//
+//	DROP VIEW IF EXISTS log_units, log_sessions;
+//	DROP OWNED BY <role>; DROP ROLE <role>;
+//	GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;
+//	GRANT EXECUTE ON FUNCTION <each of logQueryDeniedFunctions, every overload> TO PUBLIC;
+//
+// (`SELECT format('GRANT EXECUTE ON FUNCTION %s TO PUBLIC', oid::regprocedure) FROM pg_proc WHERE
+// pronamespace = 'pg_catalog'::regnamespace AND proname = ANY(<the list>)` prints the last line's
+// statements.)
+func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) error {
+	if p.Role == "" || p.Password == "" || p.Owner == "" {
 		return errors.New("pgstore: provisioning the query role needs a role, a password and an owner")
 	}
 	tx, err := db.sql.BeginTx(ctx, nil)
@@ -262,89 +315,132 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, role, password, owner st
 		}
 		return exec(what, stmt)
 	}
-	var super bool
-	if err := tx.QueryRowContext(ctx, `SELECT rolsuper FROM pg_roles WHERE rolname = current_user`).Scan(&super); err != nil {
+	column := func(query string, args ...any) ([]string, error) {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				return nil, err
+			}
+			out = append(out, s)
+		}
+		return out, rows.Err()
+	}
+	var super, recovery bool
+	if err := tx.QueryRowContext(ctx, `SELECT rolsuper, pg_is_in_recovery() FROM pg_roles WHERE rolname = current_user`).Scan(&super, &recovery); err != nil {
 		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
 	}
-	if !super {
-		return errors.New("pgstore: provisioning the query role needs the main database role to be a SUPERUSER " +
-			"(CREATE ROLE, a role-level temp_file_limit, and REVOKE on pg_catalog functions); it is not, so nothing was changed")
+	if recovery {
+		return errors.New("pgstore: provisioning the query role: this server is a STANDBY (pg_is_in_recovery); run the " +
+			"provisioning mode against the PRIMARY — the standby receives the role by replication")
 	}
-	// After the superuser check, which is what reaches a refusal: provisioning revokes this very function
-	// from PUBLIC, so a non-superuser could not take it on a database provisioned before.
+	if !super {
+		return errors.New("pgstore: provisioning the query role needs a SUPERUSER connection (CREATE ROLE, a role-level " +
+			"temp_file_limit, and REVOKE on pg_catalog functions); this one is not, so nothing was changed")
+	}
+	// After the superuser check: provisioning revokes this very function from PUBLIC.
 	if err := exec("the lock", `SELECT pg_advisory_xact_lock($1)`, advisoryLockKey); err != nil {
 		return err
 	}
-	for i, stmt := range logQueryViewSQL {
-		if err := exec(fmt.Sprintf("view statement %d", i+1), stmt); err != nil {
+	mainRole := p.MainRole
+	if mainRole == "" {
+		if err := tx.QueryRowContext(ctx, `SELECT session_user`).Scan(&mainRole); err != nil {
+			return fmt.Errorf("pgstore: provisioning the query role: %w", err)
+		}
+	}
+	if mainRole == p.Role {
+		return errors.New("pgstore: provisioning the query role: the query role cannot be the main role")
+	}
+	// The views: DROPPED AND RECREATED every run, so a run for another owner rewrites them and a run after
+	// a migration that had to drop them puts them back. The binding table an earlier build of this route
+	// used is gone with them.
+	if err := exec("drop the views", `DROP VIEW IF EXISTS `+LogUnitsView+`, `+LogSessionsView); err != nil {
+		return err
+	}
+	if err := exec("drop the old binding table", `DROP TABLE IF EXISTS transcript_query_roles`); err != nil {
+		return err
+	}
+	for i, f := range logQueryViewFormats {
+		if err := execFormatted(fmt.Sprintf("view %d", i+1), quoteFormat(f)+`, $1::text`, p.Owner); err != nil {
+			return err
+		}
+	}
+	// Roles an earlier run created under another name: dropped, privileges first.
+	stale, err := column(`SELECT rolname FROM pg_roles WHERE rolname <> $1
+		AND shobj_description(oid, 'pg_authid') = $2 || current_database() ORDER BY 1`, p.Role, logQueryRoleComment)
+	if err != nil {
+		return fmt.Errorf("pgstore: provisioning the query role: the stale roles: %w", err)
+	}
+	for _, old := range stale {
+		if err := execFormatted("drop what "+old+" owns", `'DROP OWNED BY %I', $1::text`, old); err != nil {
+			return err
+		}
+		if err := execFormatted("drop the role "+old, `'DROP ROLE %I', $1::text`, old); err != nil {
 			return err
 		}
 	}
 	var exists bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, role).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)`, p.Role).Scan(&exists); err != nil {
 		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
 	}
 	if !exists {
-		if err := execFormatted("create the role", `'CREATE ROLE %I', $1::text`, role); err != nil {
+		if err := execFormatted("create the role", `'CREATE ROLE %I', $1::text`, p.Role); err != nil {
 			return err
 		}
 	}
 	if err := execFormatted("the role's attributes",
 		`'ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS CONNECTION LIMIT %s PASSWORD %L', $1::text, $2::int, $3::text`,
-		role, logQueryConnections, password); err != nil {
+		p.Role, logQueryConnections, p.Password); err != nil {
+		return err
+	}
+	if err := execFormatted("mark the role", `'COMMENT ON ROLE %I IS %L', $1::text, $2::text || current_database()`, p.Role, logQueryRoleComment); err != nil {
 		return err
 	}
 	// Every membership the role holds is dropped: a member of `pg_read_server_files`, or of the main
 	// role, could read files or `SET ROLE` its way out.
-	rows, err := tx.QueryContext(ctx, `SELECT format('REVOKE %I FROM %I', g.rolname, $1::text)
+	revokes, err := column(`SELECT format('REVOKE %I FROM %I', g.rolname, $1::text)
 		FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid JOIN pg_roles r ON r.oid = m.member
-		WHERE r.rolname = $1`, role)
+		WHERE r.rolname = $1`, p.Role)
 	if err != nil {
 		return fmt.Errorf("pgstore: provisioning the query role: its memberships: %w", err)
 	}
-	var revokes []string
-	for rows.Next() {
-		var s string
-		if err := rows.Scan(&s); err != nil {
-			rows.Close()
-			return err
-		}
-		revokes = append(revokes, s)
-	}
-	rows.Close()
 	for _, s := range revokes {
 		if err := exec("a membership", s); err != nil {
 			return err
 		}
 	}
-	settings := []struct{ name, value string }{
-		{"search_path", ""}, // filled below: the views' schema, and nothing else
+	var schema string
+	if err := tx.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
+		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
+	}
+	if err := execFormatted("reset the role's settings", `'ALTER ROLE %I RESET ALL', $1::text`, p.Role); err != nil {
+		return err
+	}
+	for _, s := range []struct{ name, value string }{
+		{"search_path", schema}, // the views' schema, and nothing else
 		{"default_transaction_read_only", "on"},
 		{"statement_timeout", fmt.Sprintf("%dms", LogQueryStatementTimeout.Milliseconds())},
 		{"temp_file_limit", logQueryTempFileLimit},
 		{"work_mem", logQueryWorkMem},
 		{"lock_timeout", logQueryLockTimeout},
 		{"idle_in_transaction_session_timeout", logQueryIdleTimeout},
-	}
-	if err := execFormatted("reset the role's settings", `'ALTER ROLE %I RESET ALL', $1::text`, role); err != nil {
-		return err
-	}
-	var schema string
-	if err := tx.QueryRowContext(ctx, `SELECT current_schema()`).Scan(&schema); err != nil {
-		return fmt.Errorf("pgstore: provisioning the query role: %w", err)
-	}
-	settings[0].value = schema
-	for _, s := range settings {
+	} {
 		f := `'ALTER ROLE %I SET %s = %L', $1::text, $2::text, $3::text`
 		if s.name == "search_path" {
 			f = `'ALTER ROLE %I SET %s = %I', $1::text, $2::text, $3::text`
 		}
-		if err := execFormatted("the role's "+s.name, f, role, s.name, s.value); err != nil {
+		if err := execFormatted("the role's "+s.name, f, p.Role, s.name, s.value); err != nil {
 			return err
 		}
 	}
 	for _, step := range []struct{ what, format string }{
 		{"TEMP on the database, from PUBLIC", `'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', current_database()`},
+		{"TEMP on the database, to the main role", `'GRANT TEMPORARY ON DATABASE %I TO %I', current_database(), $2::text`},
 		{"everything on the database", `'REVOKE ALL ON DATABASE %I FROM %I', current_database(), $1::text`},
 		{"CONNECT on the database", `'GRANT CONNECT ON DATABASE %I TO %I', current_database(), $1::text`},
 		{"CREATE on the views' schema, from PUBLIC", `'REVOKE CREATE ON SCHEMA %I FROM PUBLIC', current_schema()`},
@@ -355,52 +451,43 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, role, password, owner st
 		{"every function in the schema", `'REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM %I', current_schema(), $1::text`},
 		{"SELECT on the two views", `'GRANT SELECT ON %I, %I TO %I', '` + LogSessionsView + `', '` + LogUnitsView + `', $1::text`},
 	} {
-		args := []any{}
-		if strings.Contains(step.format, "$1") {
-			args = append(args, role)
-		}
-		if err := execFormatted(step.what, step.format, args...); err != nil {
+		if err := execFormatted(step.what, step.format+placeholderArgs(step.format), p.Role, mainRole); err != nil {
 			return err
 		}
 	}
-	fns, err := tx.QueryContext(ctx, `SELECT p.oid::regprocedure::text FROM pg_proc p
+	sigs, err := column(`SELECT p.oid::regprocedure::text FROM pg_proc p
 		WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = ANY($1) ORDER BY 1`, pq.Array(logQueryDeniedFunctions))
 	if err != nil {
 		return fmt.Errorf("pgstore: provisioning the query role: the denied functions: %w", err)
 	}
-	var sigs []string
-	for fns.Next() {
-		var s string
-		if err := fns.Scan(&s); err != nil {
-			fns.Close()
-			return err
-		}
-		sigs = append(sigs, s)
-	}
-	fns.Close()
 	for _, sig := range sigs {
-		// `sig` is `regprocedure`'s own rendering (`pg_catalog.set_config(text,text,boolean)`), read from
-		// the catalog; the role name goes through `%I`.
-		if err := execFormatted("EXECUTE on "+sig, `'REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I', $1::text, $2::text`, sig, role); err != nil {
+		// `sig` is `regprocedure`'s own rendering, read from the catalog; the role names go through `%I`.
+		if err := execFormatted("EXECUTE on "+sig, `'REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I', $1::text, $2::text`, sig, p.Role); err != nil {
 			return err
 		}
-	}
-	// Exactly ONE role is bound: a role provisioned under an earlier name stops seeing any row.
-	if err := exec("unbind other roles", `DELETE FROM `+logQueryRoles+` WHERE role_name <> $1`, role); err != nil {
-		return err
-	}
-	if err := exec("bind the role to its owner", `INSERT INTO `+logQueryRoles+` (role_name, owner) VALUES ($1, $2)
-		ON CONFLICT (role_name) DO UPDATE SET owner = EXCLUDED.owner`, role, owner); err != nil {
-		return err
+		if err := execFormatted("EXECUTE on "+sig+" for the main role", `'GRANT EXECUTE ON FUNCTION %s TO %I', $1::text, $2::text`, sig, mainRole); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
 
-// VerifyLogQueryRole checks, ON THE QUERY ROLE'S OWN CONNECTION, that the role is what provisioning made
-// it — and answers an error naming every clause that does not hold. [OpenLogQuery] refuses to serve
-// when it fails, so the guarantee in this file's header is CHECKED at startup rather than assumed of an
-// operator: a role somebody later widened disables the verb.
-func VerifyLogQueryRole(ctx context.Context, conn *sql.DB) error {
+// quoteFormat is `f` as a SQL string literal, for `format()`.
+func quoteFormat(f string) string { return "'" + strings.ReplaceAll(f, "'", "''") + "'" }
+
+// placeholderArgs is the tail every provisioning step's `format()` call ends with: both roles bound as
+// ($1 = the query role, $2 = the main role), so each step names the one it needs and `format()` ignores
+// the rest.
+func placeholderArgs(string) string { return `, $1::text, $2::text` }
+
+// VerifyLogQueryRole checks, ON THE QUERY ROLE'S OWN CONNECTION, that the role and its views are what
+// provisioning made them, for `owner` — and answers an error naming every clause that does not hold.
+// [OpenLogQuery] refuses to serve when it fails, so the guarantee in this file's header is CHECKED at
+// startup rather than assumed of an operator: a role somebody later widened disables the verb.
+//
+// 🔴 IT WRITES NOTHING, so it runs unchanged on a hot standby — where `pg_is_in_recovery()` is true and
+// every write is refused. Every clause is a catalog read or a privilege function.
+func VerifyLogQueryRole(ctx context.Context, conn *sql.DB, owner string) error {
 	var bad []string
 	check := func(clause, query string, args ...any) {
 		var ok bool
@@ -429,7 +516,7 @@ func VerifyLogQueryRole(ctx context.Context, conn *sql.DB) error {
 		             ELSE has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN')
 		                  OR has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES') END)`,
 		LogSessionsView, LogUnitsView)
-	check("only SELECT on the two views, in the role's own schema",
+	check("only SELECT on the two views, in the role's own schema, as security barriers",
 		`SELECT count(*) = 2 FROM pg_class c
 		 WHERE c.oid IN (to_regclass($1), to_regclass($2)) AND c.relkind = 'v'
 		   AND c.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
@@ -438,6 +525,12 @@ func VerifyLogQueryRole(ctx context.Context, conn *sql.DB) error {
 		   AND coalesce((SELECT bool_and(o.option_value = 'true') FROM pg_options_to_table(c.reloptions) o
 		                 WHERE o.option_name = 'security_barrier'), false)`,
 		LogSessionsView, LogUnitsView)
+	// 🔴 THE VIEWS ARE THE AUTHORITY on whose rows they serve, so the owner they were provisioned for is
+	// read out of their DEFINITIONS and compared with the one this process serves: a provisioning for
+	// another owner, or a view edited to filter on something else, disables the route.
+	check("both views filter on this instance's owner, as a literal",
+		`SELECT bool_and(strpos(pg_get_viewdef(to_regclass(v), false), 'owner = ' || quote_literal($1) || '::text') > 0)
+		 FROM unnest(ARRAY[$2, $3]::text[]) v`, owner, LogSessionsView, LogUnitsView)
 	check("none of the sensitive catalogs readable",
 		`SELECT NOT EXISTS (SELECT 1 FROM unnest($1::text[]) t WHERE has_table_privilege('pg_catalog.' || t, 'SELECT'))`,
 		pq.Array(logQuerySensitiveCatalogs))
@@ -459,6 +552,30 @@ func VerifyLogQueryRole(ctx context.Context, conn *sql.DB) error {
 		return fmt.Errorf("pgstore: the query role is not safe to serve — it does not hold: %s", strings.Join(bad, "; "))
 	}
 	return nil
+}
+
+// ServerIdentity is which Postgres server a connection reached: the cluster's `system_identifier` (shared
+// by a primary and its PHYSICAL standbys) and whether it is in recovery (a standby). Two connections with
+// the same pair reached the same server — or two standbys of one primary, which the main connection never
+// is.
+type ServerIdentity struct {
+	SystemID   string
+	InRecovery bool
+}
+
+// Same is whether `a` and `b` are the same server.
+func (a ServerIdentity) Same(b ServerIdentity) bool {
+	return a.SystemID == b.SystemID && a.InRecovery == b.InRecovery
+}
+
+// IdentityOf reads the server identity of `conn`. Both reads are PUBLIC on a default installation.
+func IdentityOf(ctx context.Context, conn *sql.DB) (ServerIdentity, error) {
+	var id ServerIdentity
+	if err := conn.QueryRowContext(ctx, `SELECT system_identifier::text, pg_is_in_recovery() FROM pg_control_system()`).
+		Scan(&id.SystemID, &id.InRecovery); err != nil {
+		return id, fmt.Errorf("pgstore: reading the server's identity: %w", err)
+	}
+	return id, nil
 }
 
 // LogQuerier runs the SQL route's statements as the query role. It satisfies [transcript.Querier].
@@ -508,15 +625,20 @@ func OpenLogQuery(ctx context.Context, dsn, owner string) (*LogQuerier, error) {
 		pool.Close()
 		return nil, fmt.Errorf("pgstore: the query role could not connect (the connection string is deliberately not echoed): %w", redact(err, dsn))
 	}
-	if err := VerifyLogQueryRole(ctx, pool); err != nil {
+	if err := VerifyLogQueryRole(ctx, pool, owner); err != nil {
 		pool.Close()
 		return nil, err
 	}
 	return &LogQuerier{db: pool, owner: owner, guards: allGuards}, nil
 }
 
-// Owner is the uploader key the role is bound to.
+// Owner is the uploader key the views were verified to serve.
 func (q *LogQuerier) Owner() string { return q.owner }
+
+// Identity is the server the query connection reaches.
+func (q *LogQuerier) Identity(ctx context.Context) (ServerIdentity, error) {
+	return IdentityOf(ctx, q.db)
+}
 
 // Close closes the pool.
 func (q *LogQuerier) Close() error { return q.db.Close() }

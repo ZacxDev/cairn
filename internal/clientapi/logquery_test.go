@@ -20,6 +20,7 @@ import (
 type stubQuerier struct {
 	owner           string
 	refuse          *transcript.QueryRefusal
+	unavailable     *transcript.QueryUnavailable
 	gotSQL          string
 	gotRows, gotCap int
 	truncated       string
@@ -30,6 +31,9 @@ func (q *stubQuerier) Query(_ context.Context, stmt string, maxRows, maxBytes in
 	q.gotSQL, q.gotRows, q.gotCap = stmt, maxRows, maxBytes
 	if q.refuse != nil {
 		return transcript.QueryAnswer{}, q.refuse
+	}
+	if q.unavailable != nil {
+		return transcript.QueryAnswer{}, q.unavailable
 	}
 	return transcript.QueryAnswer{
 		Columns:     []transcriptwire.LogQueryColumn{{Name: "tool_name", Type: "text"}, {Name: "n", Type: "int8"}},
@@ -134,6 +138,13 @@ func TestTheQueryRouteRefusesNamesItsCapsAndHasOneMiss(t *testing.T) {
 		!strings.Contains(got.body, `"truncated":{"by":"bytes","row_cap":100,"byte_cap":1048576,"returned":1}`) {
 		t.Errorf("a truncated answer: %+v", got)
 	}
+	q.truncated, q.refuse = "", nil
+	q.unavailable = &transcript.QueryUnavailable{Reason: "the standby is down"}
+	if got := r.do(http.MethodGet, queryPath+"?sql=SELECT+1", "", peerA, bearer(tokA)); got.status != http.StatusServiceUnavailable ||
+		got.body != `{"error":"sql-unavailable","reason":"the standby is down"}`+"\n" {
+		t.Errorf("an unavailable querier: %+v, want the 503 with its reason", got)
+	}
+	q.unavailable = nil
 	q.owner, q.gotSQL = "user:usr_capi_somebody_else", ""
 	miss := answer{http.StatusNotFound, clientapi.NotFoundBody, "application/json"}
 	if got := r.do(http.MethodGet, queryPath+"?sql=SELECT+1", "", peerA, bearer(tokA)); got != miss || q.gotSQL != "" {

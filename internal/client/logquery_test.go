@@ -17,12 +17,16 @@ import (
 
 type cliQuerier struct {
 	owner     string
+	down      string
 	refuse    *transcript.QueryRefusal
 	truncated string
 }
 
 func (q *cliQuerier) Owner() string { return q.owner }
 func (q *cliQuerier) Query(context.Context, string, int, int) (transcript.QueryAnswer, error) {
+	if q.down != "" {
+		return transcript.QueryAnswer{}, &transcript.QueryUnavailable{Reason: q.down}
+	}
 	if q.refuse != nil {
 		return transcript.QueryAnswer{}, q.refuse
 	}
@@ -98,7 +102,12 @@ func TestTheQueryActionsExitsAndRefusals(t *testing.T) {
 		stderr != "cairn: log query: refused — sql: 42501: permission denied for table sessions\n" {
 		t.Errorf("a refused statement: exit %d, stdout %q, stderr %q", code, out, stderr)
 	}
-	q.refuse, q.owner = nil, "user:usr_cli_somebody_else"
+	q.refuse, q.down = nil, "the standby is down"
+	if code, out, stderr := runCLI(t, "log", "query", "SELECT 1"); code != ExitUnreachableNoCache || out != "" ||
+		!strings.Contains(stderr, "UNAVAILABLE right now") || !strings.Contains(stderr, "the standby is down") {
+		t.Errorf("an unavailable route: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	q.down, q.owner = "", "user:usr_cli_somebody_else"
 	if code, _, stderr := runCLI(t, "log", "query", "SELECT 1"); code != ExitUnreachableNoCache || !strings.Contains(stderr, "not the instance owner's") {
 		t.Errorf("not the owner: exit %d, stderr %q", code, stderr)
 	}

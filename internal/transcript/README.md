@@ -204,47 +204,66 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 
 `claudedocs/plan-cairn-v1-event-log.md` §3.3, §6 Phase 2, §7 Q2. `cairn log query SQL [--limit N] [--json]` —
 `logquery.go` here (the gate, the parameters, the answer), `internal/pgstore/logquery.go` (the role, the views,
-the executor), `cmd/cairn-ui/logquery.go` (the wiring).
+the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healing gate).
 
-- **Single-user instances only, and only with a query role.** `/client/v1/log/query` exists only where the
-  search routes do AND `cairn-ui` was given `$CAIRN_UI_LOG_QUERY_DSN` (`Store.QueryEnabled`); elsewhere it is a
-  path that is no route. The DSN on an instance without search (multi-user — Q2) refuses to start.
-- **The role is provisioned by `cairn-ui`, not by a migration and not by hand.** On start it runs
-  `pgstore.ProvisionLogQueryRole` through its own (superuser) connection: the role (password from the DSN),
-  its two views, its owner binding (`-worker-owner`), its role settings, and the REVOKEs below — idempotently,
-  so a widened role is put back. It then logs in AS the role and refuses to serve unless
-  `pgstore.VerifyLogQueryRole` holds. A main role that is not a superuser is refused before anything changes.
-- **The guarantee, as implemented.** One statement, run as a role that: holds SELECT on `log_sessions` and
-  `log_units` and no other table, column, sequence or schema privilege; is a member of no role and no
-  superuser; has no CREATE or TEMP; cannot execute `set_config`, the advisory-lock family, `pg_notify`,
-  `pg_terminate_backend`/`pg_cancel_backend` or the `query_to_xml` family (revoked from PUBLIC in this
-  database); defaults to read-only transactions with a 5 s `statement_timeout` and a 256 MB `temp_file_limit`.
-  The views are SECURITY BARRIERS that admit only rows of sessions uploaded by the owner the role is bound to
-  (`current_user`, which the role cannot change). The executor wraps the statement as a subquery, sends it as
-  one Parse (extended protocol), in `BEGIN READ ONLY` with `SET LOCAL statement_timeout`/`work_mem`, always
-  ROLLS BACK, and uses a connection opened for the request and closed after it. Answers are capped at
-  `--limit` rows (default 100, at most 1000) and 1 MiB of row JSON, both cut by the statement itself.
-- **Why the views, not a re-check.** An aggregate names no session, so `Store.View` has nothing to re-check;
-  the views filter INPUT instead. On a single-user instance `View` admits every credential of the uploader for
-  every session the archive still holds, so "owner = bound owner" IS its verdict for the owner — save a
-  session whose deletion is in flight (the index rows go inside the archive's one cascade). On a multi-user
-  instance it would not be: a narrowed credential of the owner is refused owner-only sessions there, the scope
-  arm has no view expression, one role cannot serve several principals without a per-request setting (which is
-  what `set_config` widens), and catalog statistics describe every owner's rows.
-- **Measured, not argued** (`internal/pgstore/logquery_pgtest_test.go`): 31 escapes — `set_config` on
-  `statement_timeout`/`search_path`/`role`/a custom setting, `RESET ROLE`, `SET ROLE`, `SET SESSION
-  AUTHORIZATION`, `CREATE TEMP TABLE`, `SELECT … INTO`, a temp-table write, multi-statement, `pg_sleep(10)`,
-  `COPY … TO PROGRAM`, `CREATE EXTENSION dblink`, `lo_import`, `pg_read_file`, reading `transcript_units`,
-  `transcript_sessions`, `sessions`, `invites`, `memos`, the role binding and `pg_authid`, a CTE with DML,
-  `LOCK`, `NOTIFY`, `pg_notify`, an advisory lock, `pg_terminate_backend`, `query_to_xml`, and an error that
-  would name a hidden row — each REFUSED by the production executor and REACHED by a weakened one (a
-  superuser twin of the role, or §3.3's service-login-plus-`SET ROLE`), and each refused by every layer its row
-  names ALONE. A weakened role (twelve ways) fails the startup check and re-provisioning repairs it.
-- ⚠ **What it does not claim.** The role reads the catalogs PUBLIC reads (names, definitions, settings,
-  `pg_class.reltuples`); it can call the volatile catalog functions not revoked (`pg_sleep` among them — the
-  timeout bounds it); text matching through a view scans (`@@` is not leakproof, so the barrier applies it
-  after the owner filter) — `log search` is the text search. ⚠ Provisioning's two PUBLIC REVOKEs (TEMP, and
-  EXECUTE on the denied functions) apply to every non-superuser role in the database.
+- **Isolated on a standby** (operator decision on #328). `$CAIRN_UI_LOG_QUERY_DSN` points at a READ-ONLY
+  PHYSICAL STANDBY of `cairn-ui`'s database. 🔴 **No layer bounds a single statement's memory** (measured:
+  `SELECT repeat('x',9e8), repeat('y',9e8)` drove one backend to 6 GiB and ran 7.36 s past the 5 s timeout).
+  **Isolation on a standby confines the blast radius to it**; the standby's memory limit is the operator's
+  sizing decision. A query DSN on the main database's OWN server (the same `system_identifier` and recovery
+  state) is refused unless `-log-query-allow-shared-primary`.
+- **Provisioned by an operator mode, on the primary.** `cairn-ui -provision-log-query-role` (with `-db-dsn` a
+  superuser connection to the PRIMARY, `-worker-owner`, and `$CAIRN_UI_LOG_QUERY_DSN` for the role's name and
+  password) runs `pgstore.ProvisionLogQueryRole` in one transaction and exits:
+  - it DROPS AND RECREATES the two views, with the owner as a LITERAL in their definitions (a run for another
+    owner rewrites them);
+  - it creates or repairs the role, its settings and its grants, and DROPS roles it created earlier under other
+    names (they carry its `COMMENT ON ROLE` mark);
+  - it revokes TEMP and the deny list from PUBLIC, and GRANTS them back to the main role (`-log-query-main-role`,
+    default the admin user), so `cairn-ui` never needs to be a superuser.
+
+  Idempotent. It refuses a standby. The standby receives all of it by replication.
+- **Any SQL-verb failure disables only the verb, never `cairn-ui`.** At startup the surface only VERIFIES
+  (`pgstore.VerifyLogQueryRole`, which writes nothing, so it runs on a hot standby). These each leave the route
+  answering **503 `{"error":"sql-unavailable","reason":…}`**: a standby that is down, a role not yet
+  replicated, a role that does not verify (including views provisioned for another owner), and the
+  isolation refusal. One loud line is logged per change of state, and the gate re-verifies on a backoff
+  (30 s doubling to 5 min), so the verb comes up by itself. On a multi-user instance the route is
+  ABSENT (404, Q2) and a line says so. Only a DSN that does not parse refuses to start. ⚠ There is no
+  metrics surface; the state is in the log.
+- **The guarantee, as implemented.** One statement, run as a role that:
+  - holds SELECT on `log_sessions` and `log_units` and no other table, column, sequence or schema privilege;
+  - is a member of no role and no superuser, and has no CREATE or TEMP;
+  - cannot execute `set_config`, the advisory-lock family, `pg_notify`, `pg_terminate_backend` /
+    `pg_cancel_backend`, the `*_to_xml*` family, `ts_stat` or `ts_rewrite`;
+  - defaults to read-only transactions with a 5 s `statement_timeout` and a 256 MB `temp_file_limit`.
+
+  The views are SECURITY BARRIERS whose definitions filter on the one owner as a literal. The executor:
+  - wraps the statement as a subquery and sends it as one Parse, so a second statement or a utility
+    statement is 42601 and a data-modifying CTE is 0A000;
+  - runs it in `BEGIN READ ONLY` with `SET LOCAL statement_timeout`/`work_mem`, and always ROLLS BACK;
+  - uses a connection per request;
+  - caps answers at `--limit` rows (default 100, at most 1000) and 1 MiB of row JSON.
+
+  The per-request owner check is a second guard; the views are the authority.
+- **Why the views, not a re-check.** An aggregate names no session, so `Store.View` has nothing to re-check.
+  On a single-user instance `View` admits every credential of the uploader for every session the archive
+  still holds, so the views' owner filter IS its verdict, save a session whose deletion is in flight. On a
+  multi-user instance it would not be:
+  - a narrowed credential is refused owner-only sessions there;
+  - the scope arm has no view expression;
+  - catalog statistics describe every owner's rows.
+- **Measured** (`internal/pgstore/logquery_pgtest_test.go`): 33 escapes, each REFUSED by the production executor
+  over the role as the operator mode provisions it, REACHED by a weakened one, and refused by every layer its row
+  names alone (67 single-layer refusals). A weakened role (14 ways) fails the startup check, and re-provisioning
+  repairs it. A real streaming hot standby was measured by hand (the PR) — the tier has none, so its standby cases
+  are the identity pair and a read-only session.
+- ⚠ **What it does not claim.** Memory (above). The role reads the catalogs PUBLIC reads (names, definitions — the
+  owner literal included — settings, `pg_class.reltuples`). It can call the volatile catalog functions not
+  revoked (`pg_sleep`; the timeout bounds it). Text matching through a view scans. The deny list's SPI entries are
+  the known ones, not a proven-complete set. The PUBLIC revokes reach every non-superuser role but the main one;
+  the reversal recipe is on `pgstore.ProvisionLogQueryRole`. Migrations that touch the `transcript_*` columns
+  must drop the views first (`pgstore/migrate.go`).
 
 ## Shapes deliberately NOT declared
 

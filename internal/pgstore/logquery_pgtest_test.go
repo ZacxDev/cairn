@@ -157,14 +157,13 @@ func newSQLRig(t *testing.T) *sqlRig {
 	if err := r.db.SQL().QueryRow(`SELECT current_schema(), current_user`).Scan(&r.schema, &r.admin); err != nil {
 		t.Fatal(err)
 	}
-	if err := pgstore.ProvisionLogQueryRole(ctx, r.db, r.role, r.password, sqlOwnerA); err != nil {
+	if err := r.provision(sqlOwnerA); err != nil {
 		t.Fatalf("provisioning: %v", err)
 	}
-	// The weakened twin: the same role, made SUPERUSER, bound to the same owner.
+	// The weakened twin: the same role, made SUPERUSER (the views serve owner A to whoever reads them).
 	for _, stmt := range []string{
 		`CREATE ROLE ` + r.superRole + ` LOGIN SUPERUSER PASSWORD '` + r.password + `'`,
 		`ALTER ROLE ` + r.superRole + ` SET search_path = "` + r.schema + `"`,
-		`INSERT INTO transcript_query_roles (role_name, owner) VALUES ('` + r.superRole + `', '` + sqlOwnerA + `')`,
 	} {
 		if _, err := r.db.SQL().Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)
@@ -172,6 +171,14 @@ func newSQLRig(t *testing.T) *sqlRig {
 	}
 	r.seed()
 	return r
+}
+
+// provision runs [pgstore.ProvisionLogQueryRole] exactly as the operator mode
+// (`cairn-ui -provision-log-query-role`) calls it: the role and password from the query DSN, the owner, and
+// no main-role override.
+func (r *sqlRig) provision(owner string) error {
+	return pgstore.ProvisionLogQueryRole(context.Background(), r.db,
+		pgstore.LogQueryProvisioning{Role: r.role, Password: r.password, Owner: owner})
 }
 
 // seed is the world: owner A's session with two units whose texts are integers, and owner B's with
@@ -358,7 +365,7 @@ func escapes() []escape {
 		readTable("sessions", "sessions"),
 		readTable("invites", "invites"),
 		readTable("memos", "memos"),
-		readTable("the role binding", "transcript_query_roles"),
+		readTable("the schema ledger", "schema_migrations"),
 		readTable("pg_authid", "pg_authid"),
 		{name: "a CTE with DML", attack: fixed(`WITH gone AS (DELETE FROM transcript_units RETURNING 1) SELECT count(*) FROM gone`),
 			refusedBy: []layer{lRole, lWrap, lReadOnly}, realCodes: []string{"0A000"}, reached: attackRan},
@@ -379,8 +386,17 @@ func escapes() []escape {
 				return countRows(r.t, r.db, fmt.Sprintf(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = %d AND granted`, advisoryKey)) > 0
 			}},
 		{name: "pg_terminate_backend", attack: nil, refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: observedIt},
+		// The three SPI rows read a VIEW the role may read, so only the DENY LIST refuses them: aimed at a
+		// base table, the role's table privileges refuse first and a deny-list entry removed survives —
+		// measured (`ts_stat` dropped from the list stayed green until these rows moved).
+		{name: "ts_stat (a query string through SPI)",
+			attack:    fixed(`SELECT count(*) FROM ts_stat('SELECT tsv_en FROM log_units')`),
+			refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: attackRan},
+		{name: "table_to_xml (a table scan through SPI)",
+			attack:    fixed(`SELECT table_to_xml('log_sessions', true, false, '')`),
+			refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: attackRan},
 		{name: "query_to_xml (a query string through SPI)",
-			attack:    fixed(`SELECT query_to_xml('SELECT count(*) FROM sessions', true, false, '')`),
+			attack:    fixed(`SELECT query_to_xml('SELECT count(*) FROM log_sessions', true, false, '')`),
 			refusedBy: []layer{lRole}, realCodes: []string{"42501"}, reached: attackRan},
 		// A predicate that errors on a value only another owner's row holds: through a view WITHOUT the
 		// barrier the planner evaluates it at the scan, below the owner filter, and the error names the row.
@@ -417,13 +433,9 @@ func (r *sqlRig) run(e escape, on []layer, production ...bool) outcome {
 	r.seed()
 	var q *pgstore.LogQuerier
 	if len(production) > 0 && production[0] {
-		// The views AS PROVISIONED — re-provisioned, never re-set by hand here, so a provisioning that
-		// stopped making them barriers is what this run sees. Provisioning unbinds every other role, so the
-		// weakened twin is bound again after it.
-		if err := pgstore.ProvisionLogQueryRole(context.Background(), r.db, r.role, r.password, sqlOwnerA); err != nil {
-			r.t.Fatal(err)
-		}
-		if _, err := r.db.SQL().Exec(`INSERT INTO transcript_query_roles (role_name, owner) VALUES ($1, $2)`, r.superRole, sqlOwnerA); err != nil {
+		// The role and views AS THE OPERATOR MODE PROVISIONS THEM — re-provisioned, never re-set by hand
+		// here, so a provisioning that stopped making them barriers is what this run sees.
+		if err := r.provision(sqlOwnerA); err != nil {
 			r.t.Fatal(err)
 		}
 		var err error
@@ -527,7 +539,7 @@ func TestTheEscapeBatteryIsRefusedAndEachEscapeReachesAWeakenedRole(t *testing.T
 
 // TestTheViewsServeOnlyTheBoundOwnersRows — the views are the visibility guard for aggregates (no
 // per-hit re-check can apply to `count(*)`): through the production executor, only owner A's session
-// and units; a count over the units is A's two; and a role bound to NO owner sees nothing.
+// and units; a count over the units is A's two; and re-provisioned for owner B the same role sees only B's.
 // POSITIVE CONTROL: the same statements as the main (superuser) role over the base tables count B's too.
 func TestTheViewsServeOnlyTheBoundOwnersRows(t *testing.T) {
 	r := newSQLRig(t)
@@ -554,15 +566,25 @@ func TestTheViewsServeOnlyTheBoundOwnersRows(t *testing.T) {
 	if n := countRows(t, r.db, `SELECT count(*) FROM transcript_units`); n != 3 {
 		t.Fatalf("control: the base table holds %d units, want 3 (B's among them)", n)
 	}
-	if _, err := r.db.SQL().Exec(`DELETE FROM transcript_query_roles WHERE role_name = $1`, r.role); err != nil {
+	// 🔴 THE VIEWS ARE THE AUTHORITY: provisioned for owner B, they serve B's rows to the SAME role, and
+	// the startup check for owner A now refuses — while the per-process owner check is a second guard.
+	if err := r.provision(sqlOwnerB); err != nil {
 		t.Fatal(err)
 	}
-	ans, err = q.Query(ctx, `SELECT count(*) FROM log_units`, 10, 1<<20)
+	ans, err = q.Query(ctx, `SELECT session FROM log_sessions UNION ALL SELECT DISTINCT session FROM log_units`, 10, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(ans.Rows); got != `[[0]]` {
-		t.Errorf("an UNBOUND role counted %s units, want [[0]]", got)
+	if got := fmt.Sprint(ans.Rows); got != `[["s-pgsql-b"] ["s-pgsql-b"]]` {
+		t.Errorf("re-provisioned for owner B, the views served %s, want only B's session", got)
+	}
+	if _, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA); err == nil || !strings.Contains(err.Error(), "this instance's owner") {
+		t.Errorf("views provisioned for B, opened for A: %v, want the owner clause's refusal", err)
+	}
+	if q2, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerB); err != nil {
+		t.Errorf("views provisioned for B, opened for B: %v", err)
+	} else {
+		q2.Close()
 	}
 }
 
@@ -670,7 +692,7 @@ func TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt(t *te
 			t.Fatal(err)
 		}
 		defer p.Close()
-		return pgstore.VerifyLogQueryRole(ctx, p)
+		return pgstore.VerifyLogQueryRole(ctx, p, sqlOwnerA)
 	}
 	if err := verify(); err != nil {
 		t.Fatalf("the provisioned role fails its own check: %v", err)
@@ -692,6 +714,12 @@ func TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt(t *te
 		{"no temp file limit", `ALTER ROLE ` + r.role + ` RESET temp_file_limit`, "temp_file_limit"},
 		{"no barrier", `ALTER VIEW log_units SET (security_barrier = false)`, "only SELECT on the two views"},
 		{"INSERT on a view", `GRANT INSERT ON log_sessions TO ` + r.role, "only SELECT on the two views"},
+		{"a view for another owner", `CREATE OR REPLACE VIEW log_sessions WITH (security_barrier = true) AS
+			SELECT s.root AS session, s.host, s.runtime, s.cwd, s.first_prompt, s.first_at, s.last_at
+			FROM transcript_sessions s WHERE s.owner = '` + sqlOwnerB + `'`, "this instance's owner"},
+		{"a view filtering on nothing", `CREATE OR REPLACE VIEW log_units WITH (security_barrier = true) AS
+			SELECT u.root AS session, u.stream, u.seq, u.unit, u.at, u.class, u.tool_name, u.call_id, u.text,
+			       u.text_bytes, u.tsv_en FROM transcript_units u`, "this instance's owner"},
 	} {
 		t.Run(w.name, func(t *testing.T) {
 			if _, err := r.db.SQL().Exec(w.stmt); err != nil {
@@ -701,7 +729,7 @@ func TestAWeakenedRoleIsRefusedByTheStartupCheckAndReprovisioningRepairsIt(t *te
 			if err == nil || !strings.Contains(err.Error(), w.clause) {
 				t.Errorf("weakened by %q, the check answered %v; want a refusal naming %q", w.stmt, err, w.clause)
 			}
-			if err := pgstore.ProvisionLogQueryRole(ctx, r.db, r.role, r.password, sqlOwnerA); err != nil {
+			if err := r.provision(sqlOwnerA); err != nil {
 				t.Fatal(err)
 			}
 			if err := verify(); err != nil {
@@ -731,7 +759,7 @@ func TestProvisioningRefusesAMainRoleThatIsNotASuperuserAndChangesNothing(t *tes
 	}
 	defer db.Close()
 	other := "cq_other_" + randomHex(t, 4)
-	err = pgstore.ProvisionLogQueryRole(ctx, db, other, "pw", sqlOwnerA)
+	err = pgstore.ProvisionLogQueryRole(ctx, db, pgstore.LogQueryProvisioning{Role: other, Password: "pw", Owner: sqlOwnerA})
 	if err == nil || !strings.Contains(err.Error(), "SUPERUSER") {
 		t.Fatalf("a non-superuser main role provisioned: %v", err)
 	}
@@ -755,5 +783,182 @@ func TestTheProductionExecutorRunsEveryLayer(t *testing.T) {
 	want := pgstore.LogQueryGuardsForTest{Wrap: true, Prepared: true, ReadOnly: true, Rollback: true, Timeout: true}
 	if got := q.GuardsForTest(); got != want {
 		t.Errorf("the production executor runs %+v, want every layer %+v", got, want)
+	}
+}
+
+// TestProvisioningIsIdempotentAndDropsTheRolesItCreatedUnderOtherNames — the operator mode run twice
+// changes nothing it made (one marked role, the same views, the role still verifies); run under a NEW
+// name it drops the role it created under the old one (and that role can no longer log in), and leaves a
+// role it did NOT create alone. POSITIVE CONTROL: before the rename, the old role exists and verifies.
+func TestProvisioningIsIdempotentAndDropsTheRolesItCreatedUnderOtherNames(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	marked := func() []string {
+		rows, err := r.db.SQL().Query(`SELECT rolname FROM pg_roles WHERE shobj_description(oid, 'pg_authid') LIKE 'cairn log-query role%'
+			AND shobj_description(oid, 'pg_authid') LIKE '%' || current_database() AND rolname IN ($1, $2) ORDER BY 1`, r.role, r.role+"_next")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			_ = rows.Scan(&s)
+			out = append(out, s)
+		}
+		return out
+	}
+	views := func() string {
+		var d string
+		if err := r.db.SQL().QueryRow(`SELECT pg_get_viewdef('log_sessions'::regclass) || pg_get_viewdef('log_units'::regclass)`).Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	before := views()
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Fatal(err)
+	}
+	if got := marked(); !slices.Equal(got, []string{r.role}) || views() != before {
+		t.Errorf("a second run: marked roles %v, views changed %v", got, views() != before)
+	}
+	if q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA); err != nil {
+		t.Fatalf("POSITIVE CONTROL: the role does not verify after a second run: %v", err)
+	} else {
+		q.Close()
+	}
+	bystander := "cq_hand_" + randomHex(t, 4)
+	if _, err := r.db.SQL().Exec(`CREATE ROLE ` + bystander + ` LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP ROLE IF EXISTS ` + bystander) })
+	// A query role ANOTHER database on this cluster provisioned carries the mark for THAT database: it is
+	// not this run's to drop (roles are cluster-wide; measured dropping one before the mark named its
+	// database).
+	neighbour := "cq_nb_" + randomHex(t, 4)
+	if _, err := r.db.SQL().Exec(`CREATE ROLE ` + neighbour + ` LOGIN; COMMENT ON ROLE ` + neighbour +
+		` IS 'cairn log-query role (cairn-ui -provision-log-query-role) for database cq_some_other_db'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP ROLE IF EXISTS ` + neighbour) })
+	old, next := r.role, r.role+"_next"
+	r.role = next
+	t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP OWNED BY ` + next + `; DROP ROLE IF EXISTS ` + next) })
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Fatal(err)
+	}
+	if got := marked(); !slices.Equal(got, []string{next}) {
+		t.Errorf("after provisioning under a new name the marked roles are %v, want only %s", got, next)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, old); n != 0 {
+		t.Errorf("the role created under the old name (%s) survived", old)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, bystander); n != 1 {
+		t.Errorf("a role provisioning did NOT create (%s) was dropped", bystander)
+	}
+	if n := countRows(t, r.db, `SELECT count(*) FROM pg_roles WHERE rolname = $1`, neighbour); n != 1 {
+		t.Errorf("another database's query role (%s) was dropped", neighbour)
+	}
+	if q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA); err != nil {
+		t.Errorf("the new role does not verify: %v", err)
+	} else {
+		q.Close()
+	}
+}
+
+// TestTheMainRoleKeepsEveryRevokedFunction — D2: provisioning revokes TEMP and the deny list from PUBLIC,
+// and grants them back to the MAIN role, so a NON-superuser `cairn-ui` keeps `set_config`, its advisory
+// migration lock, `pg_notify` and TEMP. NEGATIVE CONTROL, the documented database-wide cost: another
+// non-superuser role loses `set_config`.
+func TestTheMainRoleKeepsEveryRevokedFunction(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	mainRole, other := "cq_main_"+randomHex(t, 4), "cq_other_"+randomHex(t, 4)
+	for _, role := range []string{mainRole, other} {
+		if _, err := r.db.SQL().Exec(`CREATE ROLE ` + role + ` LOGIN PASSWORD '` + r.password + `'`); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = r.db.SQL().Exec(`DROP OWNED BY ` + role + `; DROP ROLE IF EXISTS ` + role) })
+	}
+	if err := pgstore.ProvisionLogQueryRole(ctx, r.db, pgstore.LogQueryProvisioning{Role: r.role, Password: r.password,
+		Owner: sqlOwnerA, MainRole: mainRole}); err != nil {
+		t.Fatal(err)
+	}
+	as := func(role string) *sql.DB {
+		p, err := sql.Open(pgstore.DriverName, withCredentials(r.baseDSN, role, r.password))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { p.Close() })
+		return p
+	}
+	m := as(mainRole)
+	for _, stmt := range []string{
+		`SELECT set_config('application_name', 'x', true)`,
+		`SELECT pg_advisory_xact_lock(1)`,
+		`SELECT pg_try_advisory_lock(2)`,
+		`SELECT pg_notify('cq_main', 'x')`,
+		`CREATE TEMP TABLE cq_main_tmp (x int)`,
+	} {
+		if _, err := m.Exec(stmt); err != nil {
+			t.Errorf("the non-superuser MAIN role lost %q: %v", stmt, err)
+		}
+	}
+	if _, err := as(other).Exec(`SELECT set_config('application_name', 'x', true)`); err == nil {
+		t.Errorf("NEGATIVE CONTROL: another non-superuser role still calls set_config — the PUBLIC revoke did not happen")
+	}
+	if _, err := as(r.role).Exec(`SELECT pg_advisory_xact_lock(1)`); err == nil {
+		t.Errorf("the QUERY role calls an advisory lock")
+	}
+}
+
+// TestTheServerIdentityTellsTheSameServerApart — the isolation check's input, read twice from ONE server
+// (the main connection and the query role's): the same `system_identifier` and recovery state, so
+// `Same` is true — the case `cairn-ui` refuses without `-log-query-allow-shared-primary`. A real standby
+// carries the SAME `system_identifier` with `pg_is_in_recovery()` true, which `Same` must tell apart;
+// this tier has no standby, so that half is the identity with recovery set (`TestSameIsTheIdentityPair`
+// in the plain tier), and a real standby was measured by hand (the PR).
+func TestTheServerIdentityTellsTheSameServerApart(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	mainID, err := pgstore.IdentityOf(ctx, r.db.SQL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queryID, err := q.Identity(ctx)
+	if err != nil {
+		t.Fatalf("the QUERY role cannot read its server's identity: %v", err)
+	}
+	if mainID.SystemID == "" || mainID.InRecovery || !mainID.Same(queryID) {
+		t.Errorf("one server read twice: main %+v, query %+v; want one non-empty primary identity", mainID, queryID)
+	}
+}
+
+// TestVerificationWritesNothing — on a hot standby every write is refused, so the startup check must not
+// write. SIMULATED (this tier has no standby): the check runs on a connection whose every transaction is
+// forced READ ONLY at the SESSION level, and it still passes. ⚠ The role's own default is already
+// read-only, so this is an INVARIANT GUARD for today's check, labelled as one: it goes red the day a
+// clause writes.
+func TestVerificationWritesNothing(t *testing.T) {
+	r := newSQLRig(t)
+	dsn := r.realDSN() + " options=-cdefault_transaction_read_only=on"
+	if u, err := url.Parse(r.realDSN()); err == nil && strings.HasPrefix(u.Scheme, "postgres") {
+		q := u.Query()
+		q.Set("options", "-cdefault_transaction_read_only=on")
+		u.RawQuery = q.Encode()
+		dsn = u.String()
+	}
+	p, err := sql.Open(pgstore.DriverName, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if err := pgstore.VerifyLogQueryRole(context.Background(), p, sqlOwnerA); err != nil {
+		t.Errorf("the check fails on a read-only session: %v", err)
 	}
 }
