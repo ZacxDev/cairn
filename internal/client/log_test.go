@@ -96,6 +96,10 @@ func (logStubIndex) Sessions(_ context.Context, q transcript.IndexList) ([]trans
 			out = append(out, r)
 		}
 	}
+	// The listener's filtered list (per record): ONE row per session, its first passing directory.
+	if logStubRepoCwds != nil && (q.Cwd != "" || len(q.CwdUnder) > 0) && len(out) > 1 {
+		out = out[:1]
+	}
 	return out, nil
 }
 

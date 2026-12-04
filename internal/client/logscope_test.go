@@ -90,10 +90,8 @@ func TestLogDefaultsToTheCurrentReposWorktrees(t *testing.T) {
 		"    zircon at " + w.wt + "\n" +
 		"s-cli-01 #5  2000-01-02T03:04:05Z  user/text  cwd=" + w.nested + "\n" +
 		"    zircon at " + w.nested + "\n"
-	wantList := "" +
-		"s-cli-01  2000-01-02T03:04:05Z  2000-01-02T03:04:05Z  " + w.repo + "/sub  prompt 1\n" +
-		"s-cli-01  2000-01-02T03:04:05Z  2000-01-02T03:04:05Z  " + w.wt + "  prompt 2\n" +
-		"s-cli-01  2000-01-02T03:04:05Z  2000-01-02T03:04:05Z  " + w.nested + "  prompt 5\n"
+	// A filtered list is ONE row per session with any record in scope, naming an in-scope directory.
+	wantList := "s-cli-01  2000-01-02T03:04:05Z  2000-01-02T03:04:05Z  " + w.repo + "/sub  prompt 1\n"
 	t.Chdir(w.wt)
 	for _, tc := range []struct {
 		argv []string
@@ -185,10 +183,10 @@ func TestLogScopeFlags(t *testing.T) {
 	}
 }
 
-// TestALogAnswerOutsideTheRepoScopeIsNeverPrinted — a listener older than `cwd_under` either refuses
-// the POST (405) or ignores the parameter and answers EVERY repo's sessions with no echo: either way
-// the verb prints nothing and exits 3 (nothing was read), naming the way out. One that echoes the
-// filter yet names a session outside it is 5. RED on main: the other repo's hit was printed at exit 0.
+// TestALogAnswerOutsideTheRepoScopeIsNeverPrinted — a listener older than `cwd_under` refuses the
+// POST (405): the verb prints nothing and exits 3 (nothing was read), naming the way out. An answer
+// whose hit RECORD, or list row, is outside the scope anyway is 5, also unprinted — exact, because the
+// listener filters per record. RED on main: the other repo's hit was printed at exit 0.
 func TestALogAnswerOutsideTheRepoScopeIsNeverPrinted(t *testing.T) {
 	w := newRepoWorld(t)
 	var answer string
@@ -203,7 +201,6 @@ func TestALogAnswerOutsideTheRepoScopeIsNeverPrinted(t *testing.T) {
 	t.Cleanup(srv.Close)
 	newMemoHost(t).configure(t, "", uiLines(srv.URL)...)
 	t.Chdir(w.repo)
-	echo := `["` + w.repo + `","` + w.wt + `"]` // what the verb sends from w.repo: both worktrees
 	hit := `{"session":"s-x","stream":"main","seq":1,"at":"","class":"human-text","role":"user","kind":"text","cwd":"` +
 		w.other + `","snippet":"another repo's words","text_bytes":5}`
 	for name, tc := range map[string]struct {
@@ -213,13 +210,10 @@ func TestALogAnswerOutsideTheRepoScopeIsNeverPrinted(t *testing.T) {
 		why    string
 	}{
 		"search, the POST refused": {[]string{"log", "search", "words"}, "405", ExitUnreachableNoCache, "does not take the repo filter"},
-		"search, no echo":          {[]string{"log", "search", "words"}, `{"hits":[` + hit + `],"more":false}`, ExitUnreachableNoCache, "did not apply the repo filter"},
-		"list, no echo": {[]string{"log", "list"}, `{"sessions":[{"session":"s-x","cwd":"` + w.other + `"}],"more":false}`,
-			ExitUnreachableNoCache, "did not apply the repo filter"},
-		"search, echoed but outside": {[]string{"log", "search", "words"}, `{"hits":[` + hit + `],"more":false,"cwd_under":` +
-			echo + `}`, ExitCorrupt, "hit outside the repo filter"},
-		"list, echoed but outside": {[]string{"log", "list"}, `{"sessions":[{"session":"s-x","cwd":"` + w.other +
-			`"}],"more":false,"cwd_under":` + echo + `}`, ExitCorrupt, "session outside the repo filter"},
+		"search, a hit outside": {[]string{"log", "search", "words"}, `{"hits":[` + hit + `],"more":false}`, ExitCorrupt,
+			"hit outside the repo filter"},
+		"list, a row outside": {[]string{"log", "list"}, `{"sessions":[{"session":"s-x","cwd":"` + w.other + `"}],"more":false}`,
+			ExitCorrupt, "session outside the repo filter"},
 	} {
 		answer = tc.answer
 		code, out, stderr := runCLI(t, tc.argv...)
@@ -227,10 +221,10 @@ func TestALogAnswerOutsideTheRepoScopeIsNeverPrinted(t *testing.T) {
 			t.Errorf("%s: exit %d (want %d)\nstdout %q\nstderr %q (want it to name %q)", name, code, tc.code, out, stderr, tc.why)
 		}
 	}
-	// The control: the same hit under the repo, echoed, is printed.
-	answer = `{"hits":[` + strings.Replace(hit, w.other, w.repo+"/sub", 1) + `],"more":false,"cwd_under":` + echo + `}`
+	// The control: the same hit under the repo is printed.
+	answer = `{"hits":[` + strings.Replace(hit, w.other, w.repo+"/sub", 1) + `],"more":false}`
 	if code, out, _ := runCLI(t, "log", "search", "words"); code != ExitOK || !strings.Contains(out, "another repo's words") {
-		t.Errorf("CONTROL: an in-scope echoed hit: exit %d, stdout %q", code, out)
+		t.Errorf("CONTROL: an in-scope hit: exit %d, stdout %q", code, out)
 	}
 }
 

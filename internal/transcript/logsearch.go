@@ -87,10 +87,12 @@ type LogQuery struct {
 	Query string
 	// TranslatedFrom is the query as the caller wrote it when [TranslateGrepQuery] rewrote it, else "".
 	TranslatedFrom string
-	// Session keeps one session; Cwd keeps sessions whose working directory starts with it.
+	// Session keeps one session; Cwd keeps RECORDS whose working directory starts with it.
 	Session, Cwd string
-	// CwdUnder keeps sessions whose working directory is, or lies below, one of its directories
-	// ([transcriptwire.CwdUnderAny]); empty keeps every directory. The answer echoes it.
+	// CwdUnder keeps RECORDS whose working directory is, or lies below, one of its directories
+	// ([transcriptwire.CwdUnderAny]); empty keeps every directory. Both filters are per record
+	// ([IndexUnit.Cwd]): a search's hits by their own record's directory, a list's sessions by whether
+	// any of their records is kept.
 	CwdUnder []string
 	// Since is inclusive and Until EXCLUSIVE; a date-only `until` is the END of that day.
 	Since, Until time.Time
@@ -254,7 +256,7 @@ func (v *visibility) named(session string) error {
 // Search is the search route's answer for `viewer`: hits over the sessions it uploaded, each one's
 // session re-checked through [Store.View], best first, at most `lq.Limit`.
 func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcriptwire.LogSearchBody, error) {
-	out := transcriptwire.LogSearchBody{Hits: []transcriptwire.LogHit{}, CwdUnder: lq.CwdUnder}
+	out := transcriptwire.LogSearchBody{Hits: []transcriptwire.LogHit{}}
 	if !s.LogEnabled() {
 		return out, errUnseen
 	}
@@ -308,7 +310,7 @@ func (s *Store) Search(ctx context.Context, viewer Viewer, lq LogQuery) (transcr
 // ListSessions is the list route's answer for `viewer`: the sessions it uploaded, each re-checked
 // through [Store.View], newest first, at most `lq.Limit`.
 func (s *Store) ListSessions(ctx context.Context, viewer Viewer, lq LogQuery) (transcriptwire.LogListBody, error) {
-	out := transcriptwire.LogListBody{Sessions: []transcriptwire.LogSession{}, CwdUnder: lq.CwdUnder}
+	out := transcriptwire.LogListBody{Sessions: []transcriptwire.LogSession{}}
 	if !s.LogEnabled() {
 		return out, errUnseen
 	}

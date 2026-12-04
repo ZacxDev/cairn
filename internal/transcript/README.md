@@ -163,14 +163,20 @@ collapsed reading model the browser surface renders. `claudedocs/plan-cairn-plug
 - **Deletion is inside the one cascade.** `archive.deleteLocked` calls `Derived.Forget` after the journal and
   before the directory goes; an error fails the deletion. A batch is written under the root's lock
   (`archive.Hold`), so a deletion cannot land between an indexer's read and its write.
-- **`cwd_under` (repeated) is the repo filter**, `cairn log`'s default: a session whose cwd IS one of its
-  directories or lies below one (`transcriptwire.CwdUnderAny`; a path-component boundary, never a string prefix
-  or a LIKE — `pgstore` states the same rule in SQL and its Postgres tier pins both to the same cases). At most
-  `MaxCwdUnder` (1024) absolute paths of `MaxCwdBytes` each, else a 400 naming it; ANDed with `cwd`. Both answers
-  ECHO it (`cwd_under`): the client refuses an answer without the echo, because a listener older than the
-  parameter ignores it and answers every repo's sessions. The client sends it as a POST to the same route with
-  a form-encoded body (`internal/clientapi`, at most `MaxLogFormBytes`; a POST with a URL query is a 400): one
-  path per worktree is tens of KiB on a repo with hundreds of them, past a proxied request line.
+- **`cwd_under` (repeated) is the repo filter, and it is PER RECORD** (operator decision on cairn#329), `cairn log`'s
+  default: a unit is kept when its OWN record's cwd (`IndexUnit.Cwd`) IS one of the directories or lies below one
+  (`transcriptwire.CwdUnderAny`; a path-component boundary, never a string prefix or a LIKE — `pgstore` states the
+  same rule in SQL and its Postgres tier pins both to the same cases). `cwd` is per record the same way, as a
+  prefix. A Claude Code record naming no cwd takes the last one its stream named (tracked over the whole stream, so
+  a batch starting mid-stream carries it); an opencode unit takes its session's `directory`; a unit with none
+  matches no directory filter. A filtered `list` reads `transcript_session_cwds` — one row per (session, directory),
+  merged across batches (first prompt kept once set, span widening) — never the units: a session is listed when any
+  of its directories passes, answering the earliest-first passing directory, ITS first prompt and the span over
+  every passing one. At most `MaxCwdUnder` (1024) absolute paths of `MaxCwdBytes` each, else a 400 naming it. The
+  client sends it as a POST to the same route with a form-encoded body (`internal/clientapi`, at most
+  `MaxLogFormBytes`; a POST with a URL query is a 400): one path per worktree is tens of KiB on a repo with hundreds
+  of them, past a proxied request line. Migration 5 added the column and the table and zeroed every cursor, so the
+  ordinary backfill re-reads everything in place (`internal/pgstore/migrate.go`).
 - **Authorization is the query layer's.** A prefilter selects the caller's OWN sessions (`Viewer.uploaderKey`,
   the owner arm's spelling); every session a hit or row names is then re-checked through `Store.View`, and a
   refused one contributes nothing. ⚠ The prefilter is narrower than `View` (no scope arm): a principal who can

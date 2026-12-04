@@ -78,10 +78,12 @@ const (
 	ParamUntil = "until"
 	ParamCwd   = "cwd"
 	ParamLimit = "limit"
-	// ParamCwdUnder is REPEATED: it keeps sessions whose working directory IS one of its values or
+	// ParamCwdUnder is REPEATED: it keeps RECORDS whose working directory IS one of its values or
 	// lies BELOW one (a path-component boundary, never a string prefix — `/w/repo` does not keep
-	// `/w/repo-other`). `cairn log`'s default repo scope sends one per worktree of the repo, as a
-	// POST form ([MaxLogFormBytes]): hundreds of worktrees do not fit a proxied request line.
+	// `/w/repo-other`) — a search's hits by the hit record's own cwd, a list's sessions by whether ANY
+	// of their records is kept. `cairn log`'s default repo scope sends one per worktree of the repo, as
+	// a POST form ([MaxLogFormBytes]): hundreds of worktrees do not fit a proxied request line.
+	// [ParamCwd] is per record the same way, as a string prefix.
 	ParamCwdUnder = "cwd_under"
 )
 
@@ -145,10 +147,6 @@ type LogSearchBody struct {
 	// Translated is set when the query held regex/grep syntax and was searched as its web-search
 	// translation instead. Absent when the query was searched as written.
 	Translated *LogTranslation `json:"translated,omitempty"`
-	// CwdUnder echoes the [ParamCwdUnder] values the answer was filtered by. A client that asked for
-	// that filter refuses an answer without the echo: a listener older than the parameter ignores it
-	// and answers EVERY directory's sessions.
-	CwdUnder []string `json:"cwd_under,omitempty"`
 }
 
 // TranslationHint is what a translated search tells its caller.
@@ -193,8 +191,6 @@ type LogSession struct {
 type LogListBody struct {
 	Sessions []LogSession `json:"sessions"`
 	More     bool         `json:"more"`
-	// CwdUnder is [LogSearchBody.CwdUnder]'s echo, for the same reason.
-	CwdUnder []string `json:"cwd_under,omitempty"`
 }
 
 // ---------------------------------------------------------------- the L2 SQL route

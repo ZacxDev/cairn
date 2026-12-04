@@ -43,12 +43,23 @@ func unit(key string, n int, class transcript.Class, text string) transcript.Ind
 
 func pgBatch(root, owner, stream string, through int64, units ...transcript.IndexUnit) transcript.IndexBatch {
 	b := transcript.IndexBatch{Session: transcript.IndexSession{Root: root, Owner: owner, Host: "host-a", Runtime: "claude",
-		Cwd: "/work/" + root, FirstAt: pgT0, LastAt: pgT0}, Stream: stream, Units: units, Through: through}
+		FirstAt: pgT0, LastAt: pgT0}, Stream: stream, Units: units, Through: through}
 	for _, u := range units {
 		if !slices.Contains(b.Keys, u.Key) {
 			b.Keys = append(b.Keys, u.Key)
 		}
 	}
+	return inDir(b, "/work/"+root)
+}
+
+// inDir is `b` with every record in directory `dir`: the session's first cwd, each unit's, and the one
+// per-directory row, spanning the session.
+func inDir(b transcript.IndexBatch, dir string) transcript.IndexBatch {
+	b.Session.Cwd = dir
+	for i := range b.Units {
+		b.Units[i].Cwd = dir
+	}
+	b.Cwds = []transcript.IndexCwd{{Cwd: dir, FirstAt: b.Session.FirstAt, LastAt: b.Session.LastAt}}
 	return b
 }
 
@@ -238,8 +249,9 @@ func TestSearchAndListFilterAndPage(t *testing.T) {
 		u.At = pgT0.Add(time.Duration(i) * time.Hour)
 		b := pgBatch(fmt.Sprintf("s-pgidx-f%d", i), pgOwnerA, "main", 1, u)
 		b.Session.FirstAt, b.Session.LastAt = u.At, u.At
+		b = inDir(b, b.Session.Cwd)
 		if i >= 3 {
-			b.Session.Cwd = "/other/place"
+			b = inDir(b, "/other/place")
 		}
 		mustApply(t, ix, b)
 	}
@@ -325,13 +337,153 @@ func TestForgetRemovesEveryRowOfTheRoot(t *testing.T) {
 	if err := ix.Forget(context.Background(), "s-pgidx-gone"); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"transcript_sessions", "transcript_units", "transcript_index_cursors"} {
+	for _, table := range []string{"transcript_sessions", "transcript_units", "transcript_index_cursors", "transcript_session_cwds"} {
 		if n := countRows(t, db, `SELECT count(*) FROM `+table+` WHERE root = 's-pgidx-gone'`); n != 0 {
 			t.Errorf("%s holds %d row(s) of the forgotten root", table, n)
 		}
 		if n := countRows(t, db, `SELECT count(*) FROM `+table+` WHERE root = 's-pgidx-kept'`); n == 0 {
 			t.Errorf("POSITIVE CONTROL: %s holds nothing of the kept root", table)
 		}
+	}
+}
+
+// TestTheRepoScopeIsPerRecordInSQL — the SQL half of `internal/transcript`'s TestTheRepoScopeIsPerRecord:
+// one session launched in `/w/a` that then worked in `/w/b-client` (and once in `/w/a-other`, a sibling
+// whose NAME starts like `/w/a`), and one that only ran in `/w/b-client`. A search keeps the hits whose
+// own unit is in scope; a filtered list names each session with ANY directory row in scope, answering
+// the earliest-first passing directory, ITS prompt, and the span over every passing one. RED at
+// 5f9e69c: the filters tested `transcript_sessions.cwd`, the session's first directory.
+func TestTheRepoScopeIsPerRecordInSQL(t *testing.T) {
+	db := openTestDB(t)
+	ix := pgstore.NewTranscriptIndex(db)
+	at := func(m int) time.Time { return pgT0.Add(time.Duration(m) * time.Minute) }
+	u := func(seq int, dir, text string) transcript.IndexUnit {
+		x := unit(fmt.Sprint(seq), 0, transcript.HumanText, text)
+		x.Seq, x.At, x.Cwd = int64(seq), at(seq), dir
+		return x
+	}
+	ab := pgBatch("s-pgidx-ab", pgOwnerA, "main", 5, u(1, "/w/a", "zircon alpha"), u(2, "/w/a", "zircon alpha two"),
+		u(3, "/w/b-client", "zircon bravo"), u(4, "/w/b-client", "zircon bravo two"), u(5, "/w/a-other", "zircon sibling"))
+	for i, d := range []string{"/w/a", "/w/a", "/w/b-client", "/w/b-client", "/w/a-other"} {
+		ab.Units[i].Cwd = d
+	}
+	ab.Session.Cwd, ab.Session.FirstAt, ab.Session.LastAt, ab.Session.FirstPrompt = "/w/a", at(1), at(5), "zircon alpha"
+	ab.Cwds = []transcript.IndexCwd{{Cwd: "/w/a", FirstPrompt: "zircon alpha", FirstAt: at(1), LastAt: at(2)},
+		{Cwd: "/w/b-client", FirstPrompt: "zircon bravo", FirstAt: at(3), LastAt: at(4)},
+		{Cwd: "/w/a-other", FirstPrompt: "zircon sibling", FirstAt: at(5), LastAt: at(5)}}
+	mustApply(t, ix, ab)
+	b2 := inDir(pgBatch("s-pgidx-b2", pgOwnerA, "main", 1, u(9, "", "zircon second")), "/w/b-client")
+	b2.Session.FirstAt, b2.Session.LastAt, b2.Session.FirstPrompt = at(9), at(9), "zircon second"
+	b2.Cwds[0].FirstPrompt, b2.Cwds[0].FirstAt, b2.Cwds[0].LastAt = "zircon second", at(9), at(9)
+	mustApply(t, ix, b2)
+	ctx := context.Background()
+	hits := func(q transcript.IndexSearch) []string {
+		t.Helper()
+		q.Owner, q.Query, q.Limit = pgOwnerA, "zircon", 50
+		page, err := ix.Search(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, h := range page.Hits {
+			out = append(out, fmt.Sprintf("%s#%d@%s", h.Root, h.Seq, h.Cwd))
+		}
+		slices.Sort(out)
+		return out
+	}
+	for name, tc := range map[string]struct {
+		q    transcript.IndexSearch
+		want []string
+	}{
+		"repo A":       {transcript.IndexSearch{CwdUnder: []string{"/w/a"}}, []string{"s-pgidx-ab#1@/w/a", "s-pgidx-ab#2@/w/a"}},
+		"client B":     {transcript.IndexSearch{CwdUnder: []string{"/w/b-client"}}, []string{"s-pgidx-ab#3@/w/b-client", "s-pgidx-ab#4@/w/b-client", "s-pgidx-b2#9@/w/b-client"}},
+		"A + sibling":  {transcript.IndexSearch{CwdUnder: []string{"/w/a", "/w/a-other"}}, []string{"s-pgidx-ab#1@/w/a", "s-pgidx-ab#2@/w/a", "s-pgidx-ab#5@/w/a-other"}},
+		"--cwd prefix": {transcript.IndexSearch{Cwd: "/w/b"}, []string{"s-pgidx-ab#3@/w/b-client", "s-pgidx-ab#4@/w/b-client", "s-pgidx-b2#9@/w/b-client"}},
+	} {
+		if got := hits(tc.q); !slices.Equal(got, tc.want) {
+			t.Errorf("search, %s: %v\nwant %v", name, got, tc.want)
+		}
+	}
+	rows := func(q transcript.IndexList) []string {
+		t.Helper()
+		q.Owner, q.Limit = pgOwnerA, 50
+		got, err := ix.Sessions(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, r := range got {
+			out = append(out, fmt.Sprintf("%s@%s|%s|%s..%s", r.Root, r.Cwd, r.FirstPrompt, r.FirstAt.Format("15:04"), r.LastAt.Format("15:04")))
+		}
+		return out
+	}
+	for name, tc := range map[string]struct {
+		q    transcript.IndexList
+		want []string
+	}{
+		"repo A":      {transcript.IndexList{CwdUnder: []string{"/w/a"}}, []string{"s-pgidx-ab@/w/a|zircon alpha|03:01..03:02"}},
+		"client B":    {transcript.IndexList{CwdUnder: []string{"/w/b-client"}}, []string{"s-pgidx-b2@/w/b-client|zircon second|03:09..03:09", "s-pgidx-ab@/w/b-client|zircon bravo|03:03..03:04"}},
+		"A + sibling": {transcript.IndexList{CwdUnder: []string{"/w/a-other", "/w/a"}}, []string{"s-pgidx-ab@/w/a|zircon alpha|03:01..03:05"}},
+		"nowhere":     {transcript.IndexList{CwdUnder: []string{"/w/c"}}, nil},
+		"no filter":   {transcript.IndexList{}, []string{"s-pgidx-b2@/w/b-client|zircon second|03:09..03:09", "s-pgidx-ab@/w/a|zircon alpha|03:01..03:05"}},
+	} {
+		if got := rows(tc.q); !slices.Equal(got, tc.want) {
+			t.Errorf("list, %s: %v\nwant %v", name, got, tc.want)
+		}
+	}
+	// The per-directory rows MERGE: a later batch's prompt does not replace the first, the span widens.
+	more := pgBatch("s-pgidx-ab", pgOwnerA, "main", 6)
+	more.Session = ab.Session
+	more.Cwds = []transcript.IndexCwd{{Cwd: "/w/b-client", FirstPrompt: "a later prompt", FirstAt: at(6), LastAt: at(7)}}
+	mustApply(t, ix, more)
+	if got := rows(transcript.IndexList{CwdUnder: []string{"/w/b-client"}, Session: "s-pgidx-ab"}); !slices.Equal(got,
+		[]string{"s-pgidx-ab@/w/b-client|zircon bravo|03:03..03:07"}) {
+		t.Errorf("after a later batch the directory row is %v", got)
+	}
+}
+
+// TestMigrationFiveReindexesAVersionFourDatabaseInPlace — the up-path and the BACKFILL path: a unit
+// written at version 4 has no directory, so after migrating it carries `cwd = ”` and its stream's
+// cursor is ZEROED. A scoped search keeps nothing (fail closed) while an unscoped one still answers;
+// the indexer's re-read then replaces the row BY KEY with one that carries its directory — one row, as
+// before, now in scope.
+func TestMigrationFiveReindexesAVersionFourDatabaseInPlace(t *testing.T) {
+	db := openTestDBWith(t, pgstore.OpenThroughForTest(4))
+	ctx := context.Background()
+	for _, stmt := range []string{
+		`INSERT INTO transcript_sessions (root, owner, host, runtime, cwd, first_at, last_at) VALUES ('s-pgidx-v4', '` + pgOwnerA + `', 'host-a', 'claude', '/w/a', '2000-01-02T03:00:00Z', '2000-01-02T03:00:00Z')`,
+		`INSERT INTO transcript_units (root, stream, ukey, unit, seq, at, class, text, text_bytes) VALUES ('s-pgidx-v4', 'main', '1', 0, 1, '2000-01-02T03:00:00Z', 'human-text', 'zircon', 6)`,
+		`INSERT INTO transcript_index_cursors (root, stream, through) VALUES ('s-pgidx-v4', 'main', 7)`,
+	} {
+		if _, err := db.SQL().ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	if err := db.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units WHERE cwd = ''`); n != 1 {
+		t.Fatalf("after migrating, %d units with no directory, want the 1 written at version 4", n)
+	}
+	if n := countRows(t, db, `SELECT through FROM transcript_index_cursors WHERE root = 's-pgidx-v4'`); n != 0 {
+		t.Fatalf("after migrating, the cursor is %d, want 0 (the backfill re-reads the stream)", n)
+	}
+	ix := pgstore.NewTranscriptIndex(db)
+	scoped := transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50, CwdUnder: []string{"/w/a"}}
+	if page, err := ix.Search(ctx, scoped); err != nil || len(page.Hits) != 0 {
+		t.Fatalf("before the re-read a scoped search answers %d hit(s) (%v), want none", len(page.Hits), err)
+	}
+	if page, err := ix.Search(ctx, transcript.IndexSearch{Owner: pgOwnerA, Query: "zircon", Limit: 50}); err != nil || len(page.Hits) != 1 {
+		t.Fatalf("CONTROL: before the re-read an unscoped search answers %d hit(s) (%v), want 1", len(page.Hits), err)
+	}
+	// The re-read: the same key, now with its record's directory.
+	re := inDir(pgBatch("s-pgidx-v4", pgOwnerA, "main", 7, unit("1", 0, transcript.HumanText, "zircon")), "/w/a")
+	mustApply(t, ix, re)
+	if n := countRows(t, db, `SELECT count(*) FROM transcript_units WHERE root = 's-pgidx-v4'`); n != 1 {
+		t.Errorf("the re-read left %d unit rows, want the 1 it replaced", n)
+	}
+	if page, err := ix.Search(ctx, scoped); err != nil || len(page.Hits) != 1 || page.Hits[0].Cwd != "/w/a" {
+		t.Errorf("after the re-read a scoped search answers %+v (%v), want the one hit in /w/a", page.Hits, err)
 	}
 }
 
@@ -345,8 +497,9 @@ func TestMigrationFourUpgradesAVersionThreeDatabase(t *testing.T) {
 	if err := db.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, db, tables); n != 3 {
-		t.Fatalf("after migrating, %d transcript tables, want 3", n)
+	// Three from version 4, and `transcript_session_cwds` from version 5 (this migrates to the newest).
+	if n := countRows(t, db, tables); n != 4 {
+		t.Fatalf("after migrating, %d transcript tables, want 4", n)
 	}
 }
 
@@ -359,7 +512,8 @@ func TestTheTranscriptIndexRollbackRecipeLetsAnOlderBuildStartAndReUpgrades(t *t
 	if err := pgstore.OlderBuildRefusalForTest(ctx, db, 3); err == nil {
 		t.Fatal("an older build would START against a version-4 database — the refusal the recipe exists for is gone")
 	}
-	if _, err := db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE version = 4`); err != nil {
+	// Version 5 first: an older build refuses ANY version it does not know.
+	if _, err := db.SQL().ExecContext(ctx, `DELETE FROM schema_migrations WHERE version IN (5, 4)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := pgstore.OlderBuildRefusalForTest(ctx, db, 3); err != nil {
@@ -525,8 +679,10 @@ func TestTheRealIndexHoldsTheClassifiersUnitsAndNoThinking(t *testing.T) {
 	cc := transcripttest.Session{Root: "s-pgidx-cc", Owner: pgOwnerA}
 	transcripttest.Append(t, r.a, cc, "main", e2eRecords)
 	transcripttest.Append(t, r.a, cc, "subagent:a1", []string{
-		`{"type":"user","isSidechain":true,"message":{"role":"user","content":"the parent's zircon prompt"}}`,
-		`{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`})
+		// A subagent's records name their own cwd, as Claude Code writes them: the directory is per
+		// RECORD (migration 5), and a stream naming none has none.
+		`{"type":"user","isSidechain":true,"cwd":"/work/alpha","message":{"role":"user","content":"the parent's zircon prompt"}}`,
+		`{"type":"assistant","isSidechain":true,"cwd":"/work/alpha","message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`})
 	oc := transcripttest.Session{Root: "ses_pgidxoc01", Owner: pgOwnerA, Runtime: "opencode"}
 	transcripttest.Append(t, r.a, oc, "main", []string{
 		`{"id":"ses_pgidxoc01","directory":"/work/beta"}`,

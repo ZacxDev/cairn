@@ -286,8 +286,8 @@ func TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned(t *testing.T) {
 	w := newSQLWorld(t)
 	c := w.child(t, asRole(w.dsn, w.role, w.password), true, "-"+flagLogQueryAllowShared)
 	b, routes := base(t, c)
-	if routes != "10" {
-		t.Fatalf("the client listener announces %s routes, want 10 (search's 9 plus SQL):\n%s", routes, c.out.String())
+	if routes != "12" {
+		t.Fatalf("the client listener announces %s routes, want 12 (search's 11 plus SQL):\n%s", routes, c.out.String())
 	}
 	search := call(t, b, http.MethodGet, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch+"?q=zircon", capiTokAgentA, "")
 	if search = until(func() wire {

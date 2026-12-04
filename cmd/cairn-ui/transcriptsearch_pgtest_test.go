@@ -47,9 +47,12 @@ func TestTheBinaryBackfillsSearchesAndForgetsOnASingleUserInstance(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Launched in `/work/alpha`, then working in `/work/bravo-client`: the repo scope is per RECORD.
 	rec := `{"type":"user","timestamp":"2000-01-02T03:04:05Z","cwd":"/work/alpha","message":{"role":"user","content":"find the zircon ledger"}}`
+	rec2 := `{"type":"user","timestamp":"2000-01-02T03:04:06Z","cwd":"/work/bravo-client","message":{"role":"user","content":"zircon in the client tree"}}`
 	if _, err := a.AppendRecords(archive.Uploader{Owner: owner.String(), Host: "host-a"},
-		archive.Upload{Root: "s-e2e-0001", Runtime: "claude", From: "", To: "1"}, "main", []archive.Record{{Src: "0", Rec: []byte(rec)}}); err != nil {
+		archive.Upload{Root: "s-e2e-0001", Runtime: "claude", From: "", To: "2"}, "main",
+		[]archive.Record{{Src: "0", Rec: []byte(rec)}, {Src: "1", Rec: []byte(rec2)}}); err != nil {
 		t.Fatal(err)
 	}
 	tokens := filepath.Join(t.TempDir(), "worker-tokens")
@@ -81,13 +84,23 @@ func TestTheBinaryBackfillsSearchesAndForgetsOnASingleUserInstance(t *testing.T)
 	if got.status != http.StatusOK || !strings.Contains(got.body, `"session":"s-e2e-0001"`) || !strings.Contains(got.body, `"cwd":"/work/alpha"`) {
 		t.Fatalf("the backfill never made the stored session searchable: %d %s", got.status, got.body)
 	}
-	// `cairn log`'s repo scope, through the real listener and the real SQL: POSTed as a form, the
-	// session's own directory keeps it and is echoed; a directory whose NAME merely starts the same
-	// keeps nothing.
+	// `cairn log`'s repo scope, through the real listener and the real SQL, PER RECORD: POSTed as a
+	// form, each directory keeps only ITS record of the one session (RED at 5f9e69c: the filter tested
+	// the session's FIRST directory, so `/work/alpha` answered the client tree's record and
+	// `/work/bravo-client` answered nothing); a directory whose NAME merely starts the same keeps nothing.
 	searchPath := transcriptwire.LogPathPrefix + transcriptwire.RouteLogSearch
 	if got := call(t, base, http.MethodPost, searchPath, capiTokAgentA, "q=zircon&cwd_under=%2Fwork%2Falpha"); got.status != http.StatusOK ||
-		!strings.Contains(got.body, `"session":"s-e2e-0001"`) || !strings.Contains(got.body, `"cwd_under":["/work/alpha"]`) {
-		t.Fatalf("a POSTed search under the session's directory answered %d %s", got.status, got.body)
+		!strings.Contains(got.body, `"cwd":"/work/alpha"`) || strings.Contains(got.body, "client tree") {
+		t.Fatalf("a POSTed search under /work/alpha answered %d %s, want its own record only", got.status, got.body)
+	}
+	if got := call(t, base, http.MethodPost, searchPath, capiTokAgentA, "q=zircon&cwd_under=%2Fwork%2Fbravo-client"); got.status != http.StatusOK ||
+		!strings.Contains(got.body, "client tree") || strings.Contains(got.body, `"cwd":"/work/alpha"`) || strings.Contains(got.body, "ledger") {
+		t.Fatalf("a POSTed search under /work/bravo-client answered %d %s, want its own record only", got.status, got.body)
+	}
+	listPath := transcriptwire.LogPathPrefix + transcriptwire.RouteLogList
+	if got := call(t, base, http.MethodPost, listPath, capiTokAgentA, "cwd_under=%2Fwork%2Fbravo-client"); got.status != http.StatusOK ||
+		!strings.Contains(got.body, `"cwd":"/work/bravo-client"`) || !strings.Contains(got.body, `"first_prompt":"zircon in the client tree"`) {
+		t.Fatalf("a POSTed list under /work/bravo-client answered %d %s, want the session with its client-tree prompt", got.status, got.body)
 	}
 	if got := call(t, base, http.MethodPost, searchPath, capiTokAgentA, "q=zircon&cwd_under=%2Fwork%2Falp"); got.status != http.StatusOK ||
 		strings.Contains(got.body, `"session":"s-e2e-0001"`) {

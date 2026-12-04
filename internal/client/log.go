@@ -51,15 +51,19 @@ import (
 // `--all-repos` removes it; the two together are a usage error. Outside a git repo with neither, the
 // verb REFUSES (exit 2) rather than search everything. `read SESSION` names its session and is
 // unscoped. Which sessions were covered is the stderr line `cairn: sessions=…` ([logScope]).
+// 🔴 THE SCOPE IS PER RECORD (operator decision): a search keeps the hits whose OWN record's cwd is in
+// scope, and a list the sessions with ANY record in scope, each row showing an in-scope directory and
+// that directory's first prompt. A session launched in repo A that then worked in repo B answers A's
+// records to A and B's to B — never B's to A because A was where it started.
 // The scoped request is a POST with a form body (hundreds of worktrees overflow a proxied request
-// line); a listener older than that answers 405, which is 3. The listener echoes `cwd_under`; an
-// answer without the echo is a listener that ignored the filter, and is refused unprinted (3), as is
-// one naming a session outside it (5).
+// line); a listener older than that answers 405, which is 3. A hit or row outside the scope anyway is
+// refused unprinted (5).
 //
 // Exits — `transcript`'s, no new code: 0 served (an empty answer included); 2 usage, and the
 // listener's 400; 3 nothing was read — unreachable, unconfigured, the credential refused, the one
 // `not-found` (a session this credential cannot read, or none such: ONE answer), an instance that
-// does not serve search, or one that ignored the repo filter; 5 any other answer; 11 unrouted.
+// does not serve search, or one too old for the repo filter (405); 5 any other answer, a hit or row
+// outside the repo filter included; 11 unrouted.
 
 // logActions is the closed action set.
 var logActions = []string{"list", "search", "read", "query"}
@@ -105,9 +109,10 @@ func logVerbFlags() []string {
 
 var logNotes = logQuerySyntax + "\n" +
 	"\n" +
-	"SESSIONS COVERED — list and search cover THIS REPO's sessions by default: those whose cwd is, or is\n" +
-	"below, a worktree of the git repo --repo names (default: the working directory). --cwd PREFIX covers\n" +
-	"sessions whose cwd starts with PREFIX instead; --all-repos covers every repo's (not with --cwd).\n" +
+	"SCOPE — per RECORD. By default search shows only hits whose own record ran in THIS repo: its cwd is,\n" +
+	"or is below, a worktree of the git repo --repo names (default: the working directory); list shows the\n" +
+	"sessions with any record there (with that directory and its first prompt). --cwd PREFIX keeps records\n" +
+	"whose cwd starts with PREFIX instead; --all-repos keeps every record (not with --cwd).\n" +
 	"Outside a git repo, give one of them. stderr says what was covered:\n" +
 	"  cairn: sessions=repo:<main worktree> worktrees=<N> | sessions=cwd:<PREFIX> | sessions=all-repos\n" +
 	"\n" +
@@ -279,9 +284,9 @@ func resolveLogScope(opts Options) (logScope, string) {
 		if abs, aerr := filepath.Abs(where); aerr == nil {
 			where = abs
 		}
-		return logScope{}, fmt.Sprintf("list and search cover the current git repo's sessions by default, and %s "+
-			"is not in one (%v). Pass --cwd PREFIX for the sessions under one directory, or --all-repos for "+
-			"every repo's sessions", store.PyRepr(where), err)
+		return logScope{}, fmt.Sprintf("list and search cover the current git repo's records by default, and %s "+
+			"is not in one (%v). Pass --cwd PREFIX for the records under one directory, or --all-repos for "+
+			"every repo's records", store.PyRepr(where), err)
 	}
 	// A worktree inside another (`<repo>/.claude/worktrees/x`) is already covered by it: only the
 	// outermost directories are sent, which keeps a repo with hundreds of nested worktrees small.
@@ -303,16 +308,16 @@ func resolveLogScope(opts Options) (logScope, string) {
 }
 
 // breach checks a served list or search answer against the repo scope it asked for, BEFORE anything
-// is printed: (ExitOK, "") when it holds or none was asked. An answer that does not echo `cwd_under`
-// came from a listener that ignored it — every repo's sessions — and is 3 (nothing was read); one that
-// names a session outside the scope anyway is 5.
+// is printed: (ExitOK, "") when it holds or none was asked; 5 when a hit's record, or a list row,
+// names a directory outside it. Exact, because the listener filters per record and a list row carries
+// one of the session's IN-SCOPE directories. (A listener too old to filter answers the scoped POST
+// 405 — see [Log] — so there is no echo to check.)
 func (s logScope) breach(body []byte) (int, string) {
 	if len(s.under) == 0 {
 		return ExitOK, ""
 	}
 	var b struct {
-		CwdUnder []string `json:"cwd_under"`
-		Hits     []struct {
+		Hits []struct {
 			Cwd string `json:"cwd"`
 		} `json:"hits"`
 		Sessions []struct {
@@ -321,11 +326,6 @@ func (s logScope) breach(body []byte) (int, string) {
 	}
 	if err := json.Unmarshal(body, &b); err != nil {
 		return ExitCorrupt, "answered a body this client cannot read: " + err.Error()
-	}
-	if !slices.Equal(b.CwdUnder, s.under) {
-		return ExitUnreachableNoCache, "did not apply the repo filter it was sent (its answer does not echo `cwd_under`: " +
-			"a cairn-ui older than this client ignores it and answers every repo's sessions). Upgrade it, or pass " +
-			"--cwd PREFIX or --all-repos"
 	}
 	for _, h := range b.Hits {
 		if !transcriptwire.CwdUnderAny(h.Cwd, s.under) {

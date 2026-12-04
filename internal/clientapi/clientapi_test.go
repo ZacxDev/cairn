@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -571,13 +572,20 @@ func TestTheAgentReadRoutesAnswerTheRequestsOwnNarrowedAuthority(t *testing.T) {
 
 // stubIndex is a `transcript.Index` answering one hit and one session row for `root`: enough to watch
 // the search routes dispatch through `transcript.Store.AnswerLog`. The SQL is the Postgres tier's.
-type stubIndex struct{ root string }
+type stubIndex struct {
+	root string
+	// under, when set, records the last search's `cwd_under` set — what reached the index.
+	under *[]string
+}
 
 func (s stubIndex) Cursors(context.Context, string) (map[string]int64, error) { return nil, nil }
 func (s stubIndex) Apply(context.Context, transcript.IndexBatch) error        { return nil }
 func (s stubIndex) Forget(context.Context, string) error                      { return nil }
 func (s stubIndex) Roots(context.Context) ([]string, error)                   { return nil, nil }
 func (s stubIndex) Search(_ context.Context, q transcript.IndexSearch) (transcript.IndexPage, error) {
+	if s.under != nil {
+		*s.under = q.CwdUnder
+	}
 	return transcript.IndexPage{Hits: []transcript.IndexHit{{Root: s.root, Stream: "main", Seq: 1, Class: transcript.HumanText, Snippet: "a **zircon** line"}}}, nil
 }
 func (s stubIndex) Sessions(context.Context, transcript.IndexList) ([]transcript.IndexSession, error) {
@@ -596,7 +604,8 @@ func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 	a := transcripttest.Open(t)
 	transcripttest.Append(t, a, transcripttest.Session{Root: "s-capi-alpha", Owner: "user:" + string(uWriter)}, "main",
 		[]string{`{"type":"user","message":{"role":"user","content":"a synthetic zircon line"}}`})
-	ix := stubIndex{root: "s-capi-alpha"}
+	var under []string
+	ix := stubIndex{root: "s-capi-alpha", under: &under}
 	base := transcript.NewStore(a, t.TempDir())
 	single := transcript.Policy{SingleUser: true}
 	noRoute := newRig(t, nil).do(http.MethodGet, "/client/v1/no-such-route", "", peerA, nil)
@@ -643,10 +652,10 @@ func TestTheSearchRoutesAreAbsentUnlessTheStoreServesSearch(t *testing.T) {
 			t.Errorf("POST %s with the form %q: %+v, want the GET's %+v", route, form, got, get)
 		}
 	}
-	under := "cwd_under=%2Fw%2Frepo&cwd_under=%2Fw%2Frepo-wt&q=zircon"
-	if got := r.do(http.MethodPost, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch, under, peerA, bearer(tokA)); got.status != http.StatusOK ||
-		!strings.Contains(got.body, `"cwd_under":["/w/repo","/w/repo-wt"]`) {
-		t.Errorf("a POSTed cwd_under is not echoed: %+v", got)
+	form := "cwd_under=%2Fw%2Frepo&cwd_under=%2Fw%2Frepo-wt&q=zircon"
+	if got := r.do(http.MethodPost, transcriptwire.LogPathPrefix+transcriptwire.RouteLogSearch, form, peerA, bearer(tokA)); got.status != http.StatusOK ||
+		!slices.Equal(under, []string{"/w/repo", "/w/repo-wt"}) {
+		t.Errorf("a POSTed cwd_under did not reach the index: %+v, the index saw %q", got, under)
 	}
 	big := strings.Repeat("x", transcriptwire.MaxLogFormBytes+1)
 	if got := r.do(http.MethodPost, transcriptwire.LogPathPrefix+transcriptwire.RouteLogList, "q="+big, peerA, bearer(tokA)); got.status != http.StatusBadRequest {

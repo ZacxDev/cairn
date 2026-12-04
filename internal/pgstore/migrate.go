@@ -262,6 +262,40 @@ var migrations = []Migration{
 			)`,
 		},
 	},
+	{
+		// 🔴 THE REPO SCOPE IS PER RECORD (operator decision on cairn#329): `cairn log`'s `cwd_under` and
+		// `cwd` filter a search's hits by the HIT RECORD's own directory, and a list's sessions by whether
+		// ANY of their records is in scope. Version 4 kept one cwd per session — the first seen — so a
+		// session launched in one repo that then worked in another answered the second repo's records to
+		// the first.
+		//
+		// 🔴 IT IS A LIVE REBUILD, NOT A DOWNTIME ONE. `ADD COLUMN … DEFAULT ''` is a catalogue change
+		// (no table rewrite), and the last statement ZEROES every stream's cursor, so the indexer's
+		// startup backfill re-reads every stored stream and REPLACES each unit's rows by key with rows
+		// that carry their directory — the same idempotent path a crash takes. Until a root is re-read,
+		// its units carry `cwd = ''`, which NO directory filter keeps: the scoped search FAILS CLOSED
+		// (answers less) and `--all-repos` answers everything as before. Progress, on the primary:
+		//   SELECT count(*) FILTER (WHERE cwd = '') AS pending, count(*) AS units FROM transcript_units;
+		// `pending` falls to the units whose records name no directory at all. The views of the L2 SQL
+		// route (`log_units`) name their columns, so the added one does not disturb them.
+		// Rollback recipe: [refuseFromTheFuture].
+		Version: 5,
+		Name:    "transcript-index-record-cwd",
+		Statements: []string{
+			`ALTER TABLE transcript_units ADD COLUMN IF NOT EXISTS cwd TEXT NOT NULL DEFAULT ''`,
+			// One row per (session, directory) its records name: what a filtered list reads, so a list
+			// never scans units. A handful of rows per session.
+			`CREATE TABLE IF NOT EXISTS transcript_session_cwds (
+				root         TEXT        NOT NULL REFERENCES transcript_sessions (root) ON DELETE CASCADE,
+				cwd          TEXT        NOT NULL,
+				first_prompt TEXT        NOT NULL DEFAULT '',
+				first_at     TIMESTAMPTZ,
+				last_at      TIMESTAMPTZ,
+				PRIMARY KEY (root, cwd)
+			)`,
+			`UPDATE transcript_index_cursors SET through = 0`,
+		},
+	},
 }
 
 // advisoryLockKey is the `pg_advisory_lock` key the migration runner serialises on.
@@ -405,6 +439,15 @@ func (d *DB) migrateThrough(ctx context.Context, through int) error {
 // older build runs, a session deleted from the archive keeps its rows (that build has no cascade
 // hook); the newer build's backfill forgets every root the archive no longer holds before it
 // indexes anything.
+//
+// 🔴 VERSION 5 (PER-RECORD CWD), ONE NUMBER UP AGAIN — and rolling back past 4 needs 5's FIRST:
+//
+//	DELETE FROM schema_migrations WHERE version = 5;
+//
+// The older build ignores `transcript_units.cwd` (its inserts name their columns, so new rows take
+// the default empty string) and `transcript_session_cwds`; its search is per SESSION again. Re-upgrading
+// re-applies version 5, which zeroes the cursors once more, so the backfill re-reads everything and
+// the rows the older build wrote get their directory.
 func refuseFromTheFuture(applied map[int]bool, known []int) error {
 	isKnown := map[int]bool{}
 	for _, v := range known {

@@ -72,6 +72,23 @@ type unitRow struct {
 	Call  string     `json:"call"`
 	Text  string     `json:"text"`
 	Bytes int        `json:"bytes"`
+	Cwd   string     `json:"cwd"`
+}
+
+// cwdRow is one [transcript.IndexCwd] as the batch's `jsonb` document carries it.
+type cwdRow struct {
+	Cwd     string     `json:"cwd"`
+	Prompt  string     `json:"prompt"`
+	FirstAt *time.Time `json:"first_at"`
+	LastAt  *time.Time `json:"last_at"`
+}
+
+func timePtr(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	u := t.UTC()
+	return &u
 }
 
 func nullTime(t time.Time) any {
@@ -97,7 +114,7 @@ func (x *TranscriptIndex) Apply(ctx context.Context, b transcript.IndexBatch) er
 	rows := make([]unitRow, 0, len(b.Units))
 	for _, u := range b.Units {
 		r := unitRow{Key: u.Key, Unit: u.Unit, Seq: u.Seq, Class: string(u.Class), Tool: u.Tool, Call: u.CallID,
-			Text: u.Text, Bytes: u.TextBytes}
+			Text: u.Text, Bytes: u.TextBytes, Cwd: u.Cwd}
 		if !u.At.IsZero() {
 			at := u.At.UTC()
 			r.At = &at
@@ -105,6 +122,14 @@ func (x *TranscriptIndex) Apply(ctx context.Context, b transcript.IndexBatch) er
 		rows = append(rows, r)
 	}
 	units, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	cwdRows := make([]cwdRow, 0, len(b.Cwds))
+	for _, c := range b.Cwds {
+		cwdRows = append(cwdRows, cwdRow{Cwd: c.Cwd, Prompt: c.FirstPrompt, FirstAt: timePtr(c.FirstAt), LastAt: timePtr(c.LastAt)})
+	}
+	cwds, err := json.Marshal(cwdRows)
 	if err != nil {
 		return err
 	}
@@ -127,6 +152,21 @@ func (x *TranscriptIndex) Apply(ctx context.Context, b transcript.IndexBatch) er
 		s.Root, s.Owner, s.Host, s.Runtime, s.Cwd, s.FirstPrompt, nullTime(s.FirstAt), nullTime(s.LastAt)); err != nil {
 		return fmt.Errorf("pgstore: index batch: the session row: %w", err)
 	}
+	// The per-directory rows a filtered list reads: merged, never replaced — the first prompt kept once
+	// set (a reindex re-reads in order, so the first one written is the first one), the span widening.
+	if len(cwdRows) > 0 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO transcript_session_cwds AS t (root, cwd, first_prompt, first_at, last_at)
+			SELECT $1, c.cwd, c.prompt, c.first_at, c.last_at
+			FROM jsonb_to_recordset($2::jsonb) AS c(cwd text, prompt text, first_at timestamptz, last_at timestamptz)
+			ON CONFLICT (root, cwd) DO UPDATE SET
+				first_prompt = CASE WHEN t.first_prompt = '' THEN EXCLUDED.first_prompt ELSE t.first_prompt END,
+				first_at     = LEAST(t.first_at, EXCLUDED.first_at),
+				last_at      = GREATEST(t.last_at, EXCLUDED.last_at)`,
+			s.Root, string(cwds)); err != nil {
+			return fmt.Errorf("pgstore: index batch: the directory rows: %w", err)
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM transcript_units
 		WHERE root = $1 AND stream = $2 AND ukey IN (SELECT jsonb_array_elements_text($3::jsonb))`,
@@ -135,10 +175,10 @@ func (x *TranscriptIndex) Apply(ctx context.Context, b transcript.IndexBatch) er
 	}
 	if len(rows) > 0 {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO transcript_units (root, stream, ukey, unit, seq, at, class, tool_name, call_id, text, text_bytes)
-			SELECT $1, $2, u.ukey, u.unit, u.seq, u.at, u.class, u.tool, u.call, u.text, u.bytes
+			INSERT INTO transcript_units (root, stream, ukey, unit, seq, at, class, tool_name, call_id, text, text_bytes, cwd)
+			SELECT $1, $2, u.ukey, u.unit, u.seq, u.at, u.class, u.tool, u.call, u.text, u.bytes, u.cwd
 			FROM jsonb_to_recordset($3::jsonb)
-				AS u(ukey text, unit integer, seq bigint, at timestamptz, class text, tool text, call text, text text, bytes integer)`,
+				AS u(ukey text, unit integer, seq bigint, at timestamptz, class text, tool text, call text, text text, bytes integer, cwd text)`,
 			s.Root, b.Stream, string(units)); err != nil {
 			return fmt.Errorf("pgstore: index batch: the units: %w", err)
 		}
@@ -267,12 +307,12 @@ func searchSQL(windowed bool) string {
 	window := ""
 	if windowed {
 		// The `(root, at)` index can serve "units since $4" only per root, so the window names the
-		// sessions active since then. A session's `last_at` is the newest record time it holds.
+		// sessions active since then. A session's `last_at` is the newest record time it holds. (No
+		// directory filter here: the directory is per UNIT, filtered below.)
 		window = `
 				  AND u.root = ANY (ARRAY(SELECT root FROM transcript_sessions
 				                          WHERE owner = $2 AND last_at >= $4
-				                            AND ($3 = '' OR root = $3) AND ($6 = '' OR starts_with(cwd, $6))
-				                            AND ` + cwdUnderSQL("cwd", "$10") + `))`
+				                            AND ($3 = '' OR root = $3)))`
 	}
 	return `
 		SELECT h.root, h.stream, h.seq, h.at, h.class, h.tool_name, h.cwd, h.text_bytes, h.rank, h.n, h.ranked, h.oldest, h.newest,
@@ -282,7 +322,7 @@ func searchSQL(windowed bool) string {
 			       count(*) OVER () AS ranked, min(c.at) OVER () AS oldest, max(c.at) OVER () AS newest,
 			       ts_rank(u.tsv_en, websearch_to_tsquery('english', $1)) AS rank
 			FROM (
-				SELECT u.root, u.stream, u.ukey, u.seq, u.unit, u.at, s.cwd, count(*) OVER () AS n
+				SELECT u.root, u.stream, u.ukey, u.seq, u.unit, u.at, u.cwd, count(*) OVER () AS n
 				FROM transcript_units u
 				JOIN transcript_sessions s ON s.root = u.root
 				WHERE s.owner = $2
@@ -290,8 +330,8 @@ func searchSQL(windowed bool) string {
 				  AND ($3 = '' OR u.root = $3)
 				  AND ($4::timestamptz IS NULL OR u.at >= $4)
 				  AND ($5::timestamptz IS NULL OR u.at < $5)
-				  AND ($6 = '' OR starts_with(s.cwd, $6))
-				  AND ` + cwdUnderSQL("s.cwd", "$10") + window + `
+				  AND ($6 = '' OR starts_with(u.cwd, $6))
+				  AND ` + cwdUnderSQL("u.cwd", "$10") + window + `
 				ORDER BY u.at DESC NULLS LAST, u.root, u.stream, u.seq, u.unit
 				LIMIT $9
 			) c
@@ -440,22 +480,51 @@ func (x *TranscriptIndex) Search(ctx context.Context, q transcript.IndexSearch) 
 // queryCanceled is Postgres's SQLSTATE for a statement its `statement_timeout` cancelled.
 const queryCanceled = "57014"
 
-// Sessions is one page of `q.Owner`'s indexed sessions, newest first.
+// sessionsSQL is the unfiltered listing: the session rows themselves.
+const sessionsSQL = `
+	SELECT root, owner, host, runtime, cwd, first_prompt, first_at, last_at
+	FROM transcript_sessions
+	WHERE owner = $1
+	  AND ($2 = '' OR root = $2)
+	  AND ($3::timestamptz IS NULL OR last_at >= $3)
+	  AND ($4::timestamptz IS NULL OR first_at < $4)
+	ORDER BY last_at DESC NULLS LAST, root
+	LIMIT $5 OFFSET $6`
+
+// sessionsInSQL is the listing filtered by directory ($5 a prefix, $8 the `cwd_under` set): a session
+// is listed when ANY of its per-directory rows passes, and the row it answers carries the passing
+// directory with the earliest first record (ties: the smaller), that directory's first prompt, and the
+// span over every passing directory. It reads `transcript_session_cwds` — a handful of rows per
+// session — and never a unit.
+var sessionsInSQL = `
+	SELECT root, owner, host, runtime, cwd, first_prompt, first_at, last_at FROM (
+		SELECT DISTINCT ON (s.root) s.root, s.owner, s.host, s.runtime, c.cwd, c.first_prompt,
+		       min(c.first_at) OVER w AS first_at, max(c.last_at) OVER w AS last_at
+		FROM transcript_session_cwds c
+		JOIN transcript_sessions s ON s.root = c.root
+		WHERE s.owner = $1
+		  AND ($2 = '' OR s.root = $2)
+		  AND ($5 = '' OR starts_with(c.cwd, $5))
+		  AND ` + cwdUnderSQL("c.cwd", "$8") + `
+		WINDOW w AS (PARTITION BY s.root)
+		ORDER BY s.root, c.first_at NULLS LAST, c.cwd
+	) x
+	WHERE ($3::timestamptz IS NULL OR last_at >= $3)
+	  AND ($4::timestamptz IS NULL OR first_at < $4)
+	ORDER BY last_at DESC NULLS LAST, root
+	LIMIT $6 OFFSET $7`
+
+// Sessions is one page of `q.Owner`'s indexed sessions, newest first — filtered per directory
+// ([transcript.IndexList]) when a prefix or a `cwd_under` set is given.
 func (x *TranscriptIndex) Sessions(ctx context.Context, q transcript.IndexList) ([]transcript.IndexSession, error) {
 	var out []transcript.IndexSession
+	stmt, args := sessionsSQL, []any{q.Owner, q.Session, nullTime(q.Since), nullTime(q.Until), q.Limit, q.Offset}
+	if q.Cwd != "" || len(q.CwdUnder) > 0 {
+		stmt, args = sessionsInSQL, []any{q.Owner, q.Session, nullTime(q.Since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset,
+			pq.Array(q.CwdUnder)}
+	}
 	err := x.readOnly(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT root, owner, host, runtime, cwd, first_prompt, first_at, last_at
-			FROM transcript_sessions
-			WHERE owner = $1
-			  AND ($2 = '' OR root = $2)
-			  AND ($3::timestamptz IS NULL OR last_at >= $3)
-			  AND ($4::timestamptz IS NULL OR first_at < $4)
-			  AND ($5 = '' OR starts_with(cwd, $5))
-			  AND `+cwdUnderSQL("cwd", "$8")+`
-			ORDER BY last_at DESC NULLS LAST, root
-			LIMIT $6 OFFSET $7`,
-			q.Owner, q.Session, nullTime(q.Since), nullTime(q.Until), q.Cwd, q.Limit, q.Offset, pq.Array(q.CwdUnder))
+		rows, err := tx.QueryContext(ctx, stmt, args...)
 		if err != nil {
 			return err
 		}
