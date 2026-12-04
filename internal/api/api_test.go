@@ -53,24 +53,18 @@ type corpusRow struct {
 	Method        string `json:"method"`
 	Target        string `json:"target"`
 	NegativeRoute bool   `json:"negative_route"`
-	// GoOnly is the corpus's DECLARATION that only this server serves the row's
-	// route (decision 3 of the arcs/sessions plan: new surfaces are Go-only, and the
-	// oracle is not extended). The Python validator refuses the mark for a route the
-	// oracle declares; this side refuses it for a route THIS server does not
-	// dispatch. See `checkRouteLedger`.
-	GoOnly bool `json:"go_only"`
 }
 
 // corpusRows reads the conformance request list's rows.
 //
-// 🔴 THIS FUNCTION IS THE GO SIDE OF A LEDGER THE SUITE CANNOT BUILD ITSELF.
-// `tests/conformance/cases.declared_routes` reads the ORACLE's two dispatch tables by
-// AST and fails when the declared set grows or shrinks against what the corpus
-// addresses — and `tests/conformance/README.md` states plainly that this closure is
-// "not closed for a non-Python implementation … so P1 has to add the equivalent ledger
-// on the Go side". This is it, and it reads the SAME data file rather than a copy of
-// it: a suite that replays a recorded list is structurally blind to a route added after
-// the list was written, in either language.
+// 🔴 THIS FUNCTION IS ONE OF TWO READERS OF ONE LEDGER, AND IT IS THE ONE THAT NEEDS NO
+// BINARY. `tests/conformance/cases.declared_routes` asks the built server
+// (`cairn-server -routes`) for the same set and `suite.py run` refuses to start without
+// it; this test reads `DeclaredRoutes()` in-process. Both read the SAME data file rather
+// than a copy of it: a suite that replays a recorded list is structurally blind to a
+// route added after the list was written. (Until the Python oracle was retired, the
+// suite's half read THAT server's dispatch tables by AST, and this side existed because
+// that reader could not see a compiled program.)
 func corpusRows(t *testing.T) []corpusRow {
 	t.Helper()
 	path := filepath.Join(repoRoot(t), "tests", "conformance", "requests.json")
@@ -113,25 +107,16 @@ func routeOf(c corpusRow) (string, bool) {
 
 // checkRouteLedger compares the routes this server declares against the routes the
 // corpus addresses. It is a pure function of its two operands so the guard can be fed
-// a SYNTHETIC Go-only route — none exists yet — and watched to go red and green.
+// a SYNTHETIC route and watched to go red and green.
 //
 // 🔴 IT FAILS WHEN THE SET GROWS **AND** WHEN IT SHRINKS. A route the corpus never
 // addresses is a public, internet-reachable endpoint nothing replays; a corpus row for
 // a route this server no longer serves records a 404 as if it were the contract.
-//
-// 🔴 `go_only` ROWS COUNT AS COVERAGE HERE, AND THAT IS THE WHOLE OF WHAT "HONOURED"
-// MEANS ON THIS SIDE. Every route a `go_only` row addresses is one THIS server must
-// dispatch, so a Go-only route needs a row like any other; what this side cannot know
-// is whether the ORACLE serves it, and that edge is the Python validator's (it refuses
-// the mark for a route `server.py` declares). Together: Go's routes minus the oracle's
-// equals the routes `go_only` rows address — and `tests/test_go_client_ledgers.py`
-// checks that equation directly, out of the running binary.
 func checkRouteLedger(declared []string, rows []corpusRow) error {
 	if len(declared) == 0 {
 		return fmt.Errorf("this server declares no route at all")
 	}
 	addressed := map[string]bool{}
-	goOnly := map[string]bool{}
 	for _, c := range rows {
 		// A `negative_route` row exists to pin what a NON-route answers, so it
 		// contributes no coverage — the same exclusion the Python side makes, and for
@@ -144,17 +129,14 @@ func checkRouteLedger(declared []string, rows []corpusRow) error {
 			continue
 		}
 		addressed[name] = true
-		if c.GoOnly {
-			goOnly[name] = true
-		}
 	}
 	for _, name := range declared {
 		if !addressed[name] {
 			return fmt.Errorf("this server declares %q and the conformance request list "+
 				"never addresses it. A suite that replays a recorded list is STRUCTURALLY "+
 				"BLIND to a route added after the list was written — add a row per "+
-				"principal shape (marked `go_only` if the oracle does not serve it), then "+
-				"regenerate", name)
+				"principal shape, then record its golden from this server "+
+				"(`tests/conformance/run_go.sh record`)", name)
 		}
 	}
 	names := make([]string, 0, len(addressed))
@@ -165,14 +147,6 @@ func checkRouteLedger(declared []string, rows []corpusRow) error {
 	for _, name := range names {
 		if slices.Contains(declared, name) {
 			continue
-		}
-		// The specific diagnosis FIRST: a stale Go-only declaration is a different
-		// mistake from a stale shared row, and the fix differs (drop the mark and the
-		// rows, or wire the route), so it gets its own sentence.
-		if goOnly[name] {
-			return fmt.Errorf("the conformance request list marks %q `go_only` and this "+
-				"server does not dispatch it. A Go-only declaration for a route Go does "+
-				"not serve is STALE — it would record a 404 as the Go-only contract", name)
 		}
 		return fmt.Errorf("the conformance request list addresses %q and this server does "+
 			"not dispatch it. The ledger fails when the set SHRINKS as well as when it "+
@@ -187,21 +161,19 @@ func TestTheRouteLedgerMatchesTheConformanceCorpus(t *testing.T) {
 	}
 }
 
-func TestTheRouteLedgerHonoursADeclaredGoOnlyRouteAndOnlyThat(t *testing.T) {
-	// 🔴 NO GO-ONLY ROUTE EXISTS YET, so the machinery is proved on a SYNTHETIC one
-	// rather than by adding a public endpoint. The real corpus and the real ledger are
-	// the base; `synthetic-go-only` is a head nothing serves.
+func TestTheRouteLedgerRefusesAGrownOrAShrunkRouteSet(t *testing.T) {
+	// The machinery is proved on a SYNTHETIC route rather than by adding a public
+	// endpoint. The real corpus and the real ledger are the base; `synthetic-route` is
+	// a head nothing serves.
 	rows := corpusRows(t)
 	declared := DeclaredRoutes()
-	const head = "synthetic-go-only"
+	const head = "synthetic-route"
 	withRoute := append(slices.Clone(declared), "GET "+head)
 	row := corpusRow{ID: "synthetic", Method: "GET", Target: APIPrefix + head + "/alpha-notes"}
 
-	// GREEN: a declared Go route with a `go_only` row addressing it.
-	marked := row
-	marked.GoOnly = true
-	if err := checkRouteLedger(withRoute, append(slices.Clone(rows), marked)); err != nil {
-		t.Fatalf("a Go-only route WITH its go_only row must pass: %v", err)
+	// GREEN: a declared route with a row addressing it.
+	if err := checkRouteLedger(withRoute, append(slices.Clone(rows), row)); err != nil {
+		t.Fatalf("a declared route WITH its row must pass: %v", err)
 	}
 	// RED: the same route with NO row — the grow direction, with its own sentence.
 	err := checkRouteLedger(withRoute, rows)
@@ -209,20 +181,11 @@ func TestTheRouteLedgerHonoursADeclaredGoOnlyRouteAndOnlyThat(t *testing.T) {
 		!strings.Contains(err.Error(), head) {
 		t.Fatalf("a Go route with no corpus row must be refused by the GROW check, got %v", err)
 	}
-	// RED: a `go_only` row for a route this server does NOT dispatch — the stale
-	// declaration, refused with the go-only sentence rather than the generic one.
-	err = checkRouteLedger(declared, append(slices.Clone(rows), marked))
-	if err == nil || !strings.Contains(err.Error(), "is STALE") ||
-		!strings.Contains(err.Error(), head) {
-		t.Fatalf("a go_only row for an undispatched route must be refused as STALE, got %v", err)
-	}
-	// …and the CONTROL on that branch: the same row UNmarked gets the generic
-	// shrink sentence, so the STALE text above is chosen by the mark and not by
-	// accident.
+	// RED: a row for a route this server does NOT dispatch — the shrink direction.
 	err = checkRouteLedger(declared, append(slices.Clone(rows), row))
-	if err == nil || strings.Contains(err.Error(), "is STALE") ||
-		!strings.Contains(err.Error(), "SHRINKS") {
-		t.Fatalf("an unmarked row for an undispatched route must get the SHRINK sentence, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "SHRINKS") ||
+		!strings.Contains(err.Error(), head) {
+		t.Fatalf("a row for an undispatched route must get the SHRINK sentence, got %v", err)
 	}
 	// The positive control on the base: the unmodified pair passes, so every red above
 	// is the synthetic change and not the harness.

@@ -2,7 +2,7 @@
 # Replay the conformance corpus against the GO server.
 #
 # 🔴 THE SERVER UNDER TEST MUST BE CONFIGURED THE WAY THE GOLDENS WERE RECORDED, and
-# that configuration is `oracle.ORACLE_ENV` — not a guess made here. This script asks
+# that configuration is `fixture.SERVER_ENV` — not a guess made here. This script asks
 # `suite.py build-store` for the store, the token file AND the env, and exports what it
 # is told rather than restating it, because a second copy of that table is a second
 # thing that can drift from the goldens.
@@ -14,30 +14,28 @@
 # of which the limiter counts, over a production default of five per minute.
 #
 #   usage: tests/conformance/run_go.sh [extra suite.py run arguments]
-#          tests/conformance/run_go.sh record-go-only
+#          tests/conformance/run_go.sh record <case-id>...
 #
-# 🔴 `record-go-only` IS THE ONE WAY A `go_only` GOLDEN IS WRITTEN. The oracle's
-# `suite.py generate` records from `server/server.py`, which serves no Go-only route, so
-# those rows' goldens are recorded from the Go server this script builds and are stamped
-# `recorded_from: cmd/cairn-server` — CHANGE DETECTORS, not oracle witnesses. It boots the
-# server exactly as a `run` does, so the goldens are recorded under the configuration they
-# are replayed under. See `suite.record_go_only` for what makes it refuse.
+# 🔴 `record` IS THE ONE WAY A GOLDEN IS WRITTEN NOW. The corpus recorded from the retired
+# Python oracle is FROZEN (`tests/conformance/README.md`); a NEW row's golden is recorded
+# from the Go server this script builds, stamped `recorded_from: cmd/cairn-server` — a
+# CHANGE DETECTOR until a human has reviewed it, never an oracle witness. It boots the
+# server exactly as a `run` does, so the golden is recorded under the configuration it is
+# replayed under. See `suite.record` for what makes it refuse.
 set -euo pipefail
 
 command="run"
-if [[ "${1:-}" == "record-go-only" ]]; then
-  command="record-go-only"
+if [[ "${1:-}" == "record" ]]; then
+  command="record"
   shift
 fi
 
-# 🔴 `CDPATH= cd --`, WHICH IS WHAT THE OTHER TWO SCRIPTS IN THIS REPO ALREADY DO
-# (`server/build-push.sh`, `server/verify-byte-identity.sh`). A plain `cd <relative>`
+# 🔴 `CDPATH= cd --`. A plain `cd <relative>`
 # PRINTS the resolved directory whenever it reached it through `CDPATH` — so with
 # `CDPATH` exported (`.` as its first entry is a common spelling) this command
 # substitution captured the path TWICE, `$repo` became `"<path>\n<path>"`, and the
 # build failed with `go: chdir <path>\n<path>: no such file or directory`. Measured in
-# an environment with `CDPATH=.:…` set; the failure is invisible in one without it,
-# which is why this script was the last of the three to be hardened.
+# an environment with `CDPATH=.:…` set; the failure is invisible in one without it.
 repo="$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 work="$(mktemp -d "${TMPDIR:-/tmp}/cairn-go-conformance-XXXXXX")"
 trap 'rm -rf "$work"' EXIT
@@ -45,14 +43,14 @@ trap 'rm -rf "$work"' EXIT
 binary="$work/cairn-server"
 go build -C "$repo" -o "$binary" ./cmd/cairn-server
 
-# `build-store` prints `store=`, `token-file=` and `env:` — the same three facts the
-# generator uses. Parsed rather than reinvented.
+# `build-store` prints `store=`, `token-file=` and `env:` — the facts the frozen corpus
+# was recorded under. Parsed rather than reinvented.
 declaration="$(python3 "$repo/tests/conformance/suite.py" build-store "$work/world")"
 store="$(sed -n 's/^store=//p' <<<"$declaration")"
 tokens="$(sed -n 's/^token-file=//p' <<<"$declaration")"
-# The seeded arc-registry journal, OUTSIDE the store tree (the server refuses one inside it). Only
-# this script passes it: the oracle serves no arc route, and the `go_only` arc rows are recorded
-# (`record-go-only`) and replayed against a server holding exactly the world's seeded records.
+# The seeded arc-registry journal, OUTSIDE the store tree (the server refuses one inside it). The
+# arc rows' goldens were recorded and are replayed against a server holding exactly the world's
+# seeded records.
 arc_journal="$(sed -n 's/^arc-journal=//p' <<<"$declaration")"
 # The seeded code-sources journal, the same arrangement — but handed over as the ENVIRONMENT
 # variable the pod reads ($CAIRN_SOURCE_JOURNAL has no flag, by decision), so it rides `env`.
@@ -85,7 +83,7 @@ done
 
 set +e
 python3 "$repo/tests/conformance/suite.py" "$command" \
-  --base-url "http://127.0.0.1:$port" --token-file "$tokens" "$@"
+  --base-url "http://127.0.0.1:$port" --token-file "$tokens" --server-binary "$binary" "$@"
 rc=$?
 set -e
 

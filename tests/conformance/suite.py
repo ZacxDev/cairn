@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""The HTTP conformance suite: generate the goldens, or replay them.
+"""The HTTP conformance suite: replay the goldens against a running Go server.
 
-    python3 tests/conformance/suite.py generate        # re-record every golden
-    python3 tests/conformance/suite.py run             # replay against the oracle
-    python3 tests/conformance/suite.py run --base-url http://host:8102 \\
-                                           --token-file /path/to/tokens
-    python3 tests/conformance/suite.py normalizations  # print the declared table
+    tests/conformance/run_go.sh                       # build, boot, replay (the gate)
+    tests/conformance/run_go.sh record <case-id>...   # record NEW goldens from Go
+    python3 tests/conformance/suite.py normalizations # print the declared table
     python3 tests/conformance/suite.py build-store DIR # materialise the world
 
-🔴 `generate` IS THE ONLY WAY AN ORACLE GOLDEN IS EVER WRITTEN, and
-`record-go-only` (via `run_go.sh record-go-only`) the only way a `go_only` one is —
-stamped `recorded_from: cmd/cairn-server`, a change detector rather than a contract
-witness (see `record_go_only`). There is no flag that edits one, and `read_golden`
-refuses a file whose recorded body does not hash to its recorded digest — a
-hand-edited golden is a golden that asserts what somebody believed.
+🔴 THE CORPUS IS FROZEN AT THE RETIRED ORACLE, AND `record` IS THE ONLY WAY A GOLDEN
+IS EVER WRITTEN NOW. The goldens with no `recorded_from` stamp were recorded from the
+Python reference server before it was deleted (`README.md`, "The frozen corpus"); none
+of them can be re-recorded, because re-recording from the Go server would certify Go
+against itself. `record` writes a golden only for a row that has NONE, stamps it
+`recorded_from: cmd/cairn-server`, and refuses to overwrite any existing golden. There
+is no flag that edits one, and `read_golden` refuses a file whose recorded body does
+not hash to its recorded digest — a hand-edited golden is a golden that asserts what
+somebody believed.
 
 🔴 `run` MAKES FIVE KINDS OF CLAIM, AND THREE OF THEM NO GOLDEN FILE CAN HOLD:
 
@@ -34,9 +35,9 @@ hand-edited golden is a golden that asserts what somebody believed.
      and the store path), so neither can live in a golden; they can still be
      compared to each other.
 
-`generate` checks 3, 4 and 5 as well, and refuses to record a corpus that
-violates any of them. Otherwise the first divergence would be baked in and the
-suite would then defend it.
+`record` checks 3, 4 and 5 as well, and refuses to record while the server violates
+any of them. Otherwise the first divergence would be baked in and the suite would
+then defend it.
 """
 
 from __future__ import annotations
@@ -47,7 +48,6 @@ import hashlib
 import json
 import socket
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -57,7 +57,7 @@ if __package__ in (None, ""):  # pragma: no cover - direct `python3 suite.py`
     __package__ = "conformance"
 
 from . import cases as cases_mod  # noqa: E402
-from . import oracle, wire  # noqa: E402
+from . import fixture, wire  # noqa: E402
 
 SUITE_DIR = Path(__file__).resolve().parent
 GOLDEN_DIR = SUITE_DIR / "golden"
@@ -75,9 +75,9 @@ class Outcome:
     assertions: int = 0
     failures: list[str] = None  # type: ignore[assignment]
     lines: list[str] = None  # type: ignore[assignment]
-    #: Cases NOT compared on this run because they are marked `oracle_only` and the
-    #: server under test is not the oracle, or marked `go_only` and it IS (see
-    #: `skipped_on`). 🔴 REPORTED BY ID IN THE SUMMARY AND
+    #: Cases NOT compared on this run because they are marked `oracle_only` — frozen
+    #: records of the retired oracle's own shape (see `skipped_on`). 🔴 REPORTED BY ID
+    #: IN THE SUMMARY AND
     #: NAMED WITH ITS REASON ON ITS OWN LINE, because a skip nobody can see is
     #: indistinguishable from a pass — which is the whole failure mode this suite is
     #: built against, arriving through the one mechanism that is allowed to skip.
@@ -189,7 +189,7 @@ def check_declared_normalizations(
         if case.id in skipped:
             # The case is not being compared at all, so a normalization that did not
             # fire on it carries no licence to differ — there is nothing left to
-            # widen. Asserting here would turn every oracle-specific row into a
+            # widen. Asserting here would turn every frozen oracle-specific row into a
             # failure about a field nobody is reading.
             continue
         _resp, fired = answers[case.id]
@@ -209,31 +209,16 @@ def check_declared_normalizations(
 # ---------------------------------------------------------------------------
 
 
-def skip_label(corpus: cases_mod.Corpus, case_id: str) -> str:
-    """The word a SKIP line carries: which of the two marks excused this row.
+def skipped_on(corpus: cases_mod.Corpus) -> set[str]:
+    """The ids NOT compared on any run: the rows marked `oracle_only`.
 
-    Two marks, two opposite directions, so the line has to say which — a reader
-    counting `oracle-specific` skips against a Go run must not find a go-only row
-    folded into that number.
+    Each is a FROZEN record of an answer that was the retired oracle's own shape
+    (`cases.Case.oracle_only`). The server that could reproduce it is gone, so the row is
+    skipped — by id, with its reason, counted — and never silently. ⚠ It is never dropped
+    from the REQUESTS — see `run`: its request still reaches the server, so a crash it
+    provokes is still seen.
     """
-    return "go-only" if corpus.by_id(case_id).go_only else "oracle-specific"
-
-
-def skipped_on(corpus: cases_mod.Corpus, *, server_is_oracle: bool) -> set[str]:
-    """The ids NOT compared against this server. 🔴 THE TWO MARKS ARE MIRRORS.
-
-    Against the ORACLE, a `go_only` row has nothing to answer but the no-route 404,
-    so it is skipped; every `oracle_only` row is asserted. Against anything else
-    (the Go server), every `go_only` row is asserted and every `oracle_only` row is
-    skipped. ⚠ Neither set is ever dropped from the REQUESTS — see `run`.
-    """
-    if server_is_oracle:
-        return {c.id for c in corpus.cases if c.go_only}
     return {c.id for c in corpus.cases if c.oracle_only}
-
-
-def _why(case: cases_mod.Case) -> str:
-    return case.go_only_why if case.go_only else case.oracle_only_why
 
 
 # ---------------------------------------------------------------------------
@@ -298,14 +283,14 @@ def check_uniform_401(
             # row's own `oracle_only_why` has to say where that is covered instead.
             outcome.line(
                 f"SKIP relation uniform-401 {case_id} "
-                f"({skip_label(corpus, case_id)}; the relation is asserted over the "
+                f"(oracle-specific; the relation is asserted over the "
                 f"remaining {len(ids)} members)"
             )
     if not ids:
         outcome.fail(
             "uniform-401",
             "every member of the uniform-401 relation is skipped on this run "
-            "(oracle-specific or go-only), so the relation asserts nothing at all",
+            "(oracle-specific), so the relation asserts nothing at all",
         )
         outcome.line("FAIL relation uniform-401 (no members left to compare)")
         return
@@ -356,7 +341,7 @@ def check_scope_pairs(
             member = pair.refused if pair.refused in skipped else pair.absent
             outcome.line(
                 f"SKIP relation refused-equals-absent {pair.name} "
-                f"({skip_label(corpus, member)})"
+                f"(oracle-specific: {member})"
             )
             continue
         outcome.assertions += 1
@@ -423,7 +408,7 @@ def check_head_pairs(
             member = pair.head if pair.head in skipped else pair.get
             outcome.line(
                 f"SKIP relation head-matches-get {pair.name} "
-                f"({skip_label(corpus, member)})"
+                f"(oracle-specific: {member})"
             )
             continue
         outcome.assertions += 1
@@ -533,7 +518,7 @@ _MIN_SECRET_CHARS = 4
 def _host_secrets() -> list[str]:
     """Strings that identify THIS machine and must never reach a golden.
 
-    🔴 THE REPORT NAMES THE MACHINE ON PURPOSE, so the generator runs on a host
+    🔴 THE REPORT NAMES THE MACHINE ON PURPOSE, so the recorder runs on a host
     whose hostname and machine-id are in the bytes it is about to write to a
     PUBLIC repository. Two normalizations remove them; this guard is what proves
     the normalizations worked, rather than assuming they did.
@@ -543,7 +528,7 @@ def _host_secrets() -> list[str]:
     would fire on every golden, so the short case is uncovered rather than
     wrongly covered. The direction of the residual error is stated because it is
     a choice: a legitimate golden containing the hostname as a substring fails
-    the generator and a human decides, which is the right way round for a public
+    the recorder and a human decides, which is the right way round for a public
     repository.
     """
     out = [socket.gethostname()]
@@ -553,8 +538,7 @@ def _host_secrets() -> list[str]:
         except OSError:
             continue
         if len(value) >= 12:
-            # The display form is a 12-character prefix; see
-            # `host_identity.MACHINE_ID_DISPLAY_CHARS`.
+            # The display form is a 12-character prefix; see `internal/hostid`.
             out.append(value[:12])
             out.append(value)
     return [s for s in out if s and len(s) >= _MIN_SECRET_CHARS]
@@ -572,85 +556,7 @@ def check_no_host_leak(text: str, where: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# generate
-# ---------------------------------------------------------------------------
-
-
-def generate(
-    golden_dir: Path = GOLDEN_DIR,
-    corpus: cases_mod.Corpus | None = None,
-    **oracle_kwargs,
-) -> Outcome:
-    """Boot the oracle over a freshly-built world and re-record every golden.
-
-    `oracle_kwargs` reaches `boot_oracle` — `server_py=` in particular, which is
-    how `tests/test_conformance_suite.py` points the GENERATOR at a deliberately
-    wrong server and proves it refuses to record the divergence.
-    """
-    corpus = corpus or cases_mod.load_corpus()
-    outcome = Outcome()
-    with tempfile.TemporaryDirectory(prefix="cairn-conformance-") as td:
-        with oracle.running_oracle(Path(td), **oracle_kwargs) as ora:
-            answers = execute(ora.base_url, ora.principals, corpus, outcome)
-            # 🔴 A `go_only` ROW'S GOLDEN IS NEVER THE ORACLE'S TO RECORD: the oracle
-            # serves no such route, so what it would write is its no-route 404, filed
-            # as the contract. The request is still ISSUED (the run's arithmetic is
-            # the same on every server — see `run`); nothing is written for it, and an
-            # existing golden for it is left alone, since its id is still declared.
-            go_only = skipped_on(corpus, server_is_oracle=True)
-            problems = check_declared_normalizations(corpus, answers, go_only)
-            texts: dict[str, str] = {}
-            records: dict[str, dict[str, Any]] = {}
-            for case in corpus.cases:
-                if case.id in go_only:
-                    outcome.line(
-                        f"SKIP {case.id} (go-only: {case.go_only_why}; its golden is "
-                        f"not recorded from the oracle)"
-                    )
-                    continue
-                resp, _fired = answers[case.id]
-                rec = wire.record(case, resp)
-                text = wire.dumps(rec)
-                problems += check_no_host_leak(text, f"the golden for {case.id!r}")
-                records[case.id] = rec
-                texts[case.id] = text
-            check_uniform_401(corpus, records, outcome, go_only)
-            check_scope_pairs(corpus, records, outcome, go_only)
-            check_head_pairs(corpus, records, outcome, go_only)
-            if outcome.failures:
-                raise SuiteError(
-                    "refusing to record goldens: the ORACLE itself violates a "
-                    "relational property, so recording would bake the violation in "
-                    "and the suite would then defend it.\n  "
-                    + "\n  ".join(outcome.failures)
-                )
-            if problems:
-                raise SuiteError(
-                    "refusing to record goldens:\n  " + "\n  ".join(problems)
-                )
-            written = 0
-            for case_id, text in texts.items():
-                path = wire.golden_path(golden_dir, case_id)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text, encoding="utf-8")
-                written += 1
-                outcome.line(f"WROTE {case_id}")
-            # A golden nothing declares any more is a golden the runner will
-            # never read: it would sit there looking like coverage.
-            declared = {c.id for c in corpus.cases}
-            for stale in sorted(golden_dir.glob("*.json")):
-                if stale.stem not in declared:
-                    stale.unlink()
-                    outcome.line(f"REMOVED {stale.stem}")
-            outcome.line(
-                f"GENERATED cases={written} requests={outcome.requests} "
-                f"assertions={outcome.assertions}"
-            )
-    return outcome
-
-
-# ---------------------------------------------------------------------------
-# the arc journal (Go-only)
+# the arc and code-sources journals
 # ---------------------------------------------------------------------------
 
 
@@ -659,13 +565,12 @@ def write_arc_journal(path: Path, world: dict | None = None) -> Path:
 
     🔴 OUTSIDE THE STORE TREE, AND THAT IS NOT A CONVENIENCE: `cairn-server -arc-journal`
     refuses to start when the path resolves inside the store root (operator decision Q2 of
-    the arcs/sessions plan), so `build-store` puts it beside the token file. The ORACLE is
-    never handed this file — it serves no arc route — so only `run_go.sh` passes it, and the
-    `go_only` arc rows are recorded and replayed against a server holding exactly these
+    the arcs/sessions plan), so `build-store` puts it beside the token file and `run_go.sh`
+    passes it; the arc rows are recorded and replayed against a server holding exactly these
     records. Written with a trailing newline per record: a missing final newline is a TORN
     TAIL to the Go reader and would be ignored.
     """
-    world = world if world is not None else oracle.load_world()
+    world = world if world is not None else fixture.load_world()
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(r, separators=(",", ":")) for r in world["arc_journal"]["records"]]
     path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
@@ -676,12 +581,12 @@ def write_source_journal(path: Path, world: dict | None = None) -> Path:
     """Write the world's seeded code-sources journal to `path`, one record per line.
 
     The arc journal's rule, for the arc journal's reasons: OUTSIDE the store tree (the Go
-    server refuses $CAIRN_SOURCE_JOURNAL inside it), handed only to the Go server by
-    `run_go.sh` (the oracle serves no sources route), and one trailing newline per record so
-    the Go reader never sees a torn tail. It is an ENVIRONMENT VARIABLE on the Go server, not a
-    flag (decision 1 of the scope-refs plan), so `run_go.sh` exports it rather than passing it.
+    server refuses $CAIRN_SOURCE_JOURNAL inside it), handed to the server by `run_go.sh`, and
+    one trailing newline per record so the Go reader never sees a torn tail. It is an
+    ENVIRONMENT VARIABLE on the Go server, not a flag (decision 1 of the scope-refs plan), so
+    `run_go.sh` exports it rather than passing it.
     """
-    world = world if world is not None else oracle.load_world()
+    world = world if world is not None else fixture.load_world()
     path.parent.mkdir(parents=True, exist_ok=True)
     lines = []
     for record in world["source_journal"]["records"]:
@@ -699,95 +604,132 @@ def write_source_journal(path: Path, world: dict | None = None) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# record-go-only
+# provenance: the frozen corpus, and goldens recorded from the Go server
 # ---------------------------------------------------------------------------
 
-#: 🔴 THE PROVENANCE STAMP A `go_only` GOLDEN CARRIES, AND THE ONLY GOLDENS THAT CARRY ONE.
-#: An oracle golden is a CONTRACT WITNESS: recorded from the reference implementation, it
-#: says what any implementation must answer. A `go_only` golden cannot be that — there is no
-#: second implementation — so it is recorded from the Go server under test and is a CHANGE
-#: DETECTOR: it pins that the served bytes did not move, never that they are right. The
-#: house rule is that an expectation is never derived from the implementation it tests;
-#: this stamp is what keeps a reader from mistaking one for the other, and `run` refuses a
-#: golden whose stamp disagrees with its row's mark. The contract witnesses for a Go-only
-#: route are the Go tests with literal expected bodies, and the relations below.
-GO_ONLY_RECORDED_FROM = "cmd/cairn-server"
+#: 🔴 THE PROVENANCE STAMP A GOLDEN RECORDED FROM THE GO SERVER CARRIES. A golden with NO
+#: stamp was recorded from the retired Python oracle — the reference implementation — and
+#: is a CONTRACT WITNESS: it says what the server must answer, independently of the server.
+#: A stamped golden cannot be that: it was recorded from the implementation it now tests,
+#: so it is a CHANGE DETECTOR — it pins that the served bytes did not move, never that they
+#: are right — and it is admitted only after a human has read it (`README.md`). The house
+#: rule is that an expectation is never derived from the implementation it tests; this
+#: stamp is what keeps a reader from mistaking one for the other.
+RECORDED_FROM_GO = "cmd/cairn-server"
+
+#: 🔴 THE FROZEN CORPUS, PINNED BY COUNT AND BY CONTENT. Every unstamped golden was
+#: recorded from the oracle at the last commit that had it (`README.md` names it); nothing
+#: can regenerate one now, so the set must neither grow, shrink, nor change a byte. The
+#: digest is sha256 over each unstamped golden's `<filename>\0<bytes>\0`, in sorted
+#: filename order. A NEW unstamped golden moves both numbers, an edited one moves the
+#: digest, and a deleted one moves both — each is refused by `check_frozen_corpus`.
+FROZEN_ORACLE_GOLDENS = 128
+FROZEN_ORACLE_DIGEST = "f6489e42fe8b3508a06bc5208169c1d44914384de50359b2af1fdfcfe339b88d"
+
+
+def frozen_corpus_digest(golden_dir: Path = GOLDEN_DIR) -> tuple[int, str]:
+    """(count, digest) over the UNSTAMPED goldens in `golden_dir`. See the constants."""
+    h = hashlib.sha256()
+    count = 0
+    for path in sorted(golden_dir.glob("*.json")):
+        raw = path.read_bytes()
+        if "recorded_from" in json.loads(raw):
+            continue
+        count += 1
+        h.update(path.name.encode("utf-8") + b"\0" + raw + b"\0")
+    return count, h.hexdigest()
+
+
+def check_frozen_corpus(golden_dir: Path = GOLDEN_DIR) -> list[str]:
+    """The frozen oracle corpus is exactly what it was frozen as. Returns the problems."""
+    count, digest = frozen_corpus_digest(golden_dir)
+    problems = []
+    if count != FROZEN_ORACLE_GOLDENS:
+        problems.append(
+            f"{count} unstamped golden(s), not the {FROZEN_ORACLE_GOLDENS} frozen from the "
+            f"retired oracle. A golden with no `recorded_from` claims it was recorded from the "
+            f"reference implementation, and nothing can do that any more: record a new golden "
+            f"with `run_go.sh record <id>` (it stamps `recorded_from: {RECORDED_FROM_GO}`), and "
+            f"never delete a frozen one to make room."
+        )
+    elif digest != FROZEN_ORACLE_DIGEST:
+        problems.append(
+            f"the frozen oracle goldens' digest is {digest}, not {FROZEN_ORACLE_DIGEST}: one "
+            f"of them was edited. They are a FIXED corpus recorded from a server that no "
+            f"longer exists; re-recording one from the Go server would certify Go against "
+            f"itself. Restore it from git."
+        )
+    return problems
 
 
 def check_golden_provenance(case: cases_mod.Case, golden: dict[str, Any]) -> str | None:
-    """A golden's `recorded_from` must match its row's mark. Returns the problem, or None.
+    """A golden is either FROZEN (no stamp) or recorded from Go. Returns the problem, or None.
 
-    `go_only` ⇒ stamped `cmd/cairn-server`; every other row ⇒ no stamp at all (the
-    oracle's `generate` writes none). A stamp on an oracle golden would claim a contract
-    witness was a change detector, and a missing one on a go-only golden the reverse.
+    Which unstamped goldens exist is `check_frozen_corpus`'s question; this one refuses a
+    stamp that names anything else, since it would claim a provenance nothing can produce.
     """
     stamp = golden.get("recorded_from")
-    if case.go_only and stamp != GO_ONLY_RECORDED_FROM:
+    if stamp is not None and stamp != RECORDED_FROM_GO:
         return (
-            f"the golden for go_only row {case.id!r} carries recorded_from={stamp!r}, "
-            f"not {GO_ONLY_RECORDED_FROM!r}. A go_only golden is recorded from the Go "
-            f"server by `run_go.sh record-go-only` — never by the oracle's `generate`."
-        )
-    if not case.go_only and stamp is not None:
-        return (
-            f"the golden for row {case.id!r} carries recorded_from={stamp!r}, but the "
-            f"row is not go_only: its golden is the ORACLE's, recorded by `generate`."
+            f"the golden for row {case.id!r} carries recorded_from={stamp!r}. A golden is "
+            f"either frozen from the retired oracle (no stamp) or recorded from the Go "
+            f"server by `run_go.sh record` (stamped {RECORDED_FROM_GO!r}); nothing else "
+            f"records one."
         )
     return None
 
 
-def record_go_only(
+def record(
     base_url: str,
     token_file: Path,
+    ids: list[str],
     golden_dir: Path = GOLDEN_DIR,
     corpus: cases_mod.Corpus | None = None,
 ) -> Outcome:
-    """Record the goldens of the `go_only` rows — and ONLY those — from a running Go server.
+    """Record goldens for the NAMED rows — and only those — from a running Go server.
 
     🔴 THE WHOLE CORPUS IS ISSUED, IN ORDER, exactly as `run` issues it: the run's
     arithmetic (the limiter's view, the write phase) must be the one the goldens are
-    replayed under, so a recorder that sent only the go-only rows would record answers
-    from a different world. Only `go_only` rows are WRITTEN; an oracle golden is never
-    touched, which is the other half of the provenance rule.
+    replayed under, so a recorder that sent only the new rows would record answers from a
+    different world. Only the named rows are WRITTEN.
 
-    🔴 IT REFUSES TO RECORD, the way `generate` does, when:
-      * no row is `go_only` (nothing to record is a mistake, not a success);
-      * a go-only ROUTE got only the no-route 404 from every row addressing it — the
-        signature of pointing this at a server that does not serve it (the oracle,
-        or a stale binary), whose 404 would otherwise be filed as the contract;
+    🔴 IT REFUSES TO RECORD when:
+      * no id is named (nothing to record is a mistake, not a success);
+      * a named id is not a declared row, is marked `oracle_only`, or ALREADY HAS A
+        GOLDEN — a frozen one must never be re-recorded (it would certify Go against
+        itself), and a Go-recorded one is changed by deleting it in a reviewed commit
+        first, so the diff shows both the old and the new bytes;
       * a relation fails over this server's answers (refused-equals-absent,
         head-matches-get, uniform-401 — `oracle_only` rows skipped, as in `run`);
-      * a recorded body names this machine.
+      * a declared normalization fires on nothing, or a recorded body names this
+        machine.
+
+    ⚠ A RECORDED GOLDEN IS A CHANGE DETECTOR UNTIL A HUMAN HAS READ IT. Nothing here can
+    tell a right answer from a wrong one; `README.md` says what the review must check.
     """
     corpus = corpus or cases_mod.load_corpus()
-    go_only = [c for c in corpus.cases if c.go_only]
-    if not go_only:
-        raise SuiteError("refusing to record: no row is marked go_only")
-    principals = oracle.principals_from_token_file(token_file)
+    if not ids:
+        raise SuiteError("refusing to record: no case id named")
+    problems: list[str] = []
+    for case_id in ids:
+        case = corpus.by_id(case_id)
+        if case.oracle_only:
+            problems.append(f"{case_id} is marked oracle_only: a frozen record, never re-recorded")
+        if wire.golden_path(golden_dir, case_id).exists():
+            problems.append(
+                f"{case_id} already has a golden. A frozen one is never re-recorded; a "
+                f"Go-recorded one is changed by deleting it in a reviewed commit first."
+            )
+    if problems:
+        raise SuiteError("refusing to record:\n  " + "\n  ".join(problems))
+    principals = fixture.principals_from_token_file(token_file)
     outcome = Outcome()
     answers = execute(base_url, principals, corpus, outcome)
-    skipped = skipped_on(corpus, server_is_oracle=False)
-    problems = check_declared_normalizations(corpus, answers, skipped)
-
-    # 🔴 A 2xx, NOT "ANYTHING BUT THE NO-ROUTE 404": the first draft of this floor counted
-    # any other answer as served, and the ORACLE passed it — its uniform 401 to the
-    # unauthenticated go-only row is not a 404. Measured by pointing the recorder at the
-    # oracle; `test_the_recorder_REFUSES_a_server_that_does_not_serve_the_route` pins it.
-    served: dict[str, bool] = {}
-    for case in go_only:
-        resp, _fired = answers[case.id]
-        route = cases_mod._route_of(case) or case.id
-        real = resp.status is not None and 200 <= resp.status < 300
-        served[route] = served.get(route, False) or real
-    for route, ok in sorted(served.items()):
-        if not ok:
-            problems.append(
-                f"no go_only row addressing {route} got a 2xx — the rows a real server "
-                f"answers got the no-route 404 or a refusal, so this server does not serve "
-                f"it. Is --base-url the Go server built from this tree? Recording would "
-                f"file a refusal as the Go-only contract."
-            )
-
+    skipped = skipped_on(corpus)
+    problems += [
+        p for p in check_declared_normalizations(corpus, answers, skipped)
+        if p.split(":", 1)[0] in ids
+    ]
     records = {
         c.id: wire.record(c, answers[c.id][0]) for c in corpus.cases if c.id not in skipped
     }
@@ -796,26 +738,26 @@ def record_go_only(
     check_head_pairs(corpus, records, outcome, skipped)
     if outcome.failures:
         raise SuiteError(
-            "refusing to record go_only goldens: the Go server violates a relational "
+            "refusing to record goldens: the Go server violates a relational "
             "property, so recording would bake the violation in.\n  "
             + "\n  ".join(outcome.failures)
         )
     texts: dict[str, str] = {}
-    for case in go_only:
-        rec = dict(records[case.id])
-        rec["recorded_from"] = GO_ONLY_RECORDED_FROM
+    for case_id in ids:
+        rec = dict(records[case_id])
+        rec["recorded_from"] = RECORDED_FROM_GO
         text = wire.dumps(rec)
-        problems += check_no_host_leak(text, f"the go_only golden for {case.id!r}")
-        texts[case.id] = text
+        problems += check_no_host_leak(text, f"the golden for {case_id!r}")
+        texts[case_id] = text
     if problems:
-        raise SuiteError("refusing to record go_only goldens:\n  " + "\n  ".join(problems))
+        raise SuiteError("refusing to record goldens:\n  " + "\n  ".join(problems))
     for case_id, text in texts.items():
         path = wire.golden_path(golden_dir, case_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        outcome.line(f"WROTE {case_id} (recorded_from: {GO_ONLY_RECORDED_FROM})")
+        outcome.line(f"WROTE {case_id} (recorded_from: {RECORDED_FROM_GO}) — REVIEW IT")
     outcome.line(
-        f"RECORDED go_only={len(texts)} requests={outcome.requests} "
+        f"RECORDED cases={len(texts)} requests={outcome.requests} "
         f"assertions={outcome.assertions}"
     )
     return outcome
@@ -875,35 +817,26 @@ def run(
     token_file: Path,
     golden_dir: Path = GOLDEN_DIR,
     corpus: cases_mod.Corpus | None = None,
-    *,
-    assert_oracle_specific: bool = True,
 ) -> Outcome:
-    """Replay the corpus against any server and diff against the goldens.
+    """Replay the corpus against a running server and diff against the goldens.
 
-    🔴 `assert_oracle_specific` DEFAULTS TO **TRUE**, WHICH IS THE STRICT
-    DIRECTION FOR `oracle_only`, AND THAT IS DELIBERATE. It is also the statement
-    "this server is the oracle", so it SKIPS every `go_only` row — the one thing the
-    oracle cannot answer — and turning it off asserts them. A row marked `oracle_only` records an answer
-    that is the Python server's own shape rather than a contract any implementation
-    can honour (see `cases.Case.oracle_only`). Asserting it against a port fails;
-    skipping it against the ORACLE would silently stop covering the oracle's real
-    behaviour, which is the worse of the two, so a caller that does not say gets the
-    assertion. The CLI turns it off for `--base-url` and REPORTS every skip by id.
+    Every row is compared except those marked `oracle_only` — frozen records of the
+    retired oracle's own shape — which are SKIPPED, named with their reason, and counted
+    in the SUMMARY. The frozen corpus itself is checked first (`check_frozen_corpus`).
     """
     corpus = corpus or cases_mod.load_corpus()
-    principals = oracle.principals_from_token_file(token_file)
+    principals = fixture.principals_from_token_file(token_file)
     outcome = Outcome()
+    for problem in check_frozen_corpus(golden_dir):
+        outcome.failures.append(problem)
+        outcome.line("FAIL frozen-corpus")
     answers = execute(base_url, principals, corpus, outcome)
     # 🔴 THE CASE IS STILL ISSUED. Only the COMPARISON is skipped — because the
     # request itself is part of the run's arithmetic: the corpus issues fifteen
     # deliberate refusals from one client address and the canary at the end is what
     # proves no lockout tripped. Dropping a request would change what the limiter
     # saw, so a skipped row would quietly alter the answers of the rows around it.
-    #
-    # `assert_oracle_specific=True` IS THE STATEMENT "THIS SERVER IS THE ORACLE", so it
-    # also decides the mirror mark: `go_only` rows are skipped exactly when
-    # `oracle_only` rows are asserted. See `skipped_on`.
-    skipped = skipped_on(corpus, server_is_oracle=assert_oracle_specific)
+    skipped = skipped_on(corpus)
     for problem in check_declared_normalizations(corpus, answers, skipped):
         outcome.failures.append(problem)
         outcome.line("FAIL normalization " + problem.split(":")[0])
@@ -913,9 +846,7 @@ def run(
         resp, _fired = answers[case.id]
         if case.id in skipped:
             outcome.skipped.append(case.id)
-            outcome.line(
-                f"SKIP {case.id} ({skip_label(corpus, case.id)}: {_why(case)})"
-            )
+            outcome.line(f"SKIP {case.id} (oracle-specific: {case.oracle_only_why})")
             continue
         records[case.id] = wire.record(case, resp)
         golden = wire.read_golden(golden_dir, case.id)
@@ -965,23 +896,6 @@ def run(
     return outcome
 
 
-def run_against_oracle(golden_dir: Path = GOLDEN_DIR, corpus: cases_mod.Corpus | None = None,
-                       **oracle_kwargs) -> Outcome:
-    """Boot the Python oracle over a fresh world and replay against it.
-
-    Every `oracle_only` row is ASSERTED here — this function is the one place that
-    knows the server it is talking to IS `server/server.py` — and every `go_only`
-    row is SKIPPED, reported by id and counted, because the oracle serves no such
-    route.
-    """
-    with tempfile.TemporaryDirectory(prefix="cairn-conformance-") as td:
-        with oracle.running_oracle(Path(td), **oracle_kwargs) as ora:
-            return run(
-                ora.base_url, ora.token_file, golden_dir, corpus,
-                assert_oracle_specific=True,
-            )
-
-
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -1005,39 +919,21 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="conformance", description=__doc__)
     sub = p.add_subparsers(dest="command", required=True)
 
-    g = sub.add_parser("generate", help="re-record every golden from the oracle")
-    g.add_argument("--golden-dir", type=Path, default=GOLDEN_DIR)
-
+    # 🔴 `--server-binary` IS REQUIRED, AND THAT IS WHAT KEEPS THE ROUTE LEDGER IN THE GATE:
+    # the corpus is validated against the routes that binary declares (`cairn-server
+    # -routes`), so `run_go.sh` cannot replay a corpus that misses a declared route.
     r = sub.add_parser("run", help="replay the corpus and diff against the goldens")
-    r.add_argument("--base-url", default=None, help="default: boot the Python oracle")
-    r.add_argument("--token-file", type=Path, default=None)
-    r.add_argument("--golden-dir", type=Path, default=GOLDEN_DIR)
-    r.add_argument(
-        "--oracle-specific",
-        choices=("skip", "assert"),
-        default="skip",
-        help=(
-            "what to do with a row marked `oracle_only` — a response whose shape is "
-            "the Python server's own artifact rather than a contract (see "
-            "`cases.Case.oracle_only`). `skip` (the default for --base-url) does NOT "
-            "compare it and names every skipped id with its reason in the output and "
-            "in the SUMMARY; `assert` compares it, which is what you want when "
-            "--base-url points at a hand-started ORACLE rather than at a port. "
-            "`assert` also SKIPS every `go_only` row (a route only the Go server "
-            "serves) and `skip` compares them — the mirror mark, decided by the same "
-            "statement about which server this is. "
-            "Omitting --base-url boots the oracle and always asserts."
-        ),
+    rec = sub.add_parser(
+        "record",
+        help="record goldens for NEW rows from a running Go server "
+             "(use `tests/conformance/run_go.sh record <id>...`)",
     )
-
-    rg = sub.add_parser(
-        "record-go-only",
-        help="record the go_only rows' goldens from a running GO server "
-             "(use `tests/conformance/run_go.sh record-go-only`)",
-    )
-    rg.add_argument("--base-url", required=True)
-    rg.add_argument("--token-file", type=Path, required=True)
-    rg.add_argument("--golden-dir", type=Path, default=GOLDEN_DIR)
+    rec.add_argument("ids", nargs="+", metavar="case-id")
+    for q in (r, rec):
+        q.add_argument("--base-url", required=True)
+        q.add_argument("--token-file", type=Path, required=True)
+        q.add_argument("--server-binary", type=Path, required=True)
+        q.add_argument("--golden-dir", type=Path, default=GOLDEN_DIR)
 
     sub.add_parser("normalizations", help="print the declared normalization table")
 
@@ -1049,36 +945,24 @@ def main(argv: list[str] | None = None) -> int:
         _print_normalizations()
         return 0
     if args.command == "build-store":
-        root = oracle.build_store(args.dest)
-        tokens = oracle.mint_tokens()
-        token_file = oracle.write_token_file(args.dest.parent / "tokens", tokens)
+        root = fixture.build_store(args.dest)
+        tokens = fixture.mint_tokens()
+        token_file = fixture.write_token_file(args.dest.parent / "tokens", tokens)
         journal = write_arc_journal(args.dest.parent / "arcs" / "journal.jsonl")
         print(f"store={root}")
         print(f"token-file={token_file}")
         print(f"arc-journal={journal}")
         sources = write_source_journal(args.dest.parent / "sources" / "sources.jsonl")
         print(f"source-journal={sources}")
-        print("env: " + " ".join(f"{k}={v}" for k, v in oracle.ORACLE_ENV.items()))
+        print("env: " + " ".join(f"{k}={v}" for k, v in fixture.SERVER_ENV.items()))
         return 0
-    if args.command == "generate":
-        outcome = generate(args.golden_dir)
+    corpus = cases_mod.load_corpus(routes=cases_mod.declared_routes(args.server_binary))
+    if args.command == "record":
+        outcome = record(args.base_url, args.token_file, args.ids, args.golden_dir, corpus)
         for line in outcome.lines:
             print(line)
         return 0
-    if args.command == "record-go-only":
-        outcome = record_go_only(args.base_url, args.token_file, args.golden_dir)
-        for line in outcome.lines:
-            print(line)
-        return 0
-    if args.base_url is None:
-        outcome = run_against_oracle(args.golden_dir)
-    else:
-        if args.token_file is None:
-            p.error("--token-file is required with --base-url")
-        outcome = run(
-            args.base_url, args.token_file, args.golden_dir,
-            assert_oracle_specific=args.oracle_specific == "assert",
-        )
+    outcome = run(args.base_url, args.token_file, args.golden_dir, corpus)
     for line in outcome.lines:
         print(line)
     if outcome.failures:
