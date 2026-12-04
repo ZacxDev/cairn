@@ -108,8 +108,8 @@ var logNotes = logQuerySyntax + "\n" +
 // reads it before writing a QUERY: what the syntax IS, and that grep's is not it.
 const logQuerySyntax = "QUERY SYNTAX — full-text search, NOT regex or grep: per-word, with English stemming (`deploys`\n" +
 	"matches `deploy`). Words (every one must match), \"an exact phrase\", a OR b, -excluded. `\\|` `.*` `^` `$`\n" +
-	"`[a-z]` `(?i)` `-i` are not operators: a query using them is searched as its translation into words,\n" +
-	"and the answer prints `(searched as: …)`."
+	"`[a-z]` `\\b` `(?i)` are not operators: outside quotes, a query using them is searched as its translation\n" +
+	"into words (an exclusion keeps its -) and the answer prints `(searched as: …)`; a quoted phrase is never changed."
 
 // Log is the verb.
 func Log(env Env, opts Options) (int, error) {
@@ -182,6 +182,14 @@ func Log(env Env, opts Options) (int, error) {
 			"-transcript-single-user with a database, and a build that has it)\n", cfg.URL)
 		return ExitUnreachableNoCache, nil
 	case a.status == http.StatusBadRequest:
+		// A refused TRANSLATED query says what was searched first: what the index refused is not what
+		// was written.
+		var refused struct {
+			Translated *transcriptwire.LogTranslation `json:"translated"`
+		}
+		if json.Unmarshal(a.body, &refused) == nil {
+			fmt.Fprint(env.Stderr, translationNote(refused.Translated))
+		}
 		fmt.Fprintf(env.Stderr, "cairn: log: the listener refused the request%s\n", oneLineSuffix(a.body))
 		return ExitUsage, nil
 	case a.status == http.StatusUnauthorized:

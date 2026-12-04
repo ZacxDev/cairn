@@ -828,7 +828,7 @@ func TestARegexStyleQueryFindsWhatItsTranslationFinds(t *testing.T) {
 		{`deploy\|fail`, `deploy OR fail`, []string{"s-pgidx-rx-deploy", "s-pgidx-rx-fail"}},
 		{`deploy|fail`, `deploy OR fail`, []string{"s-pgidx-rx-deploy", "s-pgidx-rx-fail"}},
 		{`zircon.*ledger`, `zircon ledger`, []string{"s-pgidx-rx-both"}},
-		{`"^zircon\s+ledger"`, `zircon ledger`, []string{"s-pgidx-rx-both"}},
+		{`^zircon\s+ledger`, `zircon ledger`, []string{"s-pgidx-rx-both"}},
 	} {
 		plain, grep := ask(tc.plain), ask(tc.grep)
 		if got := sessions(plain); !slices.Equal(got, tc.want) {
