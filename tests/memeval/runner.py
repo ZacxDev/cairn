@@ -55,6 +55,9 @@ class RunConfig:
     extra_env: dict[str, str] = field(default_factory=dict)
     allow_third_party_raw_log: bool = False
     max_turns: int = B.MAX_TURNS
+    #: the frozen snapshot's identity (`snapshot.Snapshot.identity()`), or None for the LIVE corpus.
+    #: Written into EVERY record, so `gate` can refuse repeats taken on different corpora.
+    snapshot: dict | None = None
 
 
 def load_questions(path: Path) -> list[dict]:
@@ -77,7 +80,8 @@ def run_one(q: dict, arm: str, model: B.Model, cfg: RunConfig, bin_dir: Path, bu
     else:
         rec0, lines = B.run_claude(cfg.bins, model, arm, q["question"], sp, cwd, bin_dir, cfg.extra_env,
                                    cfg.max_turns)
-    rec = {"key": key, "qid": q["id"], "arm": arm, "model": model.key, "model_id": model.model_id, **rec0}
+    rec = {"key": key, "qid": q["id"], "arm": arm, "model": model.key, "model_id": model.model_id,
+           "snapshot": cfg.snapshot, **rec0}
     budget.add(rec["cost"])
     raw = cfg.out / f"{key}.stream.jsonl"
     raw.write_text("\n".join(lines))
@@ -102,7 +106,7 @@ def run_all(questions: list[dict], arm_list: list[str], models: list[B.Model], c
         shutil.rmtree(cfg.scratch_root, ignore_errors=True)
         raise A.Refused(why)
     try:
-        A.check_tools(arm_list, cfg.tools, cfg.scratch_root)
+        A.check_tools(arm_list, cfg.tools, cfg.scratch_root, agent_path=B.SYSTEM_PATH)
     except A.Refused:
         shutil.rmtree(cfg.scratch_root, ignore_errors=True)
         raise

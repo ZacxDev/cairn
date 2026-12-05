@@ -168,7 +168,7 @@ L0's failure modes are also in §2:
 | Cost | Highest write cost: every handoff writes; ~19k lines of agent-config writer code and tests maintained | Skill rewrites in ~8 skills; `subsystem_touch.py`'s touch-recording half becomes deletable; small cairn change (§5.3) | Lowest write cost; largest accuracy loss; facts older than 90 days are lost to future sessions |
 | Migration | none | None for data (the v1 plan's Q7 decision: existing entries stay readable); skills change in one agent-config PR; writer code deleted only after §6 passes | Freeze the store; rewrite readers |
 | Reversibility | — | **Reversible.** The store is untouched; a retired write path is a skill-text revert. The cost of a wrong call is the conclusions not written while it lasts. L2 holds their raw form for 90 days, so they can be backfilled | Freezing is reversible; deleting is not. Every week frozen loses conclusions that only exist briefly in the log |
-| Risk | Keeps spending effort on the half of the system the eval rates lower for episodic questions | A narrower write trigger is prose, applied by the agent (see §5.1 for the deterministic part) | Same as cost; also shrinks transcript visibility (§7 Q7) |
+| Risk | Keeps spending effort on the half of the system the eval rates lower for episodic questions | A narrower write trigger is prose, applied by the agent (see §5.1 for the deterministic part) | Same as cost. (Transcript visibility is NOT affected: the client write ledger, not the trailer, keeps a written scope in `V`; §8 Q7) |
 
 **Why not the v1 plan's consolidation now.** §3.5 of the v1 plan has a plugin read recent sessions
 and propose cited facts. On r02/r03, the l2 arm **was** a model reading the source session, and it
@@ -208,7 +208,8 @@ its citation into L2.
 - memos (coordination, not memory);
 - arc registration (an L1 pointer);
 - `If-Match`/`If-None-Match` writes;
-- trailers, which are load-bearing for `V` (v1 plan §4);
+- trailers, which stay an extra, grow-only input to `V` (v1 plan §4). They are not its only write
+  half: the client write ledger records every write's scope independently of L0 (§8 Q7);
 - the snapshot cache.
 
 **The deterministic part.** `cairn validate` (the write path's predicate) can require a leading
@@ -364,11 +365,22 @@ The arm's tool text **already** told the model to filter by time or session and 
    quota?
 6. **Eval budget**: approve the frozen-snapshot harness change, ≥6 repeats per run, and roughly
    doubling the private question set with the three Phase 3 strata?
-7. **Transcript visibility.** Fewer L0 writes means fewer attribution trailers. Trailers are the
-   write half of every transcript's visibility set `V` (v1 plan §4), so slimming will **narrow** who
-   can see a session on shared instances. Single-user instances are unaffected. Accept that, or
-   decouple `V` from bullet trailers (e.g. derive it from arcs or the session's repo) before
-   Phase 4?
+7. **Transcript visibility.** Fewer L0 writes means fewer attribution trailers. ⚠ **CORRECTED
+   (2026-12-04): this question first said slimming would NARROW who can see a session. That was the
+   wrong direction.** A non-owner sees a transcript only if `V` is non-empty and they can read
+   EVERY scope in it (`Policy.Visible`), so a scope missing from `V` **widens** who can read it;
+   only an EMPTY `V` narrows, to owner-only. And trailers are not the only write half: every client
+   write verb (`append`, `put`, `create`, `arc-register`, `memo-send`, `memo-retract`) records the
+   scope it resolved in the session's client ledger, which the pod folds into `V` with no L0
+   involvement. That ledger is the trailer-independent write source. Measured on one host's capture
+   state (4,120 sessions, each instance's own store snapshot): trailers decided `V` for **0** of
+   them. Every session with a trailer either already had the trailer's scope from its ledger/headers
+   (23) or had `*` and was owner-only regardless (539); none had a trailer as its only non-empty
+   `V`. Deriving `V` from repo/arcs instead was measured too, and it would have changed 879 existing
+   sessions (872 gain viewers, 7 lose), so it was not taken.
+   - **Operator decision (cairn#334, item 2: "decouple first"), resolved:** already decoupled by the
+     client write ledger; guards added (`TestEveryWriteVerbLedgersItsResolvedScope`,
+     `TestAWriteWithNoTrailerKeepsItsScopeInV`). No session's visibility changes.
 8. **`log query`**: approve the `EXPLAIN` pre-flight refusal and the GIN-through-barrier
    measurement, and keep `query` out of skills until an eval shows lift?
 

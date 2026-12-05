@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .arms import ARMS
+from .verify import STRATA
 from .spend import is_run_record
 
 ABBREV = {"correct": "C", "stale": "S", "wrong": "W", "abstain": "A", "ungraded": "?", "unparsed": "!"}
@@ -82,6 +83,10 @@ def render(recs: list[dict], qs: dict[str, dict], per_question: bool = True) -> 
     cats = sorted({q["category"] for q in qs.values()})
     out.append(table(recs, lambda r: (qs[r["qid"]]["category"], r["arm"]),
                      [(c, x) for c in cats for x in arms], "Category x arm (all models)"))
+    strata = [s for s in STRATA if any(q.get("stratum") == s for q in qs.values())]
+    if strata:
+        out.append(table(recs, lambda r: (qs[r["qid"]].get("stratum") or "-", r["arm"]),
+                         [(s, x) for s in strata for x in arms], "Stratum x arm (all models)"))
     if per_question:
         out.append(f"### Per question (label per arm, {' | '.join(models)})\n")
         out.append("| q | cat | in L0 | " + " | ".join(arms) + " |\n|" + "---|" * (3 + len(arms)))
@@ -92,8 +97,29 @@ def render(recs: list[dict], qs: dict[str, dict], per_question: bool = True) -> 
             out.append(f"| {qid} | {q['category']} | {'yes' if q.get('answer_in_cairn') else 'no'} | "
                        + " | ".join(cells) + " |")
     total = sum((r["cost"] or 0.0) for r in recs)
+    snaps = sorted({((r.get("snapshot") or {}).get("id") or LIVE) for r in recs})
+    out.insert(0, "corpus: " + (_corpus_line(snaps[0]) if len(snaps) == 1 else "MIXED " + ", ".join(snaps)) + "\n")
     out.append(f"\nrun spend: ${total:.4f} over {len(recs)} runs")
     return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- the corpus
+
+LIVE = "live"
+
+
+def snapshot_ids(repeats: list[list[dict]], qids: set[str]) -> set[str]:
+    """The corpus every run was answered on: a frozen snapshot's id, or `live` (no snapshot, including
+    records from before the field existed). 🔴 More than one value means the repeats did not see the
+    same corpus, and a comparison across them measures the corpus drift as well as the arms."""
+    return {((r.get("snapshot") or {}).get("id") or LIVE) for rep in repeats for r in rep if r["qid"] in qids}
+
+
+def _snapshot_refusal(ids: set[str]) -> str | None:
+    if len(ids) > 1:
+        return (f"the repeats were answered on {len(ids)} different corpora ({', '.join(sorted(ids))}); "
+                "run every repeat on ONE frozen snapshot")
+    return None
 
 
 # --------------------------------------------------------------------------- the gate
@@ -183,9 +209,13 @@ def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
 
     Refuses (ValueError) a repeat with a missing, ungraded or unparsed run, and an (arm, model)
     not measured in EVERY repeat: a spread over unequal samples is not a spread."""
+    why = _snapshot_refusal(snapshot_ids(repeats, qids))
+    if why:
+        raise ValueError(why)
     per = [_repeat_scores(r, qids) for r in repeats]
     keys = set().union(*per) if per else set()
-    base: dict = {"n_questions": len(qids), "repeats": len(repeats)}
+    base: dict = {"n_questions": len(qids), "repeats": len(repeats),
+                  "snapshot": next(iter(snapshot_ids(repeats, qids)), LIVE)}
     for k in sorted(keys):
         runs = []
         for i, p in enumerate(per):
@@ -227,6 +257,9 @@ def gate_spread(repeats: list[list[dict]], qids: set[str], baseline: dict, toler
         return 2, [SpreadRow("*", "*", [], None, None, False,
                              f"COULD NOT VOUCH: baseline is over {baseline.get('n_questions')} questions, "
                              f"this set has {len(qids)}")]
+    why = _snapshot_refusal(snapshot_ids(repeats, qids))
+    if why:
+        return 2, [SpreadRow("*", "*", [], None, None, False, f"COULD NOT VOUCH: {why}")]
     per = [_repeat_scores(r, qids) for r in repeats]
     keys = sorted(set().union(*per)) if per else []
     rows: list[SpreadRow] = []
@@ -297,6 +330,7 @@ class CompareResult:
     clauses: list[tuple[str, bool, str]]   # (name, ok, detail)
     why: str = ""
     grader: str | None = None
+    snapshot: str | None = None
 
 
 #: An LLM grader id is `llm:<model>|prompt=<p>|thinking=<t>` (judge.JudgeConfig.id). Anything else under
@@ -321,11 +355,16 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
     `mean(l0) > 0` must both hold, because every arm at 0 satisfies clauses 1 and 2 trivially."""
     grader: str | None = None
 
+    snaps = snapshot_ids(repeats, qids)
+    snapshot = next(iter(snaps)) if len(snaps) == 1 else None
+
     def refuse(why: str, model=None) -> CompareResult:
-        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}", grader)
+        return CompareResult(2, model, {}, {}, [], f"COULD NOT VOUCH: {why}", grader, snapshot)
 
     if not repeats:
         return refuse("no repeats")
+    if _snapshot_refusal(snaps):
+        return refuse(_snapshot_refusal(snaps))
     if dirs is not None:
         real = [str(Path(d).resolve()) for d in dirs]
         if len(set(real)) != len(real):
@@ -377,13 +416,17 @@ def gate_compare(repeats: list[list[dict]], qids: set[str], dirs: list | None = 
         ("both >= l0", c2, f"{mean['both']:.2f} vs {mean['l0']:.2f}"),
         ("none == 0 every repeat", c3, ", ".join(map(str, runs["none"]))),
     ]
-    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses, grader=grader)
+    return CompareResult(0 if (c1 and c2 and c3) else 1, model, mean, runs, clauses, grader=grader, snapshot=snapshot)
+
+
+def _corpus_line(snap: str | None) -> str:
+    return "LIVE (unpinned — not comparable across days)" if snap == LIVE else f"snapshot {snap}"
 
 
 def render_compare(r: CompareResult) -> str:
     if r.code == 2 and not r.clauses:
-        return f"grader: {r.grader or 'none'}\n{r.why}\nGATE: COULD NOT VOUCH"
-    lines = [f"grader: {r.grader}", f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
+        return f"grader: {r.grader or 'none'}\ncorpus: {r.snapshot or 'mixed'}\n{r.why}\nGATE: COULD NOT VOUCH"
+    lines = [f"grader: {r.grader}", f"corpus: {_corpus_line(r.snapshot)}", f"model {r.model}, {len(r.runs['l0'])} repeat(s)", "| arm | correct per repeat | mean |", "|---|---|---|"]
     lines += [f"| {a} | {', '.join(map(str, r.runs[a]))} | {r.means[a]:.2f} |" for a in COMPARE_ARMS]
     lines += ["", "| clause | verdict | detail |", "|---|---|---|"]
     lines += [f"| {n} | {'ok' if ok else 'FAIL'} | {d} |" for n, ok, d in r.clauses]
