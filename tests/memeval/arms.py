@@ -159,13 +159,17 @@ class ToolCommands:
     clean_env: bool = False
     #: run the wrapped tool from this directory instead of the agent's scratch cwd
     cwd: str | None = None
-    #: a FROZEN curated cache (snapshot.l0_copy): the curated verbs get `--cache <this>` beside
-    #: `--no-sync`, so the l0 surface reads the pinned copy and never the host's live cache
-    l0_cache: str | None = None
+    #: a FROZEN home (snapshot.l0_copy): the curated verbs run with `HOME` and `CAIRN_CONFIG` pointed
+    #: into it, so EVERY instance's cache root (`~/.cache/subsystem-store[-<alias>]`) and the routing
+    #: table are the pinned copies and never the host's live ones
+    l0_home: str | None = None
     #: applied on top of `env` for the `log` verbs ONLY (the frozen L2 server's client config):
     #: the curated verbs never see the L2 credential
     log_env: dict[str, str] = field(default_factory=dict)
 
+
+#: The default instance's config file inside a home; its `instances/` and `routes.json` sit beside it.
+L0_CONFIG = ".config/subsystem-store/env"
 
 #: Never handed to a wrapped tool: with a session id in its environment a cairn client
 #: appends what it read to that session's read ledger.
@@ -254,17 +258,17 @@ def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
                 branches.append(f"  log) {_env_prefix(tc, tc.log_env)} {shlex.join(log_cmd)} \"$@\" 2>&1 "
                                 f"| head -c {OUTPUT_CAP};;")
             if l0:
-                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb, and with a
-                # frozen snapshot `--cache <copy>` too. 🔴 A MODEL-SUPPLIED `--cache` IS REFUSED
-                # HERE: the client takes the LAST `--cache` it sees, so passing one through would
-                # let the model re-point the arm at the host's live cache.
-                cache, guard = "", ""
-                if tc.l0_cache:
-                    cache = f"--cache {shlex.quote(tc.l0_cache)} "
-                    guard = ("for a in \"$@\"; do case \"$a\" in --cache|--cache=*) "
-                             "echo 'cairn: --cache is fixed by the eval' >&2; exit 2;; esac; done; ")
-                branches.append(f"  *) {guard}v=\"$1\"; shift; {envp} {shlex.join(tc.cairn)} \"$v\" --no-sync "
-                                f"{cache}\"$@\" 2>&1 | head -c {OUTPUT_CAP};;")
+                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb. With a frozen
+                # snapshot, `HOME` and `CAIRN_CONFIG` point into its copy. NOT `--cache`: it is a
+                # pre-verb option, and the client refuses it for `search --all-scopes` on a
+                # multi-instance host (one directory cannot hold two instances' caches) — measured.
+                # A model cannot re-point it: the wall above admits only `<verb> …`, so nothing can
+                # precede the verb, and the client refuses `--cache` after one (measured on
+                # search, recall and ls-entries).
+                l0env = _env_prefix(tc, {"HOME": tc.l0_home, "CAIRN_CONFIG": f"{tc.l0_home}/{L0_CONFIG}"}
+                                    if tc.l0_home else None)
+                branches.append(f"  *) v=\"$1\"; shift; {l0env} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
+                                f"2>&1 | head -c {OUTPUT_CAP};;")
             invoke = "case \"$1\" in\n" + "\n".join(branches) + "\nesac"
             text = (
                 "#!/usr/bin/env bash\n"

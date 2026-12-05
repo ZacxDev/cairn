@@ -8,7 +8,7 @@ grades the answers with a validated judge, and turns the grades into a gate.
 
 | arm | tools the model may run |
 |---|---|
-| `l0` | the curated store: `cairn recall \| search \| ls-entries`, offline (`--no-sync` forced; with `--snapshot`, a copy of the frozen cache) |
+| `l0` | the curated store: `cairn recall \| search \| ls-entries`, offline (`--no-sync` forced; with `--snapshot`, a copy of the frozen caches) |
 | `l2` | the raw event log through cairn: its `log` verbs, `list \| search \| read \| query` (read-only SQL over the `log_sessions` / `log_units` views) |
 | `both` | `l0` + `l2` |
 | `memlog` | an EXTERNAL raw-log reader (`memlog list \| search \| read \| query`) — the baseline `l2` is compared against, not part of cairn |
@@ -53,7 +53,7 @@ directory of artifacts plus a `MANIFEST.json` holding each one's sha256 and size
 
 | artifact | what it is | how a run uses it |
 |---|---|---|
-| `l0` | a tarball of the curated read cache (`cairn sync`'s cache root) | each `run` extracts a fresh read-only copy; the curated verbs get `--cache <copy>` beside `--no-sync`, and a model-supplied `--cache` is refused (the client takes the LAST one) |
+| `l0` | a tarball of a frozen HOME: every curated instance's cache (`.cache/subsystem-store[-<alias>]`) and the client config beside them (`.config/subsystem-store/`: `env`, `routes.json`, `instances/`, tokens replaced by a placeholder) | each `run` extracts a fresh read-only copy; the curated verbs run with `HOME` and `CAIRN_CONFIG` pointed into it, plus `--no-sync`. Not `--cache`: on a multi-instance host the client refuses one directory for `search --all-scopes` |
 | `l2-*` | whatever was frozen to serve `cairn log` — e.g. the transcript archive, an index dump, the control journal | not read by the harness: a separate serve step stands a server up from them and records it in `served.json` |
 
 The snapshot's **id** is the hash of its manifest, recomputed on every load (a hand-edited
@@ -64,9 +64,9 @@ the live corpus), and `gate` (both modes) and `baseline` refuse repeats answered
 corpora. A cutoff clamp, if one is used, still applies: the snapshot pins what lies before it.
 
 ```bash
-python3 tests/memeval/snapshot.py freeze --root $P/snapshots/<tag> --l0-root subsystem-store \
+python3 tests/memeval/snapshot.py freeze --root $P/snapshots/<tag> --l0-root home \
     --created <when frozen> --cutoff <corpus cutoff> --sources sources.json \
-    --artifact l0=cache.tar --artifact l2-archive=archive.tar --artifact l2-index=index.dump
+    --artifact l0=home.tar --artifact l2-archive=archive.tar --artifact l2-index=index.dump
 python3 tests/memeval/snapshot.py show --root $P/snapshots/<tag> --full     # re-hash every artifact
 #   the serve step records itself: tests/memeval/snapshot.py served --root … --pid … --client-env … --url …
 ```

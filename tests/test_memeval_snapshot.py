@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -23,13 +24,14 @@ from memeval import runner as RU
 from memeval import snapshot as S
 from memeval import verify as V
 
-from test_memeval_harness import QIDS, _cmp, _echo_tool, _rep, _sh
+from test_memeval_harness import QIDS, _cmp, _rep, _sh
 
 
 # ------------------------------------------------------------------ fixtures
 
-def _l0_tar(tmp_path, entries=None, top="subsystem-store") -> Path:
-    entries = entries or {"alpha-notes/kelp.md": "the kelp relay retries 3 times\n"}
+def _l0_tar(tmp_path, entries=None, top="home") -> Path:
+    entries = entries or {".cache/subsystem-store/alpha-notes/kelp.md": "the kelp relay retries 3 times\n",
+                          ".config/subsystem-store/env": "CAIRN_TOKEN=frozen-snapshot-placeholder\n"}
     p = tmp_path / "l0-src.tar"
     with tarfile.open(p, "w") as t:
         for name, text in entries.items():
@@ -45,7 +47,7 @@ def _snap(tmp_path, name="snap", **over) -> S.Snapshot:
     src.mkdir()
     arch = src / "archive.tar"
     arch.write_bytes(b"pretend archive " + name.encode())
-    kw = {"created": "2000-01-02T00:00:00Z", "cutoff": "2000-01-01T00:00:00Z", "l0_root": "subsystem-store"}
+    kw = {"created": "2000-01-02T00:00:00Z", "cutoff": "2000-01-01T00:00:00Z", "l0_root": "home"}
     kw.update(over)
     S.freeze(tmp_path / name, {"l0": _l0_tar(src), "l2-archive": arch}, **kw)
     return S.load(tmp_path / name)
@@ -97,7 +99,7 @@ def test_freeze_refuses_a_root_inside_a_git_work_tree_and_unknown_artifact_names
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     tar = _l0_tar(tmp_path)
-    kw = {"created": "x", "cutoff": "y", "l0_root": "subsystem-store"}
+    kw = {"created": "x", "cutoff": "y", "l0_root": "home"}
     with pytest.raises(S.SnapshotError, match="git work tree"):
         S.freeze(repo / "snap", {"l0": tar}, **kw)
     with pytest.raises(S.SnapshotError, match="must be `l0` or start"):
@@ -112,8 +114,9 @@ def test_l0_copy_is_a_fresh_read_only_extraction_and_checks_the_tarball_hash(tmp
     snap = _snap(tmp_path)
     one = S.l0_copy(snap, tmp_path / "c1")
     two = S.l0_copy(snap, tmp_path / "c2")
-    assert one != two and (one / "alpha-notes/kelp.md").read_text() == "the kelp relay retries 3 times\n"
-    assert stat_mode(one / "alpha-notes/kelp.md") == 0o444
+    kelp = ".cache/subsystem-store/alpha-notes/kelp.md"
+    assert one != two and one.name == "home" and (one / kelp).read_text() == "the kelp relay retries 3 times\n"
+    assert stat_mode(one / kelp) == 0o444
     t = snap.artifact("l0")
     data = bytearray(t.read_bytes())
     data[-1] ^= 1                                               # tar padding: size unchanged
@@ -146,29 +149,31 @@ def test_served_vouches_only_for_THIS_snapshot_and_a_LIVE_process(tmp_path):
 
 # ------------------------------------------------------------------ the shim
 
-def test_the_l0_shim_reads_the_pinned_cache_offline_and_refuses_a_model_cache(tmp_path):
-    tool = _echo_tool(tmp_path)
-    tc = A.ToolCommands(cairn=tool, env={"HOME": "/h"}, l0_cache="/pinned/cache", log_env={"CAIRN_CONFIG": "/l2.env"})
+def _env_tool(tmp_path) -> list[str]:
+    f = tmp_path / "env_tool.py"
+    f.write_text("import os, sys\nprint('ARGV', sys.argv[1:])\n"
+                 "print('HOME', os.environ.get('HOME'), 'CFG', os.environ.get('CAIRN_CONFIG'))\n")
+    return [sys.executable, str(f)]
+
+
+def test_the_l0_shim_reads_the_PINNED_home_offline_and_the_log_verbs_get_only_the_l2_config(tmp_path):
+    tc = A.ToolCommands(cairn=_env_tool(tmp_path), env={"HOME": "/real-home"}, l0_home="/pinned/home",
+                        log_env={"CAIRN_CONFIG": "/l2.env"})
     b = A.make_shims(tmp_path / "bin", "both", tc)
     out = _sh(b, "cairn search kelp").stdout
-    assert "ARGV ['search', '--no-sync', '--cache', '/pinned/cache', 'kelp']" in out
-    for spelled in ("cairn search --cache /home/x/.cache/subsystem-store kelp", "cairn recall --cache=/live --scope s"):
-        r = _sh(b, spelled)
-        assert r.returncode == 2 and "fixed by the eval" in r.stderr and "ARGV" not in r.stdout, spelled
-    # the L2 client config reaches `log` and never the curated verbs
-    env_tool = tmp_path / "env_tool.py"
-    env_tool.write_text("import os\nprint('CFG', os.environ.get('CAIRN_CONFIG'))\n")
-    tc2 = A.ToolCommands(cairn=[tool[0], str(env_tool)], env={"HOME": "/h"}, l0_cache="/p",
-                         log_env={"CAIRN_CONFIG": "/l2.env"})
-    b2 = A.make_shims(tmp_path / "bin2", "both", tc2)
-    assert "CFG /l2.env" in _sh(b2, "cairn log search kelp").stdout
-    assert "CFG None" in _sh(b2, "cairn search kelp").stdout
+    assert "ARGV ['search', '--no-sync', 'kelp']" in out
+    assert "HOME /pinned/home CFG /pinned/home/.config/subsystem-store/env" in out
+    log = _sh(b, "cairn log search kelp").stdout
+    assert "HOME /real-home CFG /l2.env" in log, "the log verbs read the served L2, never the frozen l0 home"
+    # nothing can precede the verb, so a pre-verb `--cache` cannot re-point the curated verbs
+    r = _sh(b, "cairn --cache /real-home/.cache/subsystem-store search kelp")
+    assert r.returncode == 2 and "ARGV" not in r.stdout
 
 
-def test_without_a_snapshot_the_l0_shim_is_unchanged(tmp_path):
-    tool = _echo_tool(tmp_path)
-    b = A.make_shims(tmp_path / "bin", "l0", A.ToolCommands(cairn=tool, env={"HOME": "/h"}))
-    assert "ARGV ['search', '--no-sync', 'kelp']" in _sh(b, "cairn search kelp").stdout
+def test_without_a_snapshot_the_l0_shim_reads_the_real_home(tmp_path):
+    b = A.make_shims(tmp_path / "bin", "l0", A.ToolCommands(cairn=_env_tool(tmp_path), env={"HOME": "/h"}))
+    out = _sh(b, "cairn search kelp").stdout
+    assert "ARGV ['search', '--no-sync', 'kelp']" in out and "HOME /h CFG None" in out
 
 
 # ------------------------------------------------------------------ run --snapshot / --repeats
@@ -178,9 +183,9 @@ def capture_runs(monkeypatch):
     seen = []
 
     def fake(qs, arms, models, cfg, budget, conc=3):
-        seen.append({"out": cfg.out, "budget": budget, "snapshot": cfg.snapshot, "l0_cache": cfg.tools.l0_cache,
+        seen.append({"out": cfg.out, "budget": budget, "snapshot": cfg.snapshot, "l0_home": cfg.tools.l0_home,
                      "log_env": dict(cfg.tools.log_env),
-                     "cache_exists": bool(cfg.tools.l0_cache) and Path(cfg.tools.l0_cache).is_dir()})
+                     "home_exists": bool(cfg.tools.l0_home) and Path(cfg.tools.l0_home, ".cache").is_dir()})
         return []
     monkeypatch.setattr(RU, "run_all", fake)
     return seen
@@ -226,9 +231,9 @@ def test_run_with_a_snapshot_pins_l0_and_records_the_identity(tmp_path, capture_
                      "--models", "haiku", "--cairn-cmd", _tool(tmp_path), "--repeats", "2",
                      "--snapshot", str(snap.root)]) == 0
     assert [c["snapshot"] for c in capture_runs] == [snap.identity()] * 2
-    assert all(c["cache_exists"] and c["l0_cache"].endswith("/subsystem-store") for c in capture_runs)
+    assert all(c["home_exists"] and c["l0_home"].endswith("/home") for c in capture_runs)
     assert capture_runs[0]["log_env"] == {}, "an l0-only run needs no L2 server and gets no L2 credential"
-    assert not Path(capture_runs[0]["l0_cache"]).exists(), "the l0 copy is removed when the run ends"
+    assert not Path(capture_runs[0]["l0_home"]).exists(), "the l0 copy is removed when the run ends"
 
 
 def test_an_l2_arm_on_a_snapshot_nothing_serves_is_refused_before_any_run(tmp_path, capture_runs, capsys):

@@ -5,9 +5,12 @@ the host's LIVE curated cache and the `l2` arm a live server behind a date clamp
 apart differed in their inputs as well as in sampling. A snapshot is a directory of ARTIFACTS plus
 a `MANIFEST.json` naming each one's sha256 and size:
 
-  * `l0`         — a tarball of the curated read cache (`cairn sync`'s cache root). Each `run`
-                   extracts a FRESH copy and the `l0` shim passes `--cache <copy> --no-sync`, so a
-                   reader can neither sync it nor write into the pinned bytes.
+  * `l0`         — a tarball of a frozen HOME: every curated instance's read cache
+                   (`.cache/subsystem-store[-<alias>]`) and the client config beside them
+                   (`.config/subsystem-store/{env,routes.json,instances/}`, tokens replaced by a
+                   placeholder — an offline read needs none). Each `run` extracts a FRESH copy and
+                   the `l0` shim runs the curated verbs with `HOME`/`CAIRN_CONFIG` pointed into it
+                   and `--no-sync`, so a reader can neither sync it nor write into the pinned bytes.
   * `l2-*`       — whatever the operator froze to serve `cairn log` (an archive tarball, an index
                    dump, a database directory). The harness does not interpret them: a separate
                    serve step stands a server up from them and writes `served.json`, and `run`
@@ -72,7 +75,7 @@ def freeze(root: Path, artifacts: dict[str, Path], *, created: str, cutoff: str,
            sources: dict | None = None, move: bool = False) -> dict:
     """Write `root/MANIFEST.json` over `artifacts` ({name: file}) and return it.
 
-    `l0` is required (a tarball whose top-level directory is `l0_root`); every other name must start
+    `l0` is required (a tarball whose single top-level directory is `l0_root`); every other name must start
     `l2-`. Each file is copied (or moved) to `root/<name><suffix>`, chmod 0600, and hashed."""
     root = Path(root).expanduser().resolve()
     if _inside_git_worktree(root):
@@ -150,7 +153,7 @@ def load(root: Path, *, full: bool = False) -> Snapshot:
 
 
 def l0_copy(snap: Snapshot, dest: Path) -> Path:
-    """Extract a FRESH copy of the curated cache under `dest` and return its cache root.
+    """Extract a FRESH copy of the frozen l0 tree under `dest` and return its top directory.
 
     A copy per invocation, read-only, so nothing a reader does can alter the pinned bytes, and two
     concurrent harness runs never share one. The tarball's sha256 is re-checked first (it is small)."""

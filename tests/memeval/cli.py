@@ -108,7 +108,7 @@ def cmd_run(a) -> int:
                     served = S.served(snap)
                     tools.log_env = {"CAIRN_CONFIG": served["client_env"], "MEMEVAL_SNAPSHOT_ID": snap.id}
                 tmp = Path(tempfile.mkdtemp(prefix="memeval-l0-"))
-                tools.l0_cache = str(S.l0_copy(snap, tmp))
+                tools.l0_home = str(S.l0_copy(snap, tmp))
             except S.SnapshotError as e:
                 print(f"run: refusing — {e}", file=sys.stderr)
                 if tmp:
