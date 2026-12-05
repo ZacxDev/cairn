@@ -29,6 +29,7 @@ from memeval import backends as B  # noqa: E402
 from memeval import judge as J  # noqa: E402
 from memeval import report as R  # noqa: E402
 from memeval import runner as RU  # noqa: E402
+from memeval import snapshot as S  # noqa: E402
 from memeval import verify as V  # noqa: E402
 from memeval import world as W  # noqa: E402
 from memeval.spend import spent_in  # noqa: E402
@@ -45,6 +46,32 @@ def _bins(a) -> B.Binaries:
     return b
 
 
+#: A run with N > 1 repeats writes repeat k to `<out>/rep-<k>`; every other verb, handed `<out>`,
+#: reads those subdirectories as the repeats (see `expand_repeats`).
+REPEAT_PREFIX = "rep-"
+#: The operator's decision (cairn#334, decision 3): at least 6 repeats per arm by default. At 3,
+#: one arm's mean carried a standard error of ~1.1 answers (design §6.1).
+DEFAULT_REPEATS = 6
+
+
+def repeat_dirs(out: Path, n: int) -> list[Path]:
+    return [out] if n == 1 else [out / f"{REPEAT_PREFIX}{k}" for k in range(1, n + 1)]
+
+
+def expand_repeats(dirs: list[Path]) -> list[Path]:
+    """Each dir that holds `rep-<k>` subdirectories stands for those repeats, in k order; any other
+    dir is one repeat. A dir holding BOTH run records and repeat subdirs is ambiguous and refused."""
+    out: list[Path] = []
+    for d in dirs:
+        d = Path(d)
+        reps = sorted((x for x in d.glob(f"{REPEAT_PREFIX}*") if x.is_dir()
+                       and x.name[len(REPEAT_PREFIX):].isdigit()), key=lambda x: int(x.name[len(REPEAT_PREFIX):]))
+        if reps and any(R.load(d)):
+            raise SystemExit(f"{d}: holds both run records and {REPEAT_PREFIX}* repeat dirs; pass one or the other")
+        out += reps or [d]
+    return out
+
+
 def _common(p: argparse.ArgumentParser, questions_required: bool = True) -> None:
     p.add_argument("--questions", type=Path, required=questions_required,
                    help="question set (JSONL). Private sets live OUTSIDE the repo")
@@ -56,7 +83,11 @@ def cmd_run(a) -> int:
     models = [B.resolve_model(m) for m in a.models.split(",")]
     arm_list = a.arms.split(",")
     tmp = None
+    snap_id = None
     if a.synthetic:
+        if a.snapshot:
+            print("run: --snapshot does not apply to --synthetic (the synthetic world is already fixed)", file=sys.stderr)
+            return 2
         tmp = Path(tempfile.mkdtemp(prefix="memeval-world-"))
         world = W.build(tmp)
         questions, tools = world.questions, world.tools
@@ -70,16 +101,46 @@ def cmd_run(a) -> int:
         memlog = shlex.split(a.memlog_cmd) if a.memlog_cmd else ([shutil.which("memlog")] if shutil.which("memlog") else [])
         tools = A.ToolCommands(cairn=cairn, cairn_log=shlex.split(a.cairn_log_cmd) if a.cairn_log_cmd else None,
                                memlog=memlog, env={"HOME": str(Path.home())})
+        if a.snapshot:
+            try:
+                snap = S.load(a.snapshot)
+                if set(arm_list) & {"l2", "both"}:
+                    served = S.served(snap)
+                    tools.log_env = {"CAIRN_CONFIG": served["client_env"], "MEMEVAL_SNAPSHOT_ID": snap.id}
+                tmp = Path(tempfile.mkdtemp(prefix="memeval-l0-"))
+                tools.l0_home = str(S.l0_copy(snap, tmp))
+            except S.SnapshotError as e:
+                print(f"run: refusing — {e}", file=sys.stderr)
+                if tmp:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                return 2
+            snap_id = snap.identity()
+            print(f"run: snapshot {snap.id} (created {snap_id['created']}, cutoff {snap_id['cutoff']})", file=sys.stderr)
+        else:
+            print("run: ⚠ NO --snapshot — the LIVE corpus; these runs are not comparable with runs on another day",
+                  file=sys.stderr)
     extra = {"MEMLOG_DB": os.environ["MEMLOG_DB"]} if os.environ.get("MEMLOG_DB") else {}
-    cfg = RU.RunConfig(out=a.out, scratch_root=Path(tempfile.mkdtemp(prefix="memeval-run-")), tools=tools,
-                       bins=_bins(a), profile=A.PromptProfile.load(a.prompt_profile), extra_env=extra,
-                       allow_third_party_raw_log=a.allow_third_party_raw_log, max_turns=a.max_turns)
     qs = RU.load_questions(questions)
     if a.only:
         ids = set(a.only.split(","))
         qs = [q for q in qs if q["id"] in ids]
+    if a.repeats < 1:
+        print("run: --repeats must be at least 1", file=sys.stderr)
+        return 2
+    dirs = repeat_dirs(a.out, a.repeats)
     try:
-        RU.run_all(qs, arm_list, models, cfg, a.budget, a.concurrency)
+        for i, d in enumerate(dirs):
+            # --budget is the TOTAL over every repeat: each repeat may spend what the others left
+            left = a.budget - sum(spent_in(x) for x in dirs if x != d)
+            if a.repeats > 1:
+                print(f"run: repeat {i + 1}/{a.repeats} -> {d}", file=sys.stderr)
+            cfg = RU.RunConfig(out=d, scratch_root=Path(tempfile.mkdtemp(prefix="memeval-run-")), tools=tools,
+                               bins=_bins(a), profile=A.PromptProfile.load(a.prompt_profile), extra_env=extra,
+                               allow_third_party_raw_log=a.allow_third_party_raw_log, max_turns=a.max_turns,
+                               snapshot=snap_id)
+            RU.run_all(qs, arm_list, models, cfg, left, a.concurrency)
+            if a.repeats > 1 and a.out.is_dir():
+                os.chmod(a.out, 0o700)      # run_all made it as a PARENT, under the umask
     except A.Refused as e:
         print(e, file=sys.stderr)
         return 2
@@ -96,12 +157,14 @@ def cmd_judge(a) -> int:
         qs = [q for q in qs if q["id"] in set(a.only.split(","))]
     bins = _bins(a)
     a.out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    reps = expand_repeats([a.out])
+    total = lambda: spent_in(a.out) + sum(spent_in(d) for d in reps if d != a.out)  # noqa: E731
     scratch = Path(tempfile.mkdtemp(prefix="memeval-judge-"))
     try:
         if a.rubric:
             return _rubric(a, qs)
         if a.validate:
-            if spent_in(a.out) >= a.budget:
+            if total() >= a.budget:
                 print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
                 return 2
             out = a.out / f"judge-validation-{cfg.model.key}-{a.judge_prompt}-t{a.thinking}.json"
@@ -116,19 +179,22 @@ def cmd_judge(a) -> int:
                       "question needs a plausible_wrong control)")
                 return 1
         if a.grade:
-            if not (a.force or J.validated(a.out, cfg, qs, a.validation)):
+            # a validation in `--out` itself licenses every repeat under it
+            vals = list(a.validation) + [f for f in a.out.glob("judge-validation-*.json") if a.out not in reps]
+            if not (a.force or J.validated(a.out, cfg, qs, vals)):
                 print(f"judge: refusing to grade — no passing validation for {cfg.id} on this question set in "
                       f"{a.out} or --validation (run --validate first, or --force)", file=sys.stderr)
                 return 2
-            if spent_in(a.out) >= a.budget:
-                print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
-                return 2
-            cost = J.grade(qs, a.out, scratch, cfg, bins, a.concurrency, forced=a.force, regrade=a.regrade,
-                           extra_validation=a.validation)
-            print(f"grading spend: ${cost:.4f}")
+            for d in reps:
+                if total() >= a.budget:
+                    print(f"judge: budget ${a.budget} already spent in {a.out}", file=sys.stderr)
+                    return 2
+                cost = J.grade(qs, d, scratch, cfg, bins, a.concurrency, forced=a.force, regrade=a.regrade,
+                               extra_validation=vals)
+                print(f"grading spend{'' if d == a.out else ' (' + d.name + ')'}: ${cost:.4f}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    print(f"total spend in {a.out}: ${spent_in(a.out):.4f}")
+    print(f"total spend in {a.out}: ${total():.4f}")
     return 0
 
 
@@ -161,18 +227,21 @@ def _rubric(a, qs) -> int:
 
 def _recs_and_qs(a):
     qs = {q["id"]: q for q in RU.load_questions(a.questions)}
-    return [r for r in R.load(a.out) if r["qid"] in qs], qs
+    return [r for d in expand_repeats([a.out]) for r in R.load(d) if r["qid"] in qs], qs
 
 
 def cmd_report(a) -> int:
     recs, qs = _recs_and_qs(a)
     print(R.render(recs, qs, per_question=not a.aggregate_only))
-    print(f"total spend in {a.out} (runs + judging): ${spent_in(a.out):.4f}")
+    reps = expand_repeats([a.out])
+    print(f"total spend in {a.out} (runs + judging): "
+          f"${spent_in(a.out) + sum(spent_in(d) for d in reps if d != a.out):.4f}")
     return 0
 
 
 def _repeats(a) -> tuple[list[list[dict]], set[str]]:
     qs = {q["id"] for q in RU.load_questions(a.questions)}
+    a.outs = expand_repeats(a.outs)
     return [[r for r in R.load(d) if r["qid"] in qs] for d in a.outs], qs
 
 
@@ -222,7 +291,7 @@ def cmd_verify(a) -> int:
         good = V.ok(r)
         bad += not good
         print(f"{r['id']}: schema={r['schema'] or 'ok'} provenance={r['provenance_ok']} "
-              f"in_cairn={r['answer_in_cairn']} (declared {r['declared_in_cairn']}) "
+              f"in_cairn={r['answer_in_cairn']} (declared {r['declared_in_cairn']}) stratum={r['stratum'] or '-'} "
               f"secrets={r['secrets'] or 'none'} {'OK' if good else 'FAIL'}")
     return 1 if bad else 0
 
@@ -237,7 +306,14 @@ def main(argv=None) -> int:
     r.add_argument("--arms", default="l0,l2,both,none", help=f"comma list of {','.join(A.ARMS)}")
     r.add_argument("--models", default="haiku", help=f"comma list of {sorted(B.MODELS)} or claude:<id>/opencode:<id>")
     r.add_argument("--only", help="comma-separated question ids")
-    r.add_argument("--budget", type=float, default=3.0, help="stop starting runs once spend in --out reaches this (USD)")
+    r.add_argument("--budget", type=float, default=3.0,
+                   help="stop starting runs once spend in --out (ALL repeats together) reaches this (USD)")
+    r.add_argument("--repeats", type=int, default=DEFAULT_REPEATS,
+                   help=f"answer every (question, arm, model) this many times (default {DEFAULT_REPEATS}); "
+                        f"with N > 1 repeat k goes to --out/{REPEAT_PREFIX}k")
+    r.add_argument("--snapshot", type=Path,
+                   help="a FROZEN corpus snapshot dir (MANIFEST.json): l0 reads a copy of its cache, l2/both "
+                        "require its served L2, and every record carries its id. Without it: the live corpus")
     r.add_argument("--concurrency", type=int, default=3)
     r.add_argument("--max-turns", type=int, default=B.MAX_TURNS)
     r.add_argument("--prompt-profile", type=Path, help="JSON {preamble, scope_hint}; private, beside the set")

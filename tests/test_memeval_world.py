@@ -70,7 +70,8 @@ def _run_world(tmp_path: Path, backend: str) -> Path:
     else:
         models = ["--models", "haiku"]
     assert cli.main(["run", "--synthetic", "--out", str(out), "--arms", ARMS, *models,
-                     "--claude-bin", _fake("fake_claude.py"), "--budget", "50", "--concurrency", "4"]) == 0
+                     "--claude-bin", _fake("fake_claude.py"), "--budget", "50", "--concurrency", "4",
+                     "--repeats", "1"]) == 0
     judge = ["--questions", str(QUESTIONS), "--out", str(out), "--claude-bin", _fake("fake_claude.py")]
     assert cli.main(["judge", *judge, "--validate"]) == 0
     assert cli.main(["judge", *judge, "--grade"]) == 0
@@ -238,7 +239,7 @@ def test_a_runtime_given_an_argv_without_an_isolation_flag_answers_nothing(tmp_p
     monkeypatch.setattr(B, "claude_argv", no_strict_mcp)
     out = tmp_path / "runs"
     assert cli.main(["run", "--synthetic", "--out", str(out), "--arms", "l0", "--models", "haiku",
-                     "--only", "s01", "--claude-bin", _fake("fake_claude.py")]) == 0
+                     "--only", "s01", "--claude-bin", _fake("fake_claude.py"), "--repeats", "1"]) == 0
     rec = json.loads((out / "s01.l0.haiku.json").read_text())
     assert rec["rc"] == 3 and rec["result"] is None and rec["cost"] is None
     assert "isolation flag(s) missing" in rec["stderr_tail"]

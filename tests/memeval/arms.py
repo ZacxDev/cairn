@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -159,21 +160,31 @@ class ToolCommands:
     clean_env: bool = False
     #: run the wrapped tool from this directory instead of the agent's scratch cwd
     cwd: str | None = None
+    #: a FROZEN home (snapshot.l0_copy): the curated verbs run with `HOME` and `CAIRN_CONFIG` pointed
+    #: into it, so EVERY instance's cache root (`~/.cache/subsystem-store[-<alias>]`) and the routing
+    #: table are the pinned copies and never the host's live ones
+    l0_home: str | None = None
+    #: applied on top of `env` for the `log` verbs ONLY (the frozen L2 server's client config):
+    #: the curated verbs never see the L2 credential
+    log_env: dict[str, str] = field(default_factory=dict)
 
+
+#: The default instance's config file inside a home; its `instances/` and `routes.json` sit beside it.
+L0_CONFIG = ".config/subsystem-store/env"
 
 #: Never handed to a wrapped tool: with a session id in its environment a cairn client
 #: appends what it read to that session's read ledger.
 SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID")
 
 
-def _env_prefix(tc: ToolCommands) -> str:
+def _env_prefix(tc: ToolCommands, extra: dict[str, str] | None = None) -> str:
     parts = ["env"]
     if tc.clean_env:
         parts.append("-i")
     else:
         for n in SESSION_ENV:
             parts += ["-u", n]
-    parts += [f"{k}={v}" for k, v in sorted(tc.env.items())]
+    parts += [f"{k}={v}" for k, v in sorted({**tc.env, **(extra or {})}.items())]
     cd = f"cd {shlex.quote(tc.cwd)} && " if tc.cwd else ""
     return cd + " ".join(shlex.quote(p) for p in parts)
 
@@ -196,7 +207,21 @@ def _case_patterns(words: list[tuple[str, ...]]) -> str:
     return "|".join(pats)
 
 
-def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path) -> None:
+def _env_shebang(exe: Path) -> str | None:
+    """The interpreter NAME of a `#!/usr/bin/env NAME` script, else None."""
+    try:
+        with open(exe, "rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return None
+    parts = first[2:].decode(errors="replace").split() if first.startswith(b"#!") else []
+    if len(parts) >= 2 and Path(parts[0]).name == "env":
+        rest = [x for x in parts[1:] if not x.startswith("-")]
+        return rest[0] if rest else None
+    return None
+
+
+def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path, agent_path: str | None = None) -> None:
     """Refuse (`Refused`) unless every tool the requested arms wrap resolves to an ABSOLUTE,
     executable file OUTSIDE `shim_root`.
 
@@ -224,6 +249,14 @@ def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path) -> None:
             raise Refused(f"refusing: the `{name}` tool {exe!r} is not an executable file")
         if real == root or root in real.parents:
             raise Refused(f"refusing: the `{name}` tool {exe!r} is inside the shim dir {root}")
+        # 🔴 A `#!/usr/bin/env NAME` SCRIPT RESOLVES NAME ON THE AGENT'S PATH (shim dir + system
+        # dirs), NOT THIS SHELL'S. Measured: a reader script whose interpreter was not there failed
+        # EVERY call with "env: 'python3': No such file or directory" — and the runs still recorded
+        # rc 0, because the model answered anyway. Pass the interpreter's absolute path first.
+        interp = _env_shebang(real) if agent_path is not None else None
+        if interp and not shutil.which(interp, path=agent_path):
+            raise Refused(f"refusing: the `{name}` tool {exe!r} runs `#!/usr/bin/env {interp}`, and `{interp}` is "
+                          f"not on the agent's PATH ({agent_path}) — prefix the interpreter's absolute path")
 
 
 def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
@@ -245,10 +278,19 @@ def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
             if log:
                 # `$1` is `log`; the l2 binary is handed `log <verb> …` unchanged.
                 log_cmd = tc.cairn_log if tc.cairn_log is not None else tc.cairn
-                branches.append(f"  log) {envp} {shlex.join(log_cmd)} \"$@\" 2>&1 | head -c {OUTPUT_CAP};;")
+                branches.append(f"  log) {_env_prefix(tc, tc.log_env)} {shlex.join(log_cmd)} \"$@\" 2>&1 "
+                                f"| head -c {OUTPUT_CAP};;")
             if l0:
-                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb.
-                branches.append(f"  *) v=\"$1\"; shift; {envp} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
+                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb. With a frozen
+                # snapshot, `HOME` and `CAIRN_CONFIG` point into its copy. NOT `--cache`: it is a
+                # pre-verb option, and the client refuses it for `search --all-scopes` on a
+                # multi-instance host (one directory cannot hold two instances' caches) — measured.
+                # A model cannot re-point it: the wall above admits only `<verb> …`, so nothing can
+                # precede the verb, and the client refuses `--cache` after one (measured on
+                # search, recall and ls-entries).
+                l0env = _env_prefix(tc, {"HOME": tc.l0_home, "CAIRN_CONFIG": f"{tc.l0_home}/{L0_CONFIG}"}
+                                    if tc.l0_home else None)
+                branches.append(f"  *) v=\"$1\"; shift; {l0env} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
                                 f"2>&1 | head -c {OUTPUT_CAP};;")
             invoke = "case \"$1\" in\n" + "\n".join(branches) + "\nesac"
             text = (

@@ -453,7 +453,7 @@ def _rep(**arms):
 
 def test_a_baseline_records_each_repeat_and_its_mean_min_max():
     base = R.make_baseline([_rep(l0=2, none=0), _rep(l0=3, none=0), _rep(l0=1, none=0)], QIDS)
-    assert base == {"n_questions": 4, "repeats": 3,
+    assert base == {"n_questions": 4, "repeats": 3, "snapshot": "live",
                     "l0@m": {"runs": [2, 3, 1], "mean": 2.0, "min": 1, "max": 3},
                     "none@m": {"runs": [0, 0, 0], "mean": 0.0, "min": 0, "max": 0}}
 
