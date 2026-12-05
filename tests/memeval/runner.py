@@ -58,6 +58,9 @@ class RunConfig:
     #: the frozen snapshot's identity (`snapshot.Snapshot.identity()`), or None for the LIVE corpus.
     #: Written into EVERY record, so `gate` can refuse repeats taken on different corpora.
     snapshot: dict | None = None
+    #: arm -> the identities of what that arm reads beyond the snapshot (the slim L0, the route session set,
+    #: the handoff corpus, whether `log query` was offered). Written into the arm's records as `inputs`.
+    arm_inputs: dict[str, dict] = field(default_factory=dict)
 
 
 def load_questions(path: Path) -> list[dict]:
@@ -73,15 +76,16 @@ def run_one(q: dict, arm: str, model: B.Model, cfg: RunConfig, bin_dir: Path, bu
         return None
     cwd = cfg.scratch_root / key
     cwd.mkdir(parents=True, exist_ok=True)
-    sp = A.system_prompt(arm, cfg.profile)
+    lq = cfg.tools.log_query
+    sp = A.system_prompt(arm, cfg.profile, lq)
     if model.backend == "opencode":
         rec0, lines = B.run_opencode(cfg.bins, model, arm, q["question"], sp, cwd, bin_dir, cfg.extra_env,
-                                     cfg.allow_third_party_raw_log, cfg.max_turns)
+                                     cfg.allow_third_party_raw_log, cfg.max_turns, lq)
     else:
         rec0, lines = B.run_claude(cfg.bins, model, arm, q["question"], sp, cwd, bin_dir, cfg.extra_env,
-                                   cfg.max_turns)
+                                   cfg.max_turns, lq)
     rec = {"key": key, "qid": q["id"], "arm": arm, "model": model.key, "model_id": model.model_id,
-           "snapshot": cfg.snapshot, **rec0}
+           "snapshot": cfg.snapshot, "inputs": cfg.arm_inputs.get(arm, {}), **rec0}
     budget.add(rec["cost"])
     raw = cfg.out / f"{key}.stream.jsonl"
     raw.write_text("\n".join(lines))

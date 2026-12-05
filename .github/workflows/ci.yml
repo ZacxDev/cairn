@@ -766,7 +766,16 @@ jobs:
           # `tests/test_memeval_snapshot.py`. Measured with `python3 -m pytest tests -p no:randomly
           # --collect-only -q`: 881 with that file ignored (equal to the old literal) and 912 with it,
           # so `FLOOR = m = 912`.
-          FLOOR = 912
+          # ⚠ 912 -> 964 FOR THE PHASE 3a ABLATION ARMS: +49 in the new `tests/test_memeval_ablation.py`
+          # and +3 in `tests/test_memeval_harness.py` (its per-arm isolation test is parametrized over
+          # `ARMS`, which grew from 5 to 8). Measured with `python3 -m pytest tests -p no:randomly
+          # --collect-only -q`: 915 with the new file ignored and 964 with it, so `FLOOR = m = 964`.
+          # ⚠ 964 -> 987 FOR THE PR #339 AUDIT FIXES (rounds 1 and 2): +23 in
+          # `tests/test_memeval_ablation.py` (the two-instance and unread-instance miss rules, the
+          # pooling refusal, the baseline's recorded inputs, the pinned and recorded clients, the
+          # lifecycle rule). Measured with `python3 -m pytest tests -p no:randomly --collect-only -q`:
+          # 915 with that file ignored (unchanged) and 987 with it, so `FLOOR = m = 987`.
+          FLOOR = 987
           t = ET.parse("/tmp/r.xml").getroot()
           suites = [t] if t.tag == "testsuite" else list(t)
           ran = sum(int(s.get("tests", 0)) for s in suites)

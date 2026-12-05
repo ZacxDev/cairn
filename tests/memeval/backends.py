@@ -87,12 +87,12 @@ class Binaries:
 
 # --------------------------------------------------------------------------- claude -p
 
-def allowed_tools(arm: str) -> list[str]:
-    return [f"Bash({p}:*)" for p in A.command_prefixes(arm)]
+def allowed_tools(arm: str, log_query: bool = True) -> list[str]:
+    return [f"Bash({p}:*)" for p in A.command_prefixes(arm, log_query)]
 
 
 def claude_argv(binary: list[str], arm: str, model_id: str, question: str, system_prompt: str,
-                max_turns: int = MAX_TURNS) -> list[str]:
+                max_turns: int = MAX_TURNS, log_query: bool = True) -> list[str]:
     argv = [*binary, "-p", question,
             "--model", model_id,
             "--setting-sources", "",
@@ -105,7 +105,7 @@ def claude_argv(binary: list[str], arm: str, model_id: str, question: str, syste
     if arm == "none":
         argv += ["--tools", ""]
     else:
-        argv += ["--tools", "Bash", "--allowedTools", *allowed_tools(arm)]
+        argv += ["--tools", "Bash", "--allowedTools", *allowed_tools(arm, log_query)]
     return argv
 
 
@@ -146,10 +146,11 @@ def parse_stream(lines: list[str]) -> dict:
 
 def run_claude(bins: Binaries, model: Model, arm: str, question: str, system_prompt: str,
                cwd: Path, bin_dir: Path, extra_env: dict[str, str],
-               max_turns: int = MAX_TURNS) -> tuple[dict, list[str]]:
+               max_turns: int = MAX_TURNS, log_query: bool = True) -> tuple[dict, list[str]]:
     t0 = time.time()
     try:
-        p = subprocess.run(claude_argv(bins.claude, arm, model.model_id, question, system_prompt, max_turns),
+        p = subprocess.run(claude_argv(bins.claude, arm, model.model_id, question, system_prompt, max_turns,
+                                       log_query),
                            cwd=cwd, env=claude_env(bin_dir, extra_env), stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=TIMEOUT_S)
         lines, rc, err = p.stdout.splitlines(), p.returncode, p.stderr[-2000:]
@@ -162,13 +163,13 @@ def run_claude(bins: Binaries, model: Model, arm: str, question: str, system_pro
 
 # --------------------------------------------------------------------------- opencode
 
-def shell_allow(arm: str) -> list[str]:
-    return [f"{p}*" for p in A.command_prefixes(arm)]
+def shell_allow(arm: str, log_query: bool = True) -> list[str]:
+    return [f"{p}*" for p in A.command_prefixes(arm, log_query)]
 
 
-def opencode_config(arm: str, model_id: str, max_steps: int) -> dict:
+def opencode_config(arm: str, model_id: str, max_steps: int, log_query: bool = True) -> dict:
     perms = [{"action": "*", "resource": "*", "effect": "deny"}]
-    perms += [{"action": "shell", "resource": r, "effect": "allow"} for r in shell_allow(arm)]
+    perms += [{"action": "shell", "resource": r, "effect": "allow"} for r in shell_allow(arm, log_query)]
     return {
         "$schema": "https://opencode.ai/config.json",
         "model": model_id,
@@ -199,14 +200,14 @@ def provider_key(auth: Path, model_id: str) -> tuple[str, str]:
 
 
 def opencode_sandbox(base: Path, arm: str, model_id: str, system_prompt: str, max_steps: int,
-                     bin_dir: Path, auth: Path, extra_env: dict[str, str]) -> dict:
+                     bin_dir: Path, auth: Path, extra_env: dict[str, str], log_query: bool = True) -> dict:
     """Create base/{home,cwd}; return the child env."""
     home = base / "home"
     cfg = home / ".config" / "opencode"
     (cfg / "agent").mkdir(parents=True, exist_ok=True)
     (base / "cwd").mkdir(parents=True, exist_ok=True)
     os.chmod(base, 0o700)
-    (cfg / "opencode.json").write_text(json.dumps(opencode_config(arm, model_id, max_steps), indent=1))
+    (cfg / "opencode.json").write_text(json.dumps(opencode_config(arm, model_id, max_steps, log_query), indent=1))
     (cfg / "agent" / "evalarm.md").write_text(
         "---\ndescription: memory-eval answering arm\nmode: primary\n---\n" + system_prompt + "\n")
     key_env, key = provider_key(auth, model_id)
@@ -265,13 +266,13 @@ class ThirdPartyRefused(A.Refused):
 
 def run_opencode(bins: Binaries, model: Model, arm: str, question: str, system_prompt: str,
                  base: Path, bin_dir: Path, extra_env: dict[str, str], allow_third_party_raw_log: bool,
-                 max_steps: int = MAX_TURNS) -> tuple[dict, list[str]]:
+                 max_steps: int = MAX_TURNS, log_query: bool = True) -> tuple[dict, list[str]]:
     # The second wall behind the runner's refusal: THIS function is the third-party path.
     if arm in A.RAW_LOG_ARMS and not allow_third_party_raw_log:
         raise ThirdPartyRefused(f"arm {arm!r} would send unredacted transcript text to {model.model_id}; "
                                 "pass --allow-third-party-raw-log")
     env = opencode_sandbox(base, arm, model.model_id, system_prompt, max_steps, bin_dir,
-                           bins.opencode_auth, extra_env)
+                           bins.opencode_auth, extra_env, log_query)
     argv = [*bins.opencode, "run", "--standalone", "--format", "json", "--agent", "evalarm",
             "--model", model.model_id, "--title", "memory-eval", question]
     t0 = time.time()

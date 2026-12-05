@@ -122,6 +122,96 @@ def _snapshot_refusal(ids: set[str]) -> str | None:
     return None
 
 
+# --------------------------------------------------------------------------- pooling repeats under one arm name
+
+#: An input a record does not carry (written before `inputs` existed, or before that input was recorded).
+UNRECORDED = "unrecorded"
+#: The one input an operator may pool across, with a stated reason (`--pool-clients`): clients KNOWN equivalent
+#: for the verbs the arms run. Every other input is what the arm IS, and a difference is never pooled.
+CLIENT_AXES = frozenset({"cairn_client", "cairn_log_client"})
+
+
+def pool_identity(r: dict, legacy: dict | None = None) -> dict:
+    """What a record was answered WITH: its `inputs` (the slim L0, the route session set, the handoff corpus,
+    `log_query`, the cairn client), plus the snapshot id. A record with no `inputs` at all takes the operator's
+    DECLARATION for them (`--legacy-inputs`), else none — every input then reads `unrecorded`."""
+    inp = dict(r["inputs"]) if "inputs" in r else dict(legacy or {})
+    inp["snapshot"] = (r.get("snapshot") or {}).get("id") or LIVE
+    return inp
+
+
+def _show(v) -> str:
+    if isinstance(v, dict) and "argv" in v:
+        return " ".join(v["argv"]) + (f" (-> {', '.join(v['refs'])})" if v.get("refs") else "")
+    return v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+
+
+def pool_check(recs: list[dict], legacy: dict | None = None, pool_clients: str | None = None
+               ) -> tuple[str | None, list[str]]:
+    """`(refusal, notes)`. 🔴 `report` and `gate` average every record of an arm together, so two runs of ONE arm
+    name on different inputs — a `cut` and a `content` slim L0, a with-query top-up beside a `--no-query` run, two
+    snapshots — would silently average two different arms (audit round 1, 🟡 2). Refuse unless every record of
+    an arm has the same `pool_identity`. A difference in the cairn client ALONE pools with `pool_clients`, a stated
+    reason that lands in `notes` (printed in the output), as does a `legacy` declaration that was used."""
+    by_arm: dict[str, list[dict]] = defaultdict(list)
+    for r in recs:
+        by_arm[r["arm"]].append(pool_identity(r, legacy))
+    problems, notes = [], []
+    n_legacy = sum("inputs" not in r for r in recs)
+    if n_legacy and legacy is not None:
+        notes.append(f"{n_legacy} record(s) carry no recorded inputs; pooled with them DECLARED (--legacy-inputs) as "
+                     f"{json.dumps(legacy, sort_keys=True)}")
+    for arm, ids in sorted(by_arm.items()):
+        diff: dict[str, list[str]] = {}
+        for ax in sorted(set().union(*ids)):
+            vals = {json.dumps(i.get(ax, UNRECORDED), sort_keys=True): i.get(ax, UNRECORDED) for i in ids}
+            if len(vals) > 1:
+                diff[ax] = [_show(v) for _, v in sorted(vals.items())]
+        if not diff:
+            continue
+        said = "; ".join(f"{ax}: {' vs '.join(v)}" for ax, v in diff.items())
+        if set(diff) - CLIENT_AXES:
+            problems.append(f"arm {arm} pools records whose inputs differ ({said})")
+        elif not pool_clients:
+            problems.append(f"arm {arm} pools records from different cairn clients ({said}); pass --pool-clients "
+                            "REASON only if they are KNOWN equivalent for the verbs the arms run")
+        else:
+            notes.append(f"arm {arm} POOLED ACROSS cairn clients ({said}) — stated reason: {pool_clients}")
+    return ("; ".join(problems) if problems else None), notes
+
+
+#: The axis a spread file written before it recorded inputs is given: a value no record can carry, so such a file
+#: is never SAME as any candidate (round 2, 🟡 3) — and, not being a client axis, no override pools it.
+SPREAD_WITHOUT_INPUTS = {"spread_inputs": "absent from the baseline file"}
+
+
+def baseline_inputs(recs: list[dict], legacy: dict | None = None) -> dict[str, list[dict]]:
+    """`arm -> [pool_identity, …]` (distinct, sorted) for a spread file, so `gate --baseline` can compare a candidate
+    with what the baseline was answered WITH, not only with its scores."""
+    out: dict[str, dict[str, dict]] = defaultdict(dict)
+    for r in recs:
+        i = pool_identity(r, legacy)
+        out[r["arm"]][json.dumps(i, sort_keys=True)] = i
+    return {arm: [v for _, v in sorted(ids.items())] for arm, ids in sorted(out.items())}
+
+
+def baseline_records(baseline: dict) -> list[dict]:
+    """The spread file's recorded inputs as records `pool_check` can pool a candidate with. A file without them
+    stands for EVERY arm it scores, each carrying `SPREAD_WITHOUT_INPUTS`."""
+    rows = []
+    recorded = baseline.get("inputs")
+    for k in baseline:
+        if "@" not in k:
+            continue
+        arm = k.partition("@")[0]
+        ids = (recorded or {}).get(arm) if recorded is not None else None
+        for i in (ids if ids else [dict(SPREAD_WITHOUT_INPUTS, snapshot=baseline.get("snapshot") or LIVE)]):
+            i = dict(i)
+            snap = i.pop("snapshot", None) or LIVE
+            rows.append({"arm": arm, "inputs": i, "snapshot": None if snap == LIVE else {"id": snap}})
+    return rows
+
+
 # --------------------------------------------------------------------------- the gate
 
 @dataclass
@@ -204,7 +294,7 @@ def _repeat_scores(recs: list[dict], qids: set[str]) -> dict[tuple[str, str], tu
                 sum(unvouchable(r) for r in g)) for k, g in out.items()}
 
 
-def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
+def make_baseline(repeats: list[list[dict]], qids: set[str], legacy: dict | None = None) -> dict:
     """`{"<arm>@<model>": {"runs": [...], "mean", "min", "max"}, "n_questions": N, "repeats": R}`.
 
     Refuses (ValueError) a repeat with a missing, ungraded or unparsed run, and an (arm, model)
@@ -215,7 +305,8 @@ def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
     per = [_repeat_scores(r, qids) for r in repeats]
     keys = set().union(*per) if per else set()
     base: dict = {"n_questions": len(qids), "repeats": len(repeats),
-                  "snapshot": next(iter(snapshot_ids(repeats, qids)), LIVE)}
+                  "snapshot": next(iter(snapshot_ids(repeats, qids)), LIVE),
+                  "inputs": baseline_inputs([r for rep in repeats for r in rep if r["qid"] in qids], legacy)}
     for k in sorted(keys):
         runs = []
         for i, p in enumerate(per):
