@@ -219,7 +219,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 | `sync` | refresh the local cache from the pod | |
 | `recall --scope X` | the scope's digest (`--ref R`, `--list`, `--limit N`, `--page N`, `--tag`, `--ref-to`; `--json` — [*Machine-readable output*](#machine-readable-output)) | |
 | `search 'query'` | find a hunk by text (`--all-scopes`, `--tag`, `--ref-to`) | |
-| `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F [--ref R]` checks one draft offline with the body predicate `create`/`put` apply and the store's 1 MiB body cap — with `--ref`, under the filename `create --ref R` would use (without it, under the draft's own name, which can differ) | |
+| `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F [--ref R]` checks one draft offline with the body predicate `create`/`put` apply and the store's 1 MiB body cap — with `--ref`, under the filename `create --ref R` would use (without it, under the draft's own name, which can differ); `--base B` / `--json` — [*Bullet kinds and the frozen markers*](#bullet-kinds-and-the-frozen-openresolved-markers) | |
 | `ls-entries` | what the cache actually holds — the ENTRY files, never a scope's `README.md` | |
 | `doctor` | one call of diagnostics (`--json`, `--no-sync`) | |
 | `routes` | the scope→instance table, graded (`--check`); `--json` adds each instance's cache root | |
@@ -354,7 +354,7 @@ local one.
 
 ### Machine-readable output
 
-`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json`, `fold --json` and `hostid --json` print one JSON document on stdout. **The
+`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json`, `fold --json`, `hostid --json` and `validate --file F --json` print one JSON document on stdout. **The
 shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
 
 - **adding** a field is compatible and does not change `schema`; **removing, renaming or
@@ -481,7 +481,49 @@ $ ASIB_HOST=box-7 cairn hostid --json
 ```
 (reflowed; the real output is indented JSON)
 
+`validate --file F --json` — the draft's verdict and its bullet policy (below): `schema`, `verb`
+(`"validate"`), `file`, `scope`, `filename`, `exit`, `accepted`, `refusal` (`""` when accepted),
+`base` (`{source, path}`; `source` is `flag`, `cache` or `none`), `kinds` (`{enforcement,
+vocabulary, new_bullets, missing, unknown, findings: [{kind, line}]}`; `kind` is `""` for a
+missing one) and `markers` (`{base: {open, resolved}, draft: {open, resolved}, added}`).
+
 `doctor --json` predates this contract and carries no `schema` field.
+
+### Bullet kinds and the frozen `OPEN:`/`RESOLVED` markers
+
+Phase 3a of `claudedocs/plan-cairn-v1-phase3-slim-curated.md` (§5.1, §5.3). The client judges
+every write against its **base** before sending it. The base is the version the write replaces:
+`put`'s live-synced entry (or, with an explicit `--if-match`, the cached copy only when its bytes
+are that revision), nothing for `create` and `append`, and for `validate --file` the `--base B`
+file, else the routed instance's cached copy (not synced), else nothing. A bullet is **new** when
+the base does not hold it. Identity is the content-hash key, so re-dating or re-attributing a
+bullet does not make it new, and editing its prose does.
+
+- **Kinds, ADVISORY today.** A new journal bullet should open (after the date) with one of
+  `conclusion:`, `decision:`, `gotcha:`, `pointer:`, matched exactly. A missing or unknown kind is
+  a warning on stderr (`kind (advisory): N of M new bullet(s) …`) and a count in the `kinds` block
+  of `validate --json`; the exit code does not move. Existing text is grandfathered. A bullet that
+  declares a lifecycle marker is not judged for a kind. `write.KindEnforcement` is the one switch
+  that turns the finding into a refusal. The `tags:` vocabulary (`infra|product|tooling`) is a
+  different axis and stays: it is per entry, refused by the pod, and every writer sets it.
+- **Lifecycle markers, REFUSED when ADDED.** A write may not add an `OPEN:` or `RESOLVED`
+  declaration. It is refused when the draft declares more `OPEN:` than its base, or more markers
+  in total: `append`/`put`/`create` exit **6** before sending, and `validate --file` exits **5**.
+  Existing markers stay readable. Editing the text around one passes, and so does flipping
+  `OPEN:` to `RESOLVED <sha>:` in place, because that closes a frozen item. A reopen
+  (`RESOLVED` → `OPEN:`) is refused. The rule counts, so deleting one `OPEN:` and writing a
+  different one in the same write passes; the population cannot grow.
+
+`recall` and `search` also print, after the report:
+
+- an **`L2 CITATIONS`** block: one `cairn log read <session> --from 1` per session that an
+  attribution trailer on a printed bullet names, followed by the bullets that name it (`[cb:…]` for
+  `recall`, `<scope>/<file>:<line>` for `search`). Whether the session is still in the archive is
+  **not checked**, because that would cost a request per session to a second service. A session
+  past L2 retention, or never captured, answers `not-found`.
+- on a miss (`scope-absent`, `scope-empty`, `ref-absent`, `ref-to-absent`, `tag-absent`,
+  `search-no-match`), the line `no L0 entry matches; try L2: cairn log search '<query>'`. The
+  query is the search text, or for `recall` the `--ref`, `--ref-to`, `--tag` or the scope.
 
 ### A sync that is already current does not re-download
 

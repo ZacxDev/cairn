@@ -11,7 +11,7 @@ import (
 
 // JSONSchema is the version every machine-readable document this client prints carries in its
 // `schema` field: `recall --json`, `associate --json`, `routes --json`, `refs --json`,
-// `parse --json`, `fold --json` and `hostid --json`. The shapes are a
+// `parse --json`, `fold --json`, `hostid --json` and `validate --file … --json`. The shapes are a
 // CONTRACT, documented in `README.md` ("Machine-readable output"), because consumers parse them.
 //
 // 🔴 ADDING A FIELD IS COMPATIBLE AND DOES NOT MOVE THIS NUMBER; REMOVING, RENAMING OR RE-TYPING

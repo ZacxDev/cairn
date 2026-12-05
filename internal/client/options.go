@@ -76,6 +76,9 @@ type Options struct {
 	Session string
 	File    string
 	IfMatch string
+	// Base is `validate --file`'s `--base PATH`: the entry bytes the draft is judged against
+	// for "is this bullet new" (kinds) and "does this add a lifecycle marker" (the freeze).
+	Base string
 
 	// Slug and From are the arc-registry verbs' operands: `--slug` names the arc under its home
 	// scope, and `--from` is the registration payload's JSON file (`-` for stdin).

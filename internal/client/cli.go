@@ -125,8 +125,10 @@ func Verbs() []Verb {
 		// only its own mirror cache, never the store and never the pod.
 		{Name: "audit-refs", Ledger: LedgerResolved, Help: "check the scope's entries' paths, symbols, commits and PRs against its declared code sources (fetches them)",
 			Flags: []string{"--scope", "--repo", "--json", "--no-sync"}, Run: AuditRefs},
-		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH [--ref REF]: the same check on one draft, offline; with --ref, judged under the filename create would use",
-			Flags: append(append([]string{}, commonReadFlags...), "--file", "--ref"), Run: Validate},
+		// `--base`/`--json` go with `--file` only (Phase 3a): the draft is judged against a base for
+		// the kind vocabulary (advisory) and the lifecycle-marker freeze (refused). See `validateFile`.
+		{Name: "validate", Ledger: LedgerResolved, Help: "the post-write check: parse, dropped lines, marker reachability; --file PATH [--ref REF] [--base PATH] [--json]: the same check on one draft, offline, plus the bullet kinds and the OPEN:/RESOLVED freeze against its base; with --ref, judged under the filename create would use",
+			Flags: append(append([]string{}, commonReadFlags...), "--file", "--ref", "--base", "--json"), Run: Validate},
 		{Name: "ls-entries", Ledger: LedgerListed, Help: "one `<scope>/<entry>.md` per line",
 			Flags: commonReadFlags, Run: LsEntries},
 		// 🔴 `doctor` TAKES NO `--scope`/`--repo`. It asks about THIS HOST and THIS
@@ -662,6 +664,8 @@ func Parse(argv []string) (Verb, Options, error) {
 			opts.File = value
 		case "--if-match":
 			opts.IfMatch = value
+		case "--base":
+			opts.Base = value
 		case "--slug":
 			opts.Slug = value
 		case "--from":

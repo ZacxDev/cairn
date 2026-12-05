@@ -206,10 +206,26 @@ func draft(t *testing.T, scope, name, body string) string {
 	return p
 }
 
+// withoutOpenMarker is `body` with the fixture's one `OPEN:` declaration removed. Phase 3a
+// FREEZES lifecycle markers, so a draft judged against NO base that declares one is now
+// refused at 5; the tests below measure the scope and filename rules, not the freeze, so their
+// drafts carry none.
+func withoutOpenMarker(t *testing.T, body string) string {
+	t.Helper()
+	out := strings.Replace(body, "OPEN: the retry loop.", "the retry loop.", 1)
+	if out == body {
+		t.Fatal("the fixture no longer carries the `OPEN:` this helper removes")
+	}
+	return out
+}
+
 func TestValidateFileAcceptsADraftTheWritePathWouldAccept(t *testing.T) {
 	ledgerHost(t)
 	p := draft(t, "beta-notes", "widget-api.md", widgetEntry)
-	code, stdout, stderr := runCLI(t, "validate", "--file", p)
+	// The draft keeps its `OPEN:` (the advisory below counts it), so it is judged against a
+	// base that already declares it: an unchanged marker is not an ADDED one.
+	base := draft(t, "base-copy", "widget-api.md", widgetEntry)
+	code, stdout, stderr := runCLI(t, "validate", "--file", p, "--base", base)
 	if code != ExitOK {
 		t.Fatalf("exit %d, want 0\n%s", code, stderr)
 	}
@@ -271,7 +287,7 @@ func TestValidateFileIsAUsageErrorForAMissingFile(t *testing.T) {
 // this pins only that a draft whose front-matter scope disagrees with its directory still parses.
 func TestValidateFileTakesTheScopeFromItsDirectory(t *testing.T) {
 	ledgerHost(t)
-	body := strings.Replace(widgetEntry, "scope: beta-notes", "scope: elsewhere", 1)
+	body := strings.Replace(withoutOpenMarker(t, widgetEntry), "scope: beta-notes", "scope: elsewhere", 1)
 	p := draft(t, "beta-notes", "widget-api.md", body)
 	if code, _, stderr := runCLI(t, "validate", "--file", p); code != ExitOK {
 		t.Fatalf("exit %d\n%s", code, stderr)
@@ -289,7 +305,7 @@ func TestValidateFileTakesTheScopeFromItsDirectory(t *testing.T) {
 //	big.md (>1MiB) widget-big   5                 5                6 [bad-request] unreadable request body
 func TestValidateFileWithRefJudgesUnderTheFilenameCreateUses(t *testing.T) {
 	ledgerHost(t)
-	body := strings.Replace(widgetEntry, "scope: beta-notes\n", "", 1)
+	body := strings.Replace(withoutOpenMarker(t, widgetEntry), "scope: beta-notes\n", "", 1)
 	rows := []struct {
 		file, ref      string
 		noRef, withRef int
@@ -310,7 +326,7 @@ func TestValidateFileWithRefJudgesUnderTheFilenameCreateUses(t *testing.T) {
 
 func TestValidateFileWithRefOnAKindQualifiedDraftName(t *testing.T) {
 	ledgerHost(t)
-	body := strings.Replace(strings.Replace(widgetEntry, "service: widget-api", "service: x", 1), "aliases: [gizmo]\n", "", 1)
+	body := strings.Replace(strings.Replace(withoutOpenMarker(t, widgetEntry), "service: widget-api", "service: x", 1), "aliases: [gizmo]\n", "", 1)
 	p := draft(t, "beta-notes", "x.runbook.md", body)
 	if code, _, _ := runCLI(t, "validate", "--file", p); code != ExitCorrupt {
 		t.Errorf("x.runbook.md without --ref: exit %d, want %d (`runbook` is not a kind)", code, ExitCorrupt)
