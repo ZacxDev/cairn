@@ -75,6 +75,42 @@ python3 tests/memeval/snapshot.py show --root $P/snapshots/<tag> --full     # re
 (`freeze` refuses a root inside a git work tree, and writes 0700/0600). Its bulky L2 half may live
 on another disk behind a symlink.
 
+## Phase 3a ablation arms
+
+Design `claudedocs/plan-cairn-v1-phase3-slim-curated.md` §6.3. Each new arm reads a FROZEN input derived from
+the run's snapshot, and `run` refuses the arm without `--snapshot` or without its input — never a fallback to
+the full or the live store. Every record carries the input's identity under `inputs`.
+
+| arm | reads | input (`run` option) |
+|---|---|---|
+| `both-slim` | `both`, the curated verbs reading the SLIM L0 | `--l0-slim DIR` (`kinds.py slim`) |
+| `both-slim+route` | `both-slim` + §5.2's routing table in the tool text + §5.3's pointers and miss message (`route.py`, on the curated verbs' output, before the cap) | `--l0-slim DIR`, `--route-sessions FILE` |
+| `l2+handoff` | the log verbs + `handoff list \| search \| read` | `--handoff-corpus DIR` (`handoffs.py freeze`) |
+
+- **Slim L0** (`kinds.py`). `label` classifies every bullet of each entry's work-history section as `pointer`,
+  `decision`, `gotcha`, `conclusion` or `other` by deterministic cue rules (other sections are curated structure,
+  kept byte for byte); `slim` writes the snapshot's l0 tarball minus every `other` bullet, keeping every tar
+  header — mtimes included, since `recall` orders entries by mtime — plus `SLIM.json` binding it to the snapshot
+  id and the labels' sha256. `--lifecycle cut|content` decides a bullet with a leading `OPEN:`/`RESOLVED` marker:
+  `cut` drops it, `content` classifies what follows the marker. The two differ by most marked bullets; measure
+  and choose before a run. The rules are cue words (spelled, not structural): hand-check a random sample and
+  keep the sample with the private set.
+- **Route sessions** = `{"snapshot_id", "sessions"}`: the sessions the frozen L2 can open through the l2 clamp.
+  A pointer reads `→ cairn log read <session> --from 1`: the client refuses a bare `log read SESSION`.
+- **Handoff corpus**: every `claudedocs/handoff-*.md` of each named repo at its last first-parent commit before
+  the cutoff (committer date), with each commit sha in `HANDOFFS.json`; its cutoff must equal the snapshot's.
+- **`--no-query`** withdraws `cairn log query` from every wall and from the tool text of every log arm. A frozen
+  snapshot cannot serve `query`; the resulting tool text is the one the recorded Phase 3 baseline used.
+
+```bash
+python3 tests/memeval/kinds.py label --snapshot $S --lifecycle cut --out $P/labels.jsonl
+python3 tests/memeval/kinds.py sample --labels $P/labels.jsonl --n 50 --seed <n> --out $P/sample.jsonl
+python3 tests/memeval/kinds.py slim --snapshot $S --labels $P/labels.jsonl --out $P/slim
+python3 tests/memeval/handoffs.py freeze --out $P/handoffs --cutoff <cutoff> --repo NAME=PATH[@REF] ...
+python3 tests/memeval/cli.py run ... --snapshot $S --no-query --arms both-slim,both-slim+route,l2+handoff,none \
+    --l0-slim $P/slim --route-sessions $P/route-sessions.json --handoff-corpus $P/handoffs
+```
+
 ## Repeats and strata
 
 `run --repeats N` (**default 6** — at 3 repeats one arm's mean carried a standard error of about 1.1

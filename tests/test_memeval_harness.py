@@ -197,6 +197,12 @@ def test_the_opencode_allowlist_per_arm_is_exactly_these():
                  "cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*"],
         "memlog": ["memlog list*", "memlog search*", "memlog read*", "memlog query*"],
         "none": [],
+        "both-slim": ["cairn recall*", "cairn search*", "cairn ls-entries*",
+                      "cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*"],
+        "both-slim+route": ["cairn recall*", "cairn search*", "cairn ls-entries*",
+                            "cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*"],
+        "l2+handoff": ["cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*",
+                       "handoff list*", "handoff search*", "handoff read*"],
     }
 
 
@@ -260,8 +266,10 @@ def _sh(bin_dir, cmd, **env):
 
 
 def test_each_arm_gets_a_wrapper_for_exactly_its_own_tools(tmp_path):
-    got = {arm: sorted(p.name for p in _shims(tmp_path, arm).iterdir()) for arm in A.ARMS}
-    assert got == {"l0": ["cairn"], "l2": ["cairn"], "both": ["cairn"], "memlog": ["memlog"], "none": []}
+    extra = {"l0_slim_home": str(tmp_path), "route": [sys.executable, "-c", "pass"], "handoff": ["/bin/true"]}
+    got = {arm: sorted(p.name for p in _shims(tmp_path, arm, **extra).iterdir()) for arm in A.ARMS}
+    assert got == {"l0": ["cairn"], "l2": ["cairn"], "both": ["cairn"], "memlog": ["memlog"], "none": [],
+                   "both-slim": ["cairn"], "both-slim+route": ["cairn"], "l2+handoff": ["cairn", "handoff"]}
 
 
 @pytest.mark.parametrize("arm,allowed,refused", [

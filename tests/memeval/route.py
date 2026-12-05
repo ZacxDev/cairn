@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""The `both-slim+route` arm's SIMULATION of design §5.3 items 1–2 (`claudedocs/plan-cairn-v1-phase3-slim-curated.md`),
+applied to the curated verbs' output in the arm's shim — the cairn client itself is not changed:
+
+  1. CITATION POINTERS. Beside each recalled bullet whose attribution trailer (`[cairn: <who>/<session>]`) names a
+     session the frozen L2 can open, append `→ cairn log read <session> --from 1`. The session set is a file
+     derived from the SAME snapshot (`{"snapshot_id", "sessions"}`), refused if it names another one.
+     ⚠ `--from 1` is not decoration: the client refuses a bare `log read SESSION` (it requires exactly one of
+     `--from`/`--around`), so the pointer §5.3 sketches as `log read <session>` would be a usage error today.
+  2. AN EXPLICIT MISS. When the curated read found nothing, append `MISS_MESSAGE`, so the agent is told to go to
+     the log instead of searching the curated store until its turn cap.
+
+Run as a filter: `route.py --sessions FILE < client-output`.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+#: §5.3 item 2's wording, verbatim.
+MISS_MESSAGE = "no L0 entry matches; try `cairn log search`"
+#: A trailer, and the session it names (the part after `<who>/`).
+TRAILER = re.compile(r"\[cairn: [^/\]\s]+/([A-Za-z0-9_-]+)\]")
+#: The curated reads' "found nothing" answers: the renderer's miss statuses, and the routing refusal for a scope
+#: no instance holds (`recall --scope <unknown>`). Each is a line the client prints itself.
+MISS = re.compile(r"\bstatus=(search-no-match|scope-absent|scope-empty)\b|is not in the routing table")
+
+
+def pointer(session: str) -> str:
+    return f"  → `cairn log read {session} --from 1`"
+
+
+def load_sessions(path: Path, snapshot_id: str | None = None) -> tuple[frozenset[str], str]:
+    """`(sessions, sha256 of the file)`. Refuses (ValueError) a file made for a different snapshot."""
+    raw = Path(path).read_bytes()
+    d = json.loads(raw)
+    if snapshot_id is not None and d.get("snapshot_id") != snapshot_id:
+        raise ValueError(f"{path}: session set is for snapshot {d.get('snapshot_id')!r}, not {snapshot_id}")
+    return frozenset(d["sessions"]), hashlib.sha256(raw).hexdigest()
+
+
+def rewrite(text: str, sessions: frozenset[str]) -> str:
+    out = []
+    for line in text.splitlines(keepends=True):
+        sids = [s for s in dict.fromkeys(TRAILER.findall(line)) if s in sessions]
+        if sids:
+            nl = "\n" if line.endswith("\n") else ""
+            line = line[:len(line) - len(nl)] + "".join(pointer(s) for s in sids) + nl
+        out.append(line)
+    res = "".join(out)
+    if MISS.search(res):
+        res += ("" if not res or res.endswith("\n") else "\n") + MISS_MESSAGE + "\n"
+    return res
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="memeval-route")
+    ap.add_argument("--sessions", type=Path, required=True)
+    a = ap.parse_args(argv)
+    sessions, _ = load_sessions(a.sessions)
+    sys.stdout.write(rewrite(sys.stdin.read(), sessions))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

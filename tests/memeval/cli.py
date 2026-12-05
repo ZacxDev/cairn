@@ -26,8 +26,11 @@ if __package__ in (None, ""):
 
 from memeval import arms as A  # noqa: E402
 from memeval import backends as B  # noqa: E402
+from memeval import handoffs as H  # noqa: E402
 from memeval import judge as J  # noqa: E402
+from memeval import kinds as K  # noqa: E402
 from memeval import report as R  # noqa: E402
+from memeval import route as RT  # noqa: E402
 from memeval import runner as RU  # noqa: E402
 from memeval import snapshot as S  # noqa: E402
 from memeval import verify as V  # noqa: E402
@@ -79,11 +82,61 @@ def _common(p: argparse.ArgumentParser, questions_required: bool = True) -> None
     p.add_argument("--claude-bin", help="argv prefix for `claude` (default: `claude` on PATH)")
 
 
+HERE = Path(__file__).resolve().parent
+
+
+def _ablation_inputs(a, arm_list: list[str], snap: S.Snapshot, tools: A.ToolCommands, tmp: Path) -> dict[str, dict]:
+    """Wire the Phase 3a arms' extra inputs into `tools` and return `arm -> inputs` for the records. Every input is
+    a FROZEN artifact checked against the run's snapshot; a missing one is a refusal (SnapshotError), never a
+    fallback to the full or the live corpus."""
+    inputs: dict[str, dict] = {}
+    if set(arm_list) & A.SLIM_ARMS:
+        if not a.l0_slim:
+            raise S.SnapshotError(f"arm(s) {sorted(set(arm_list) & A.SLIM_ARMS)} need --l0-slim (kinds.py slim)")
+        slim = K.load_slim(a.l0_slim, snap)
+        tools.l0_slim_home = str(K.slim_copy(slim, tmp / "slim"))
+        for arm in set(arm_list) & A.SLIM_ARMS:
+            inputs.setdefault(arm, {})["l0_slim"] = slim.identity()
+    if set(arm_list) & A.ROUTE_ARMS:
+        if not a.route_sessions:
+            raise S.SnapshotError(f"arm(s) {sorted(set(arm_list) & A.ROUTE_ARMS)} need --route-sessions")
+        try:
+            _, sha = RT.load_sessions(a.route_sessions, snap.id)
+        except ValueError as e:
+            raise S.SnapshotError(str(e)) from None
+        copy = tmp / "route-sessions.json"           # a private copy: the file cannot change under the run
+        shutil.copyfile(a.route_sessions, copy)
+        copy.chmod(0o444)
+        tools.route = [sys.executable, str(HERE / "route.py"), "--sessions", str(copy)]
+        for arm in set(arm_list) & A.ROUTE_ARMS:
+            inputs.setdefault(arm, {})["route_sessions_sha256"] = sha
+    if set(arm_list) & A.HANDOFF_ARMS:
+        if not a.handoff_corpus:
+            raise S.SnapshotError(f"arm(s) {sorted(set(arm_list) & A.HANDOFF_ARMS)} need --handoff-corpus")
+        try:
+            body = H.load(a.handoff_corpus)
+        except H.CorpusError as e:
+            raise S.SnapshotError(f"handoff corpus: {e}") from None
+        if body["cutoff"] != snap.manifest["cutoff"]:
+            raise S.SnapshotError(f"handoff corpus cutoff {body['cutoff']} is not the snapshot's {snap.manifest['cutoff']}")
+        tools.handoff = [sys.executable, str(HERE / "handoffs.py"), "--corpus", str(Path(a.handoff_corpus).resolve())]
+        for arm in set(arm_list) & A.HANDOFF_ARMS:
+            inputs.setdefault(arm, {})["handoff_corpus"] = H.identity(body)
+    for arm in set(arm_list) & A.LOG_ARMS:
+        inputs.setdefault(arm, {})["log_query"] = tools.log_query
+    return inputs
+
+
 def cmd_run(a) -> int:
     models = [B.resolve_model(m) for m in a.models.split(",")]
     arm_list = a.arms.split(",")
     tmp = None
     snap_id = None
+    arm_inputs: dict[str, dict] = {}
+    new = sorted(set(arm_list) & (A.SLIM_ARMS | A.ROUTE_ARMS | A.HANDOFF_ARMS))
+    if new and (a.synthetic or not a.snapshot):
+        print(f"run: arm(s) {new} compare against the frozen corpus and need --snapshot", file=sys.stderr)
+        return 2
     if a.synthetic:
         if a.snapshot:
             print("run: --snapshot does not apply to --synthetic (the synthetic world is already fixed)", file=sys.stderr)
@@ -91,6 +144,7 @@ def cmd_run(a) -> int:
         tmp = Path(tempfile.mkdtemp(prefix="memeval-world-"))
         world = W.build(tmp)
         questions, tools = world.questions, world.tools
+        tools.log_query = not a.no_query
     else:
         if not a.questions:
             print("run: --questions is required (or --synthetic)", file=sys.stderr)
@@ -100,15 +154,16 @@ def cmd_run(a) -> int:
         # no bare-name fallback: an unresolved tool stays unset and `check_tools` refuses it
         memlog = shlex.split(a.memlog_cmd) if a.memlog_cmd else ([shutil.which("memlog")] if shutil.which("memlog") else [])
         tools = A.ToolCommands(cairn=cairn, cairn_log=shlex.split(a.cairn_log_cmd) if a.cairn_log_cmd else None,
-                               memlog=memlog, env={"HOME": str(Path.home())})
+                               memlog=memlog, env={"HOME": str(Path.home())}, log_query=not a.no_query)
         if a.snapshot:
             try:
                 snap = S.load(a.snapshot)
-                if set(arm_list) & {"l2", "both"}:
+                if set(arm_list) & A.LOG_ARMS:
                     served = S.served(snap)
                     tools.log_env = {"CAIRN_CONFIG": served["client_env"], "MEMEVAL_SNAPSHOT_ID": snap.id}
                 tmp = Path(tempfile.mkdtemp(prefix="memeval-l0-"))
                 tools.l0_home = str(S.l0_copy(snap, tmp))
+                arm_inputs = _ablation_inputs(a, arm_list, snap, tools, tmp)
             except S.SnapshotError as e:
                 print(f"run: refusing — {e}", file=sys.stderr)
                 if tmp:
@@ -137,7 +192,7 @@ def cmd_run(a) -> int:
             cfg = RU.RunConfig(out=d, scratch_root=Path(tempfile.mkdtemp(prefix="memeval-run-")), tools=tools,
                                bins=_bins(a), profile=A.PromptProfile.load(a.prompt_profile), extra_env=extra,
                                allow_third_party_raw_log=a.allow_third_party_raw_log, max_turns=a.max_turns,
-                               snapshot=snap_id)
+                               snapshot=snap_id, arm_inputs=arm_inputs)
             RU.run_all(qs, arm_list, models, cfg, left, a.concurrency)
             if a.repeats > 1 and a.out.is_dir():
                 os.chmod(a.out, 0o700)      # run_all made it as a PARENT, under the umask
@@ -323,7 +378,14 @@ def main(argv=None) -> int:
     r.add_argument("--opencode-bin")
     r.add_argument("--opencode-auth", help="opencode auth.json holding the provider key")
     r.add_argument("--allow-third-party-raw-log", action="store_true",
-                   help="let a non-Anthropic model run the l2/both/memlog arms (sends transcript text to it)")
+                   help="let a non-Anthropic model run the raw-log arms (sends transcript text to it)")
+    r.add_argument("--no-query", action="store_true",
+                   help="withdraw `cairn log query` from every arm's walls and tool text (a frozen snapshot cannot "
+                        "serve it); recorded in each record's `inputs`")
+    r.add_argument("--l0-slim", type=Path, help="the slim L0 artifact dir (kinds.py slim) for the both-slim* arms")
+    r.add_argument("--route-sessions", type=Path,
+                   help="JSON {snapshot_id, sessions}: the sessions the citation pointers of both-slim+route name")
+    r.add_argument("--handoff-corpus", type=Path, help="a frozen handoff corpus (handoffs.py freeze) for l2+handoff")
     r.set_defaults(fn=cmd_run)
 
     j = sub.add_parser("judge")

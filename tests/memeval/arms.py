@@ -9,6 +9,18 @@ An ARM is a set of memory tools handed to the answering model:
           baseline the l2 arm is compared against; not part of cairn
   none    no tools at all — the negative control, which must score 0
 
+The Phase 3a ablation arms (design `claudedocs/plan-cairn-v1-phase3-slim-curated.md` §6.3):
+
+  both-slim        `both`, with the curated verbs reading the SLIM L0 (`kinds.py`: the frozen snapshot's cache
+                   with every `other` bullet removed) instead of the full one
+  both-slim+route  `both-slim`, plus §5.2's routing table in the tool text and §5.3's citation pointers and
+                   explicit miss message, simulated on the curated verbs' output by `route.py`
+  l2+handoff       the raw log plus `handoff list | search | read` over the handoff documents frozen at the
+                   cutoff (`handoffs.py`) — Option C
+
+`log query` can be withdrawn from every arm that has the log verbs (`ToolCommands.log_query = False`, `run
+--no-query`): a frozen snapshot cannot serve it, and the tool text then matches the recorded baselines' exactly.
+
 🔴 EACH ARM IS WALLED TWICE, AND THE TWO WALLS ARE INDEPENDENT. The model runtime's own
 permission list (`allowed_tools` for `claude -p`, `shell_allow` for opencode) is the first;
 the second is a PER-ARM shim directory on `PATH` whose wrappers refuse any verb outside the
@@ -29,24 +41,46 @@ import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
-ARMS = ("l0", "l2", "both", "memlog", "none")
+ARMS = ("l0", "l2", "both", "memlog", "none", "both-slim", "both-slim+route", "l2+handoff")
 
 #: arm -> {tool: verbs}. `log` is the l2 surface, reached as cairn's `log <verb>`.
 L0_VERBS = ("recall", "search", "ls-entries")
 LOG_VERBS = ("list", "search", "read", "query")
 MEMLOG_VERBS = ("list", "search", "read", "query")
+HANDOFF_VERBS = ("list", "search", "read")
 
-#: The arms that show the model raw transcript text.
-RAW_LOG_ARMS = frozenset({"l2", "both", "memlog"})
+#: The arms that show the model raw transcript text (handoff documents are the same class: they quote real work).
+RAW_LOG_ARMS = frozenset({"l2", "both", "memlog", "both-slim", "both-slim+route", "l2+handoff"})
+#: The arms whose curated verbs read the SLIM L0, never the full one.
+SLIM_ARMS = frozenset({"both-slim", "both-slim+route"})
+#: The arms whose curated output goes through `route.py` and whose tool text carries the routing table.
+ROUTE_ARMS = frozenset({"both-slim+route"})
+#: The arms with the `handoff` reader.
+HANDOFF_ARMS = frozenset({"l2+handoff"})
 
-#: Every command an arm may run, as `(tool, verb-words)` — the ONE table both walls read.
+_L0 = tuple(("cairn", v) for v in L0_VERBS)
+_LOG = tuple(("cairn", "log", v) for v in LOG_VERBS)
+
+#: Every command an arm may run, as `(tool, verb-words)` — the ONE table both walls read (via `arm_commands`).
 ARM_COMMANDS: dict[str, tuple[tuple[str, ...], ...]] = {
-    "l0": tuple(("cairn", v) for v in L0_VERBS),
-    "l2": tuple(("cairn", "log", v) for v in LOG_VERBS),
-    "both": tuple(("cairn", v) for v in L0_VERBS) + tuple(("cairn", "log", v) for v in LOG_VERBS),
+    "l0": _L0,
+    "l2": _LOG,
+    "both": _L0 + _LOG,
     "memlog": tuple(("memlog", v) for v in MEMLOG_VERBS),
     "none": (),
+    "both-slim": _L0 + _LOG,
+    "both-slim+route": _L0 + _LOG,
+    "l2+handoff": _LOG + tuple(("handoff", v) for v in HANDOFF_VERBS),
 }
+#: The arms that reach the served L2 (and so need its client config and, on a snapshot, a live server).
+LOG_ARMS = frozenset(a for a, cs in ARM_COMMANDS.items() if any(c[:2] == ("cairn", "log") for c in cs))
+_QUERY = ("cairn", "log", "query")
+
+
+def arm_commands(arm: str, log_query: bool = True) -> tuple[tuple[str, ...], ...]:
+    """The arm's commands; with `log_query=False`, without `cairn log query` — on EVERY wall at once, since the
+    shim, the claude allowlist and the opencode permissions all read this one function."""
+    return tuple(c for c in ARM_COMMANDS[arm] if log_query or c != _QUERY)
 
 #: Output cap on every wrapped command, in bytes (the ported harness's value).
 OUTPUT_CAP = 12000
@@ -63,13 +97,17 @@ L0_TOOL = (
     "sessions wrote. Verbs: `cairn ls-entries [--scope S]` lists entries; `cairn recall --scope S` "
     "prints one scope's digest; `cairn search [--scope S | --all-scopes] QUERY` searches the notes. "
     "{scope_hint}\n")
-LOG_TOOL = (
+#: The log tool text up to the `read` verb. Followed by "; " + `LOG_QUERY_TOOL` (with `query`) or by ".\n"
+#: (without): the no-query text is byte-identical to what the recorded Phase 3 baseline was measured with.
+LOG_TOOL_HEAD = (
     "You can run one reader in a shell: \"cairn log\", the raw log of every event of every past "
     "session. Verbs: \"cairn log list [--since DATE] [--until DATE] [--cwd PREFIX] [--limit N]\" lists "
     "sessions; \"cairn log search QUERY [--since DATE] [--until DATE] [--cwd PREFIX] [--session ID] "
     "[--limit N]\" is a full-text search whose hits read `<session> #<seq>  <ts>  <role>/<kind>  "
     "cwd=<cwd>` followed by a snippet; \"cairn log read SESSION --from SEQ [--to SEQ]\" or "
-    "\"cairn log read SESSION --around SEQ [--context N]\" prints the verbatim events; \"cairn log query "
+    "\"cairn log read SESSION --around SEQ [--context N]\" prints the verbatim events")
+LOG_QUERY_TOOL = (
+    "\"cairn log query "
     "\\\"SELECT ...\\\" [--limit N]\" runs ONE read-only SELECT (default 100 rows, at most 1000; a 5 s "
     "statement timeout, so filter by time or session before scanning text) over two views of your own "
     "sessions: log_sessions(session, host, runtime, cwd, first_prompt, first_at, last_at) and "
@@ -78,6 +116,31 @@ LOG_TOOL = (
     "a subagent's, seq is the number \"cairn log read\" takes, and tsv_en is a tsvector for "
     "tsv_en @@ websearch_to_tsquery('english', ...). query is NOT scoped to a repo: log_units has no cwd, so to "
     "narrow to a repo join log_sessions on session and filter on its cwd.\n")
+LOG_TOOL = LOG_TOOL_HEAD + "; " + LOG_QUERY_TOOL
+
+
+def log_tool(log_query: bool = True) -> str:
+    return LOG_TOOL if log_query else LOG_TOOL_HEAD + ".\n"
+
+
+#: §5.2's routing table, as tool text (`both-slim+route`). Its two rows about memos and resuming a thread name
+#: tools no arm has, so they are left out; the rest is the table, worded for the verbs the arm can run.
+ROUTE_TOOL = (
+    "Which reader to use first:\n"
+    "- \"where is X / how does X work / what did we decide / why\": `cairn recall` or `cairn search` (the curated "
+    "store); if it has nothing, `cairn log search`.\n"
+    "- \"what happened / when / what was measured / exact values / what is the latest\": `cairn log search` or "
+    "`cairn log list`; then the curated store for the surrounding decision.\n"
+    "- a curated note matches but the question asks for exact specifics: follow the note's citation — run the "
+    "`cairn log read <session> --from 1` printed beside it.\n"
+    "- the curated store has nothing on the topic: go straight to `cairn log`; do not keep searching the "
+    "curated store.\n")
+HANDOFF_TOOL = (
+    "You can also run `handoff`, the handoff documents past sessions wrote at the end of their work (markdown, "
+    "per repo, as of the corpus cutoff). Verbs: `handoff list [--repo R]` lists them as `<repo>/<file>`; "
+    "`handoff search QUERY [--repo R] [--limit N]` prints the lines holding the most query words, as "
+    "`<repo>/<file>:<line>  <text>`; `handoff read <repo>/<file> [--from LINE] [--to LINE]` prints a document "
+    "with line numbers.\n")
 MEMLOG_TOOL = (
     "You can run one reader in a shell: `memlog`, a raw log of every event of every past session. "
     "Verbs: `memlog list [--since DATE] [--until DATE] [--cwd TEXT] [--prompt TEXT]` lists sessions; "
@@ -114,16 +177,21 @@ class PromptProfile:
         return cls(**d)
 
 
-def system_prompt(arm: str, profile: PromptProfile = PromptProfile()) -> str:
+def system_prompt(arm: str, profile: PromptProfile = PromptProfile(), log_query: bool = True) -> str:
     if arm == "none":
         return profile.preamble + NO_TOOL + ASK
     l0 = L0_TOOL.format(scope_hint=profile.scope_hint)
-    tools = {"l0": l0, "l2": LOG_TOOL, "both": l0 + "\n" + LOG_TOOL, "memlog": MEMLOG_TOOL}[arm]
+    log = log_tool(log_query)
+    tools = {"l0": l0, "l2": log, "both": l0 + "\n" + log, "memlog": MEMLOG_TOOL,
+             # `both-slim` reads a different store through the SAME surface: its text is `both`'s, on purpose
+             "both-slim": l0 + "\n" + log,
+             "both-slim+route": l0 + "\n" + log + "\n" + ROUTE_TOOL,
+             "l2+handoff": log + "\n" + HANDOFF_TOOL}[arm]
     return profile.preamble + tools + TOOL_RULES + ASK
 
 
-def command_prefixes(arm: str) -> list[str]:
-    return [" ".join(c) for c in ARM_COMMANDS[arm]]
+def command_prefixes(arm: str, log_query: bool = True) -> list[str]:
+    return [" ".join(c) for c in arm_commands(arm, log_query)]
 
 
 class Refused(Exception):
@@ -167,6 +235,15 @@ class ToolCommands:
     #: applied on top of `env` for the `log` verbs ONLY (the frozen L2 server's client config):
     #: the curated verbs never see the L2 credential
     log_env: dict[str, str] = field(default_factory=dict)
+    #: the SLIM frozen home (kinds.slim_copy) the `both-slim*` arms' curated verbs read INSTEAD of `l0_home`.
+    #: Unset, those arms refuse to build: they must never fall back to the full or the live cache.
+    l0_slim_home: str | None = None
+    #: argv of the `both-slim+route` output filter (`route.py --sessions FILE`); unset, that arm refuses
+    route: list[str] | None = None
+    #: argv prefix of the `handoff` reader (`handoffs.py --corpus DIR`)
+    handoff: list[str] = field(default_factory=list)
+    #: False withdraws `cairn log query` from every wall and from the tool text (`run --no-query`)
+    log_query: bool = True
 
 
 #: The default instance's config file inside a home; its `instances/` and `routes.json` sit beside it.
@@ -238,6 +315,13 @@ def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path, agent_pa
             need.append(("cairn log", tc.cairn_log if tc.cairn_log is not None else tc.cairn))
         if "memlog" in tools:
             need.append(("memlog", tc.memlog))
+        if "handoff" in tools:
+            need.append(("handoff", tc.handoff))
+        if arm in ROUTE_ARMS:
+            need.append(("route filter", tc.route or []))
+        if arm in SLIM_ARMS and not (tc.l0_slim_home and Path(tc.l0_slim_home).is_dir()):
+            raise Refused(f"refusing: arm {arm} reads the SLIM L0, and none is configured ({tc.l0_slim_home!r}) — "
+                          "it must never fall back to the full or the live curated cache")
     root = Path(shim_root).resolve()
     for name, argv in need:
         exe = argv[0] if argv else ""
@@ -263,14 +347,21 @@ def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
     """Write `bin_dir` holding a wrapper for each tool the arm may run, and nothing else."""
     bin_dir.mkdir(parents=True, exist_ok=True)
     by_tool: dict[str, list[tuple[str, ...]]] = {}
-    for cmd in ARM_COMMANDS[arm]:
+    for cmd in arm_commands(arm, tc.log_query):
         by_tool.setdefault(cmd[0], []).append(cmd[1:])
     envp = _env_prefix(tc)
+    if arm in SLIM_ARMS and not tc.l0_slim_home:
+        raise Refused(f"refusing: arm {arm} has no slim L0 home")
+    if arm in ROUTE_ARMS and not tc.route:
+        raise Refused(f"refusing: arm {arm} has no route filter")
+    home = tc.l0_slim_home if arm in SLIM_ARMS else tc.l0_home
+    # the curated output's filter, run BEFORE the cap: a real §5.3 pointer would also spend output bytes
+    route = f" | {shlex.join(tc.route)}" if arm in ROUTE_ARMS else ""
     for tool, verbs in by_tool.items():
         allowed = ", ".join(" ".join(v) for v in verbs)
         refusal = f"{tool}: only {allowed} are available"
-        if tool == "memlog":
-            invoke = f"{envp} {shlex.join(tc.memlog)} \"$@\""
+        if tool in ("memlog", "handoff"):
+            invoke = f"{envp} {shlex.join(tc.memlog if tool == 'memlog' else tc.handoff)} \"$@\""
         else:
             l0 = [v for v in verbs if v[0] != "log"]
             log = [v for v in verbs if v[0] == "log"]
@@ -288,10 +379,9 @@ def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
                 # A model cannot re-point it: the wall above admits only `<verb> …`, so nothing can
                 # precede the verb, and the client refuses `--cache` after one (measured on
                 # search, recall and ls-entries).
-                l0env = _env_prefix(tc, {"HOME": tc.l0_home, "CAIRN_CONFIG": f"{tc.l0_home}/{L0_CONFIG}"}
-                                    if tc.l0_home else None)
+                l0env = _env_prefix(tc, {"HOME": home, "CAIRN_CONFIG": f"{home}/{L0_CONFIG}"} if home else None)
                 branches.append(f"  *) v=\"$1\"; shift; {l0env} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
-                                f"2>&1 | head -c {OUTPUT_CAP};;")
+                                f"2>&1{route} | head -c {OUTPUT_CAP};;")
             invoke = "case \"$1\" in\n" + "\n".join(branches) + "\nesac"
             text = (
                 "#!/usr/bin/env bash\n"
