@@ -158,8 +158,11 @@ func (p Policy) Visible(viewer Viewer, meta *archive.Meta, v []string) bool {
 	return viewer.readsEvery(v)
 }
 
-// Written is the `W_trailer` half of `V`: where the store's surviving write trailers name a
-// session.
+// Written is the `W_trailer` part of `V`: where the store's surviving write trailers name a
+// session. It is ONE write input, not the only one: a write made through the client also
+// records its resolved scope in the client ledger (`L`, [archive.Meta.LedgerScopes]), which reaches
+// `V` with no L0 involvement. That ledger is the trailer-independent write half. A trailer that is
+// never written, or is rewritten away, removes nothing the ledger recorded.
 type Written struct {
 	// Scopes is every scope in which a surviving trailer names the session (or one of its child
 	// sessions), sorted.
@@ -221,8 +224,16 @@ func writtenWithin(storeRoot string, within store.ScopeSet, ids []string) (Writt
 // scopes into the grow-only `meta.Written`, which this unions in.
 //
 // ⚠ WHAT IS STILL OPEN: a trailer removed before ANY walk saw it — no non-owner view between the
-// write and the rewrite — was never recorded, so it is still lost. Persisting narrows the window
-// to "before the first walk", it does not close it.
+// write and the rewrite — was never recorded by the walk. For a write made through the client
+// inside an agent session the scope is in `V` anyway, through the WRITE LEDGER (`L`: every write
+// verb records the scope it resolved — `client.TestEveryWriteVerbLedgersItsResolvedScope`, and end
+// to end `capture.TestAWriteWithNoTrailerKeepsItsScopeInV`). What stays open is a trailer no ledger
+// recorded: a write made outside an agent session, by a client that keeps no ledger, or one whose
+// `--session` names a different session than the one that ran it.
+//
+// 🔴 A SCOPE MISSING FROM `V` WIDENS, IT DOES NOT NARROW: [Policy.Visible] admits a non-owner who
+// reads EVERY scope in `V`, so a smaller `V` admits more readers. Only an EMPTY `V` narrows, to
+// owner-only. Losing a trailer is therefore the leak direction, never the safe one.
 //
 // 🔴 A SCOPE THE WALK COULD NOT FULLY SCAN IS IN `V` TOO. `touch` reports such a scope's edges as a
 // LOWER bound: a trailer in a malformed or unreadable entry is not seen, so the scope counts as

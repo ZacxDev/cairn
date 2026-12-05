@@ -898,8 +898,9 @@ func main() {
 	// read rows) and the client listener (the agent read rows, transcripts S8). NIL without an archive —
 	// never a Store over a nil archive — so the section never renders and every read row answers its
 	// one miss, and a deployment without `-transcript-dir` serves what it served before. It reads the
-	// SAME `*store` the browse pages read, because the write half of a session's visibility set is a
-	// walk of that store's trailers. Reading does NOT depend on `-arm-transcript-capture`: disarming
+	// SAME `*store` the browse pages read, because one write input to a session's visibility set is a
+	// walk of that store's trailers (the other, trailer-independent one is the client write ledger the
+	// session uploads — `transcript.Written`). Reading does NOT depend on `-arm-transcript-capture`: disarming
 	// stops uploads, it does not hide what is stored.
 	//
 	// 🔴 ITS READ POLICY IS `-transcript-single-user` (off by default, multi-user): with it, the owner's
