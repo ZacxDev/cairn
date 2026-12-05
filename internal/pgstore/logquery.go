@@ -68,16 +68,20 @@ import (
 // `pg_statistic`/`pg_authid` are refused. It can call the volatile catalog functions not on the deny
 // list (`pg_sleep` among them — the timeout is what bounds it).
 //
-// 🔴 FULL-TEXT THROUGH THE BARRIER USES THE GIN INDEX ONLY BECAUSE PROVISIONING MARKS `@@` LEAKPROOF
-// ([logQueryLeakproofFunctions]). A security-barrier view is planned as a subquery, and the planner pushes a
-// caller's predicate INTO it — where an index can serve it — only when every function the predicate
-// applies to a column is leakproof. Postgres ships `ts_match_vq`/`ts_match_qv` (`@@`) NOT leakproof, so
-// before the mark `WHERE tsv_en @@ q` was evaluated ABOVE the view, over every unit the owner filter
-// passed: a sequential scan of the units table, whatever the index (measured, PostgreSQL 18.6: `Subquery
-// Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on transcript_units`; with the mark,
-// `Bitmap Index Scan on transcript_units_tsv_en_idx`). `LIKE`/`ILIKE`/`~` and `to_tsvector(text) @@ …`
-// stay above the barrier and scan — no index serves them anyway — and the EXPLAIN pre-flight
-// ([LogQueryScanCostLimit]) refuses such a scan of a large table BEFORE it runs, naming the remedies.
+// 🔴 FULL-TEXT THROUGH THE BARRIER DOES NOT USE THE GIN INDEX, AND MUST NOT BE MADE TO. A security-barrier
+// view is planned as a subquery, and the planner pushes a caller's predicate INTO it — where an index can
+// serve it — only when every function the predicate applies to a column is leakproof. Postgres ships
+// `ts_match_vq`/`ts_match_qv` (`@@`) NOT leakproof, so `WHERE tsv_en @@ q` is evaluated ABOVE the view,
+// over the units the owner filter passed: a sequential scan of the units table (PostgreSQL 18.6: `Subquery
+// Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on transcript_units`). Marking them
+// LEAKPROOF was tried (#337) and REMOVED: `@@` is an ERROR ORACLE. `TS_execute` short-circuits `&`, so a
+// query `'<word> & zz' || repeat(' <-> zz', N)` recurses into its deep right side — and raises 54001 "stack
+// depth limit exceeded" — only on a row whose vector holds `<word>`; pushed below the barrier, that error
+// fires on ANOTHER owner's rows and tells the caller whether they hold the word. Provisioning now actively
+// clears any such mark ([logQueryNotLeakproofFunctions]), and the Postgres tier pins the oracle closed.
+// `@@`, `LIKE`/`ILIKE`/`~` and `to_tsvector(text) @@ …` all stay above the barrier and scan, and the EXPLAIN
+// pre-flight ([LogQueryScanCostLimit]) refuses such a scan of a large table BEFORE it runs, naming the
+// remedies: a time or session bound, or `cairn log search`.
 
 // The two views the query role may read.
 //
@@ -155,26 +159,21 @@ var logQueryDeniedFunctions = []string{
 	"pg_logical_emit_message",
 }
 
-// logQueryLeakproofFunctions are the `pg_catalog` functions provisioning marks LEAKPROOF, so that a
-// caller's `tsv_en @@ <tsquery>` is pushed below the views' security barrier and served by the GIN index
-// (this file's header has the measured plans).
+// logQueryNotLeakproofFunctions are the `pg_catalog` functions provisioning sets NOT LEAKPROOF on every
+// run — Postgres's own default for both, so on a database nobody touched the statements change nothing.
 //
-// 🔴 WHY THE MARK IS SAFE, AND WHAT IT CHANGES. LEAKPROOF is the planner's licence to evaluate a function
-// on rows the owner filter will REJECT, before it rejects them — so it is a claim that the function reveals
-// nothing about its arguments except through its result, which the filter then discards. `ts_match_vq`
-// (`tsvector @@ tsquery`) and its commutator `ts_match_qv` evaluate the query tree against the vector's
-// sorted lexemes: no `ereport` they reach depends on the VECTOR's content — `check_stack_depth` and an
-// unrecognised-operator error are functions of the QUERY, which is the caller's own; out-of-memory carries
-// no value. That is a reading of PostgreSQL's `tsvector_op.c`, not a proof, and it is stated as one; the
-// escape battery's hidden-row row (a predicate that errors on another owner's value) still has to stay
-// red against the barrier, and it is re-run with the mark in place. TIMING was never closed by the
-// barrier for any function.
-//
-// ⚠ THE MARK IS DATABASE-WIDE (it is a `pg_proc` row): it applies to every security-barrier view and
-// row-level-security policy in this database — today only these two views. It is NOT checked by
-// [VerifyLogQueryRole]: without it the route is exactly as safe and only slower (`@@` scans, and the
-// pre-flight refuses that on a large table). Reversal: `ALTER FUNCTION pg_catalog.<each> NOT LEAKPROOF`.
-var logQueryLeakproofFunctions = []string{"ts_match_vq(tsvector, tsquery)", "ts_match_qv(tsquery, tsvector)"}
+// 🔴 THEY ARE AN ERROR ORACLE, MEASURED (#337 audit round 0). LEAKPROOF is the planner's licence to
+// evaluate a function on rows the owner filter will REJECT, before it rejects them. `ts_match_vq`
+// (`tsvector @@ tsquery`) and its commutator `ts_match_qv` do not qualify: `TS_execute_recurse`
+// short-circuits `&`, so whether it descends into the query's other operand — and reaches
+// `check_stack_depth` on a deep enough one — depends on whether the VECTOR holds the first operand's
+// lexeme. With the mark, `tsv_en @@ ('<word> & zz' || repeat(' <-> zz', N))::tsquery` raised 54001 when
+// only ANOTHER owner's rows held `<word>`, and answered when none did: one bit per probe about rows the
+// views never serve. #337's first revision marked both LEAKPROOF; the mark is a database-wide `pg_proc`
+// row that outlives any build that set it, so provisioning REVERSES it rather than merely no longer
+// setting it. [VerifyLogQueryRole] does not check it: a later `ALTER … LEAKPROOF` by hand is
+// cleared at the next provisioning run, not refused at startup.
+var logQueryNotLeakproofFunctions = []string{"ts_match_vq(tsvector, tsquery)", "ts_match_qv(tsquery, tsvector)"}
 
 // LogQueryScanCostLimit is the EXPLAIN pre-flight's limit, in the planner's cost units: a statement whose
 // plan sequentially scans the units table at an estimated cost above it, under a root that costs above it
@@ -346,15 +345,14 @@ var ErrLogQueryRoleTaken = errors.New("pgstore: the query role already exists an
 //
 // ⚠ THREE OF ITS STATEMENTS CHANGE THE DATABASE FOR EVERY ROLE: `TEMP` on the database, and EXECUTE on the
 // deny list, are revoked from PUBLIC (PUBLIC's grant would otherwise reach the query role whatever is
-// revoked from it directly), and `@@` is marked LEAKPROOF ([logQueryLeakproofFunctions]). Any
-// non-superuser role other than the main one loses the first two. REVERSAL, on the
-// primary, as a superuser:
+// revoked from it directly), and `@@` is set NOT LEAKPROOF ([logQueryNotLeakproofFunctions] — Postgres's
+// default, so that one only ever undoes a mark). Any non-superuser role other than the main one loses the
+// first two. REVERSAL, on the primary, as a superuser:
 //
 //	DROP VIEW IF EXISTS log_units, log_sessions;
 //	DROP OWNED BY <role>; DROP ROLE <role>;
 //	GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;
 //	GRANT EXECUTE ON FUNCTION <each of logQueryDeniedFunctions, every overload> TO PUBLIC;
-//	ALTER FUNCTION pg_catalog.<each of logQueryLeakproofFunctions> NOT LEAKPROOF;
 //
 // (`SELECT format('GRANT EXECUTE ON FUNCTION %s TO PUBLIC', oid::regprocedure) FROM pg_proc WHERE
 // pronamespace = 'pg_catalog'::regnamespace AND proname = ANY(<the list>)` prints the last line's
@@ -465,9 +463,10 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) 
 			return err
 		}
 	}
-	for _, sig := range logQueryLeakproofFunctions {
-		// `sig` is a constant of this file, never input.
-		if err := exec("mark "+sig+" leakproof", `ALTER FUNCTION pg_catalog.`+sig+` LEAKPROOF`); err != nil {
+	for _, sig := range logQueryNotLeakproofFunctions {
+		// `sig` is a constant of this file, never input. Idempotent: NOT LEAKPROOF on an unmarked function
+		// is a no-op, and on a marked one it removes the error oracle.
+		if err := exec("clear "+sig+" leakproof", `ALTER FUNCTION pg_catalog.`+sig+` NOT LEAKPROOF`); err != nil {
 			return err
 		}
 	}
@@ -997,15 +996,17 @@ func preflight(run func(string) (*sql.Rows, error), rowsQuery string, limit floa
 // advice in tool text, and an error naming the remedy at the moment of failure is what this route has
 // left. Every remedy it names was MEASURED to plan without a sequential scan of the units table (the
 // Postgres tier's `TestThePreflight…` pins each shape); one that does not would turn a refusal into a loop.
+// That is why `tsv_en @@` is NOT offered as a remedy: `@@` is not leakproof, so through the barrier an
+// unbounded one scans and is itself refused (the tier pins that too). Word search over everything is
+// `cairn log search`, which reads the index outside these views.
 func tooBroadMessage(cost, limit float64) string {
 	return fmt.Sprintf("refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, "+
 		"estimated cost %.0f, limit %.0f, that the planner does not expect to stop early), which the %s timeout "+
 		"cuts before it answers. Narrow it so an index serves it: "+
-		"a time range on at (WHERE at >= now() - interval '7 days'), "+
-		"a session (WHERE session = '…'), "+
-		"or full-text on the indexed column (WHERE tsv_en @@ websearch_to_tsquery('english', 'your words')) "+
-		"instead of LIKE/ILIKE/~ on text or to_tsvector(text), which no index serves. "+
-		"For ranked word search with context, `cairn log search` is the faster verb.",
+		"a time range on at (WHERE at >= now() - interval '7 days') "+
+		"or a session (WHERE session = '…'). "+
+		"No index serves a text match here (LIKE/ILIKE/~ on text, to_tsvector(text) or tsv_en @@), so it needs "+
+		"one of those bounds. To find words across the whole archive, use `cairn log search`.",
 		cost, limit, LogQueryStatementTimeout)
 }
 
@@ -1036,10 +1037,9 @@ type planNode struct {
 //
 // 🔴 WHY THE ROOT'S COST AS WELL — the first draft refused on the scan alone, and was measured WRONG. The
 // executor wraps every statement in `LIMIT <rows+1>`, and under a LIMIT the planner picks a sequential scan
-// that it expects to FILL the limit early over an index scan that must find every match first: with
-// `tsv_en @@` on a word in a few dozen units it chose `Seq Scan` + `Limit` over the GIN bitmap (PostgreSQL
-// 18.6, the Postgres tier's fixture). Refusing that plan refused the very remedy the refusal names — a loop.
-// The root's cost carries the planner's discount: a scan it expects to stop early costs a FRACTION at the
+// that it expects to FILL the limit early: rows of a word in most units (`ILIKE '%gamma%'` in the Postgres
+// tier's fixture, PostgreSQL 18.6) answer at the row cap in milliseconds, and refusing them refused a
+// statement that never risked the timeout. The root's cost carries the planner's discount: a scan it expects to stop early costs a FRACTION at the
 // root, while one it expects to finish (a rare `ILIKE` match, a `count(*)`, an `ORDER BY` over the scan)
 // costs at least the whole scan there.
 //

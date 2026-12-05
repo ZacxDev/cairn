@@ -105,7 +105,7 @@ func TestTheQueryActionsExitsAndRefusals(t *testing.T) {
 	}
 	// The pre-flight's refusal: its own exit, its message VERBATIM. Its message carries no SQLSTATE, and a
 	// 400 that is NOT `query-too-broad` but carries the same text stays exit 2 (the kind decides, not text).
-	tooBroad := "a synthetic remedy line naming at, session and tsv_en @@"
+	tooBroad := "a synthetic remedy line naming at, session and log search"
 	q.refuse = &transcript.QueryRefusal{Message: tooBroad, Kind: transcriptwire.ErrorQueryTooBroad}
 	if code, out, stderr := runCLI(t, "log", "query", "SELECT * FROM log_units WHERE text ILIKE '%x%'"); code != 12 || out != "" || stderr != "cairn: log query: refused before it ran — sql: "+tooBroad+"\n" {
 		t.Errorf("a too-broad statement: exit %d, stdout %q, stderr %q", code, out, stderr)

@@ -1182,9 +1182,9 @@ var costRE = regexp.MustCompile(`estimated cost [0-9]+`)
 // the message IS the steering, so a reworded remedy is a reviewed change to this literal, never a drift.
 const wantTooBroad = "refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, estimated " +
 	"cost N, limit 5000, that the planner does not expect to stop early), which the 5s timeout cuts before it answers. Narrow it so an index serves it: a time range on " +
-	"at (WHERE at >= now() - interval '7 days'), a session (WHERE session = '…'), or full-text on the indexed column " +
-	"(WHERE tsv_en @@ websearch_to_tsquery('english', 'your words')) instead of LIKE/ILIKE/~ on text or to_tsvector(text), " +
-	"which no index serves. For ranked word search with context, `cairn log search` is the faster verb."
+	"at (WHERE at >= now() - interval '7 days') or a session (WHERE session = '…'). No index serves a text match here " +
+	"(LIKE/ILIKE/~ on text, to_tsvector(text) or tsv_en @@), so it needs one of those bounds. To find words across the " +
+	"whole archive, use `cairn log search`."
 
 // TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes — through the PRODUCTION executor
 // ([pgstore.OpenLogQuery]) over a 99,000-unit table, with the limit lowered to 5000 so a table this tier
@@ -1193,8 +1193,11 @@ const wantTooBroad = "refused before running: the plan reads EVERY stored unit (
 //   - the shapes the eval's agents wrote — `ILIKE`/`LIKE` over `text` with no bound, `to_tsvector(text) @@`,
 //     a bare `count(*)` — are REFUSED with the `query-too-broad` kind, no SQLSTATE, and the remedy
 //     message; and a refused statement NEVER RAN (one whose every row would sleep answers at once);
-//   - every remedy the message names is ADMITTED and answers correctly: a time range on `at`, a session,
-//     and `tsv_en @@` in both operand orders — and the full-text count is A's 7, never B's 6 too;
+//   - an unbounded `tsv_en @@`, even on a rare word and in either operand order, is REFUSED too: `@@` is not
+//     leakproof, so through the barrier it is filtered above a sequential scan (the message does not name
+//     it as a remedy — naming it would loop);
+//   - every remedy the message names is ADMITTED and answers correctly: a time range on `at` and a session
+//     — with `tsv_en @@` under a session bound, A's count only;
 //   - at the PRODUCTION limit the same table's unbounded `ILIKE` is admitted (a small instance is never
 //     refused), and so is the escape battery's three-unit world at the lowered limit.
 func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing.T) {
@@ -1224,8 +1227,11 @@ func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing
 		`SELECT count(*) FROM log_units WHERE text LIKE '%` + preflightNeedle + `%'`,
 		`SELECT count(*) FROM log_units WHERE to_tsvector('english', text) @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`,
 		`SELECT count(*) FROM log_units`,
-		// A word in EVERY unit, counted: the GIN index cannot help, the planner scans, and must finish.
+		// A word in EVERY unit, counted: the planner scans, and must finish.
 		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', 'gamma')`,
+		// A RARE word, counted, in both operand orders: `@@` stays above the barrier, so it scans as well.
+		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`,
+		`SELECT count(*) FROM log_units WHERE to_tsquery('english', '` + preflightNeedle + `') @@ tsv_en`,
 		// Every row it read would sleep 2 s: a refusal that RAN it would take the whole timeout.
 		`SELECT session FROM log_units WHERE text ILIKE '%` + preflightNeedle + `%' AND pg_sleep(2) IS NOT NULL`,
 	} {
@@ -1250,10 +1256,10 @@ func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing
 		   AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
 		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-75' AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
 		// B's session: the view serves it nothing, and the pre-flight admits the shape.
-		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-50' AND text ILIKE '%` + preflightNeedle + `%'`:          `[[0]]`,
-		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`:      `[[7]]`,
-		`SELECT count(*) FROM log_units WHERE to_tsquery('english', '` + preflightNeedle + `') @@ tsv_en`:                `[[7]]`,
-		`SELECT min(session) FROM log_units WHERE tsv_en @@ plainto_tsquery('english', 'gamma ` + preflightNeedle + `')`: `[["s-pgpf-125"]]`,
+		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-50' AND text ILIKE '%` + preflightNeedle + `%'`: `[[0]]`,
+		// Full-text under a session bound: A's session holds the needle once; B's (50) is served nothing.
+		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-125' AND tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`: `[[1]]`,
+		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-50' AND tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`:  `[[0]]`,
 		// 297 of the fixture sessions are A's, plus the three-unit world's one.
 		`SELECT count(*) FROM log_sessions`: `[[298]]`,
 		`SELECT 1`:                          `[[1]]`,
@@ -1264,9 +1270,9 @@ func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing
 		}
 	}
 	// ROWS, not a count, under a small row cap — the executor's `LIMIT <rows+1>` is what makes the planner
-	// prefer a scan it expects to stop early. The rare word: answered (by the index or by an early stop).
+	// prefer a scan it expects to stop early. The rare word: answered (the planner expects an early stop).
 	// The word in every unit: the scan stops at the cap, and the rule must not refuse it (the root's cost
-	// is discounted) — the first draft did, and refused the remedy it names.
+	// is discounted) — the first draft did, and refused statements that answer in milliseconds.
 	for stmt, want := range map[string]int{
 		`SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`: 3,
 		`SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', 'gamma')`:                   3,
@@ -1304,71 +1310,167 @@ func (r *sqlRig) explainAsTheRole(stmt string) string {
 	return b.String()
 }
 
-// TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark — the GIN-through-barrier
-// measurement, kept as a test. Provisioning marks EXACTLY `ts_match_vq`/`ts_match_qv` LEAKPROOF, and with
-// the mark the role's `tsv_en @@ …` plans a Bitmap Index Scan on the GIN index BELOW the barrier. CONTROL:
-// with the mark removed the same statement plans a sequential scan with `@@` filtered ABOVE the view
-// (`Subquery Scan`) — the shape Postgres gives it out of the box — and the pre-flight refuses it; and
-// re-provisioning puts the mark back.
-func TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark(t *testing.T) {
+// fullTextMatchFunctions are `@@`'s two implementations, spelled here rather than read from the package,
+// so a list that loses one is a red test and not a shorter loop.
+var fullTextMatchFunctions = []string{"ts_match_vq(tsvector, tsquery)", "ts_match_qv(tsquery, tsvector)"}
+
+// leakproofFullTextMatch is `@@`'s two functions with their `proleakproof`, in this rig's database.
+func (r *sqlRig) leakproofFullTextMatch() string {
+	r.t.Helper()
+	var got string
+	if err := r.db.SQL().QueryRow(`SELECT string_agg(p.proname || '=' || p.proleakproof, ',' ORDER BY p.proname)
+		FROM pg_proc p WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname IN ('ts_match_vq', 'ts_match_qv')`).Scan(&got); err != nil {
+		r.t.Fatal(err)
+	}
+	return got
+}
+
+// markFullTextMatchLeakproof does by hand what #337's first revision did in provisioning.
+func (r *sqlRig) markFullTextMatchLeakproof() {
+	r.t.Helper()
+	for _, sig := range fullTextMatchFunctions {
+		if _, err := r.db.SQL().Exec(`ALTER FUNCTION pg_catalog.` + sig + ` LEAKPROOF`); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if got := r.leakproofFullTextMatch(); got != "ts_match_qv=true,ts_match_vq=true" {
+		r.t.Fatalf("CONTROL: marking `@@` LEAKPROOF by hand left %s", got)
+	}
+}
+
+// fullTextProbe is the STACK-DEPTH ORACLE (#337 audit round 0): `TS_execute` short-circuits `&`, so it
+// descends into the deep phrase chain on the right — and, deep enough, raises 54001 — only on a row whose
+// vector holds `word`.
+func fullTextProbe(word string, depth int) string {
+	return fmt.Sprintf(`SELECT count(*) FROM log_units WHERE tsv_en @@ ('%s & zz' || repeat(' <-> zz', %d))::tsquery`, word, depth)
+}
+
+// probeOutcome is an answer or its error, as one comparable string.
+func probeOutcome(q *pgstore.LogQuerier, word string, depth int) string {
+	ans, err := q.Query(context.Background(), fullTextProbe(word, depth), 10, 1<<20)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+	return fmt.Sprint(ans.Rows)
+}
+
+// The oracle's three words, over [newSQLRig]'s world: OWN is in owner A's rows (the querier's), OTHER only in
+// owner B's ([hiddenText] parses to `hidden`, `unit`, `b`), ABSENT in no row.
+const (
+	probeOwn    = "1"
+	probeOther  = "hidden"
+	probeAbsent = "qqabsentword"
+)
+
+// oracleDepths are the depths at which the oracle WORKS on this server, found rather than assumed — the
+// threshold is a function of the server's stack (measured on PostgreSQL 18.6 here: OWN starts failing at
+// 13,500, ABSENT at 14,500; the audit measured 15,000–19,000 on another build). At each returned depth a
+// probe for the querier's OWN word fails with 54001 while a probe for an ABSENT word answers: so the
+// oracle is live there, and any difference between OTHER and ABSENT is a fact about another owner's rows.
+// No such depth is a refusal to vouch, never a pass.
+func oracleDepths(t *testing.T, q *pgstore.LogQuerier) []int {
+	t.Helper()
+	fails := func(word string, depth int) bool {
+		return strings.Contains(probeOutcome(q, word, depth), "54001")
+	}
+	lo, hi := 1000, 64000
+	if fails(probeOwn, lo) || !fails(probeOwn, hi) {
+		t.Fatalf("could not vouch: the OWN probe should answer at depth %d and fail at %d: %s / %s",
+			lo, hi, probeOutcome(q, probeOwn, lo), probeOutcome(q, probeOwn, hi))
+	}
+	for hi-lo > 50 {
+		mid := (lo + hi) / 2
+		if fails(probeOwn, mid) {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	var depths []int
+	for d := hi; d < hi+3000 && len(depths) < 5; d += 100 {
+		if fails(probeOwn, d) && probeOutcome(q, probeAbsent, d) == "[[0]]" {
+			depths = append(depths, d)
+		}
+	}
+	if len(depths) == 0 {
+		t.Fatalf("could not vouch: no depth from %d up separates the OWN probe (54001) from the ABSENT one ([[0]]), "+
+			"so the oracle cannot be observed on this server", hi)
+	}
+	t.Logf("the oracle is live at depths %v", depths)
+	return depths
+}
+
+// oracleLeaks are the depths at which the OTHER owner's word answers differently from an absent one.
+func oracleLeaks(q *pgstore.LogQuerier, depths []int) []string {
+	var leaks []string
+	for _, d := range depths {
+		if other, absent := probeOutcome(q, probeOther, d), probeOutcome(q, probeAbsent, d); other != absent {
+			leaks = append(leaks, fmt.Sprintf("depth %d: %s vs absent %s", d, other, absent))
+		}
+	}
+	return leaks
+}
+
+// TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord — #337 audit round 0's D1, as a test. Through the
+// PRODUCTION executor as owner A, the stack-depth probe for a word only owner B's rows hold must answer
+// exactly as the probe for a word nobody holds, at every depth where the oracle is shown live (a probe for
+// A's own word fails there). CONTROL, in the same test: with `@@` marked LEAKPROOF — what #337's first
+// revision provisioned — the same probes DO tell B's word apart, so a green here is about the mark and not
+// about a probe that cannot see.
+func TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord(t *testing.T) {
 	r := newSQLRig(t)
-	r.seedForPreflight()
-	ctx := context.Background()
-	leakproof := func() []string {
-		t.Helper()
-		rows, err := r.db.SQL().Query(`SELECT p.oid::regprocedure::text FROM pg_proc p
-			WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proleakproof AND p.proname LIKE 'ts\_%' ORDER BY 1`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		var out []string
-		for rows.Next() {
-			var s string
-			if err := rows.Scan(&s); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, s)
-		}
-		return out
+	if n := countRows(t, r.db, `SELECT count(*) FROM transcript_units u JOIN transcript_sessions s ON s.root = u.root
+		WHERE u.tsv_en @@ '`+probeOther+`'::tsquery AND s.owner = '`+sqlOwnerB+`'`); n != 1 {
+		t.Fatalf("control: owner B's rows hold %q %d times, want 1", probeOther, n)
 	}
-	if got, want := leakproof(), []string{"ts_match_qv(tsquery,tsvector)", "ts_match_vq(tsvector,tsquery)"}; !slices.Equal(got, want) {
-		t.Fatalf("after provisioning the leakproof ts_ functions are %v, want exactly %v", got, want)
+	if n := countRows(t, r.db, `SELECT count(*) FROM transcript_units u JOIN transcript_sessions s ON s.root = u.root
+		WHERE u.tsv_en @@ '`+probeOther+`'::tsquery AND s.owner <> '`+sqlOwnerB+`'`); n != 0 {
+		t.Fatalf("control: %q is in %d rows that are not owner B's, want 0", probeOther, n)
 	}
-	stmt := `SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`
-	plan := r.explainAsTheRole(stmt)
-	if !strings.Contains(plan, "Bitmap Index Scan on transcript_units_tsv_en_idx") || strings.Contains(plan, "Seq Scan on transcript_units") {
-		t.Errorf("with the mark, the role's full-text plan does not use the GIN index:\n%s", plan)
-	}
-	defer pgstore.SetLogQueryScanCostLimitForTest(5000)()
-	for _, sig := range pgstore.LogQueryLeakproofFunctionsForTest() {
-		if _, err := r.db.SQL().Exec(`ALTER FUNCTION pg_catalog.` + sig + ` NOT LEAKPROOF`); err != nil {
-			t.Fatal(err)
-		}
-	}
-	plan = r.explainAsTheRole(stmt)
-	if !strings.Contains(plan, "Seq Scan on transcript_units") || !strings.Contains(plan, "Subquery Scan on log_units") {
-		t.Errorf("CONTROL: without the mark the plan should scan and filter above the barrier:\n%s", plan)
-	}
-	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	q, err := pgstore.OpenLogQuery(context.Background(), r.realDSN(), sqlOwnerA)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	// A COUNT, so no LIMIT discounts the scan (rows under a small cap are the first test's: the planner may
-	// expect a scan to stop early, and the rule then admits it).
-	count := `SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`
-	var rf *transcript.QueryRefusal
-	if _, err := q.Query(ctx, count, 10, 1<<20); !errors.As(err, &rf) || rf.Kind != transcriptwire.ErrorQueryTooBroad {
-		t.Errorf("CONTROL: without the mark the full-text count scans, and the pre-flight should refuse it: %v", err)
+	if got := r.leakproofFullTextMatch(); got != "ts_match_qv=false,ts_match_vq=false" {
+		t.Errorf("after provisioning `@@` is %s, want NOT LEAKPROOF on both", got)
+	}
+	depths := oracleDepths(t, q)
+	if leaks := oracleLeaks(q, depths); len(leaks) > 0 {
+		t.Errorf("the probe tells owner B's word %q apart from an absent one (depths %v):\n%s",
+			probeOther, depths, strings.Join(leaks, "\n"))
+	}
+	r.markFullTextMatchLeakproof()
+	if leaks := oracleLeaks(q, oracleDepths(t, q)); len(leaks) == 0 {
+		t.Errorf("CONTROL: with `@@` marked LEAKPROOF the probe should tell owner B's word apart, and did not")
+	}
+}
+
+// TestProvisioningClearsALeakproofMarkOnFullTextMatch — a database #337's first revision provisioned carries
+// `@@` marked LEAKPROOF in `pg_proc`, and that row outlives the build. Provisioning must REVERSE it, not just
+// stop setting it: marked by hand (and read back as marked), one run leaves both functions NOT LEAKPROOF,
+// the probe no longer tells owner B's word apart, and a second run leaves them so.
+func TestProvisioningClearsALeakproofMarkOnFullTextMatch(t *testing.T) {
+	r := newSQLRig(t)
+	r.markFullTextMatchLeakproof()
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.leakproofFullTextMatch(); got != "ts_match_qv=false,ts_match_vq=false" {
+		t.Fatalf("provisioning left `@@` %s, want NOT LEAKPROOF on both", got)
+	}
+	q, err := pgstore.OpenLogQuery(context.Background(), r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if leaks := oracleLeaks(q, oracleDepths(t, q)); len(leaks) > 0 {
+		t.Errorf("after provisioning cleared the mark the probe still tells owner B's word apart:\n%s", strings.Join(leaks, "\n"))
 	}
 	if err := r.provision(sqlOwnerA); err != nil {
 		t.Fatal(err)
 	}
-	if got := leakproof(); len(got) != 2 {
-		t.Errorf("re-provisioning did not restore the mark: %v", got)
-	}
-	if ans, err := q.Query(ctx, count, 10, 1<<20); err != nil || fmt.Sprint(ans.Rows) != `[[7]]` {
-		t.Errorf("re-provisioned, the full-text count answered %v, %v; want A's 7", ans.Rows, err)
+	if got := r.leakproofFullTextMatch(); got != "ts_match_qv=false,ts_match_vq=false" {
+		t.Errorf("a second provisioning run left `@@` %s", got)
 	}
 }

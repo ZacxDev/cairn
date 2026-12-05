@@ -311,37 +311,36 @@ refusal moved into the error path.
   declaration.
 - 🔴 **Why the root clause** (measured, the rule's first draft refused on the scan alone). The executor wraps
   every statement in `LIMIT <rows+1>`. Under that LIMIT, the planner chooses a sequential scan for a common
-  `tsv_en @@` word, because it expects to fill the limit early. A scan-only rule therefore refused the remedy
-  its own message named.
-- **Full-text through the barrier uses the GIN index only because provisioning marks `@@` LEAKPROOF**
-  (`ts_match_vq`, `ts_match_qv`). Postgres ships both NOT leakproof, so a caller's `tsv_en @@ …` stayed above the
-  security barrier and scanned every unit. Measured, PostgreSQL 18.6, through the role:
-  - without the mark: `Subquery Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on
-    transcript_units`;
-  - with the mark: `Bitmap Index Scan on transcript_units_tsv_en_idx` below the barrier.
-
-  The safety argument, the database-wide scope and the reversal are on `pgstore.logQueryLeakproofFunctions`.
-  `VerifyLogQueryRole` does not check the mark: without it the route is equally safe, only slower.
+  word, because it expects to fill the limit early, and such a statement answers at the row cap in
+  milliseconds. A scan-only rule refused it anyway.
+- 🔴 **Full-text through the barrier does NOT use the GIN index, and `@@` must stay NOT LEAKPROOF.** Postgres
+  ships `ts_match_vq`/`ts_match_qv` NOT leakproof, so a caller's `tsv_en @@ …` stays above the security barrier
+  (`Subquery Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on transcript_units`, PostgreSQL
+  18.6). #337's first revision marked both LEAKPROOF to reach the index; audit round 0 measured that as an
+  ERROR ORACLE and it was removed. `TS_execute` short-circuits `&`, so `('<word> & zz' || repeat(' <-> zz',
+  N))::tsquery` hits `check_stack_depth` (54001) only on rows holding `<word>` — pushed below the barrier, on
+  ANOTHER owner's rows. Provisioning now sets both NOT LEAKPROOF on every run (`pgstore.logQueryNotLeakproofFunctions`),
+  clearing a mark an earlier run left. `TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord` pins the
+  oracle closed, with an in-test control that re-applies the mark and watches it open.
 - **Measured** on a 1,000,000-unit synthetic fixture (152,239 pages), through the production executor at the
   production limit:
   - REFUSED in 3–10 ms: unbounded `ILIKE` (a rare word, a common word, and with `ORDER BY … LIMIT`), `~`,
     `count(*)` over `ILIKE`, `to_tsvector(text) @@`, and `count(*)` over a `tsv_en @@` word in most units;
-  - ANSWERED: `tsv_en @@` on a rare word (count, and `ORDER BY at DESC LIMIT 20`, ~10 ms), rows of a common word
-    (59 ms, a scan stopped early), a 7-day `at` range with `ILIKE` (480 ms), a session with `ILIKE` (75 ms),
-    and every `log_sessions` shape.
+  - ANSWERED: rows of a common word (59 ms, a scan stopped early), a 7-day `at` range with `ILIKE` (480 ms), a
+    session with `ILIKE` (75 ms), and every `log_sessions` shape.
 
-  The Postgres tier pins the same split on a 99,000-unit table with the limit lowered
-  (`TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes`,
-  `TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark`). The escape battery stays 33/33/67
-  with both in place.
-- **Before → after**, the same fixture through the base executor (no mark, no pre-flight) and this one:
-  - `count(*)` over `ILIKE` and over `to_tsvector(text) @@`: a 5 s timeout → refused in ~4 ms;
-  - `tsv_en @@` on a rare word (count, and `ORDER BY at DESC LIMIT 20`): a 5 s timeout → ~10 ms.
+  ⚠ Those timings were taken with `@@` marked LEAKPROOF (since removed). Without the mark an unbounded
+  `tsv_en @@` on a rare word scans like `ILIKE` does, and the pre-flight refuses it; the tier pins that.
+
+  The Postgres tier pins the split on a 99,000-unit table with the limit lowered
+  (`TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes`).
+- **Before → after**, the same fixture through the base executor (no pre-flight) and this one:
+  - `count(*)` over `ILIKE` and over `to_tsvector(text) @@`: a 5 s timeout → refused in ~4 ms.
 - ⚠ **What it refuses that used to answer — a measured cost, accepted by design.** Rows of an unbounded
   `ILIKE` whose matches fill the row cap early used to answer quickly: 43 ms for a word in 0.45% of units, 8 ms
   for one in ~2%. Both are now refused. The planner gives every `'%…%'` the same low estimate, so the plan cannot
   tell them from a rare match that reads the whole table, which is what timed out in the eval. The remedies
-  still answer: `tsv_en @@` for a word, and an `at` or `session` bound for a substring.
+  still answer: an `at` or `session` bound, and `cairn log search` for a word across the whole archive.
 - ⚠ **What it does not see.** It cannot catch a scan the planner wrongly expects to stop early. It also cannot
   catch an index scan repeated per session, which reads every unit with no `Seq Scan` node. Below the limit
   nothing is refused. The statement timeout still bounds what the pre-flight misses.

@@ -60,10 +60,10 @@ var logQueryNotes = func() string {
 		", at most " + strconv.Itoa(transcriptwire.LogQueryMaxRows) + ") or 1 MiB of rows.\n" +
 		"`text` is the indexed copy of a unit (bounded), `text_bytes` its full size; `class` is human-text, agent-prompt,\n" +
 		"assistant-text, tool-call or tool-result. SQL is for structure: counts per tool, per day, per session, time ranges.\n" +
-		"WORDS: `tsv_en @@ websearch_to_tsquery('english', 'your words')` uses the text index; LIKE/ILIKE/~ on text and\n" +
-		"to_tsvector(text) cannot, and read every unit. On a large archive a statement whose plan reads every unit is\n" +
-		"REFUSED BEFORE IT RUNS (exit 12, the message names the remedy): bound it by time (WHERE at >= now() - interval\n" +
-		"'7 days'), by session (WHERE session = '…'), or use tsv_en @@. Ranked word search with context: `log search`.\n" +
+		"WORDS: use `log search` (ranked, with context). Here no index serves a text match — LIKE/ILIKE/~ on text,\n" +
+		"to_tsvector(text) and tsv_en @@ all read every unit they are not bounded away from. On a large archive a\n" +
+		"statement whose plan reads every unit is REFUSED BEFORE IT RUNS (exit 12, the message names the remedy):\n" +
+		"bound it by time (WHERE at >= now() - interval '7 days') or by session (WHERE session = '…').\n" +
 		"It exists only on a single-user instance whose cairn-ui has a query role ($CAIRN_UI_LOG_QUERY_DSN).")
 	return b.String()
 }()
