@@ -345,6 +345,99 @@ func TestTheSQLRouteComesUpByItselfOnceItsRoleIsProvisioned(t *testing.T) {
 	}
 }
 
+// TestAnotherOwnersIndexedSessionDisablesTheSQLRoute — #337 audit round 2, finding A: the single-owner
+// precondition the EXPLAIN pre-flight rests on is ENFORCED on the data, not read off the flag. A
+// single-user instance provisioned for owner A whose ARCHIVE also holds a session an earlier owner B
+// uploaded (the `-worker-owner`-change / Backfill path) indexes it under B, and the route must then be
+// DISABLED — 503 naming the reason, logged — while A's search still serves. Removing B's session brings
+// the route back WITHOUT a restart. Both sides of the owner comparison are reached: B sorts BELOW A, and
+// a second foreign owner C, inserted while serving, sorts ABOVE it and closes the route at the re-check.
+func TestAnotherOwnersIndexedSessionDisablesTheSQLRoute(t *testing.T) {
+	const reason = "transcript_sessions holds owner(s) other than the provisioned one"
+	w := newSQLWorld(t)
+	below := worker.Owner{Kind: control.KindUser, ID: control.ID("usr_aaa_previous")}.String()
+	above := worker.Owner{Kind: control.KindUser, ID: control.ID("usr_zzz_other")}.String()
+	if !(below < w.owner.String() && w.owner.String() < above) {
+		t.Fatalf("fixture: want %q < %q < %q", below, w.owner.String(), above)
+	}
+	red, err := redact.New(redact.SelfTestKey(5), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := archive.Open(archive.Config{Dir: w.dir, Retention: 90 * 24 * time.Hour, Quota: 1 << 30, Recheck: red})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := `{"type":"user","timestamp":"2000-01-03T03:04:05Z","cwd":"/work/beta","message":{"role":"user","content":"the previous owner's quartz ledgers"}}`
+	if _, err := a.AppendRecords(archive.Uploader{Owner: below, Host: "host-b"},
+		archive.Upload{Root: "s-sql-prev", Runtime: "claude", From: "", To: "1"}, "main", []archive.Record{{Src: "0", Rec: []byte(rec)}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := runProvisionMode(t, w.dsn, asRole(w.dsn, w.role, w.password), w.owner.String(), w.mainRole); code != 0 {
+		t.Fatalf("the provisioning mode: exit %d:\n%s", code, out)
+	}
+	c := w.child(t, asRole(w.dsn, w.role, w.password), true, "-"+flagLogQueryAllowShared)
+	b, _ := base(t, c)
+	admin, err := sql.Open(pgstore.DriverName, w.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	owners := func() map[string]int {
+		rows, err := admin.Query(`SELECT owner, count(*) FROM transcript_sessions GROUP BY owner`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		m := map[string]int{}
+		for rows.Next() {
+			var o string
+			var n int
+			if err := rows.Scan(&o, &n); err != nil {
+				t.Fatal(err)
+			}
+			m[o] = n
+		}
+		return m
+	}
+	// POSITIVE CONTROL on the fixture: the Backfill really indexed the earlier owner's session under ITS owner.
+	for deadline := time.Now().Add(30 * time.Second); owners()[below] == 0 && time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	}
+	if got := owners(); got[below] != 1 || got[w.owner.String()] != 1 {
+		t.Fatalf("the index holds %v, want one session of %s and one of %s", got, w.owner, below)
+	}
+	disabled := unavailable(reason)
+	if got := until(func() wire { return sqlCall(t, b, `SELECT session FROM log_sessions`) }, disabled); !disabled(got) {
+		t.Fatalf("another owner's indexed session: %d %s, want the 503 naming %q\n%s", got.status, got.body, reason, c.out.String())
+	}
+	if out := c.out.String(); !strings.Contains(out, "transcript SQL route UNAVAILABLE") || !strings.Contains(out, "DISABLED: "+reason) {
+		t.Fatalf("the route is not logged DISABLED with the reason:\n%s", out)
+	}
+	if got := call(t, b, http.MethodGet, transcriptwire.LogPathPrefix+transcriptwire.RouteLogList, capiTokAgentA, ""); got.status != http.StatusOK {
+		t.Errorf("search's list while the SQL route is disabled: %d %s", got.status, got.body)
+	}
+	// The foreign session goes (retention's cascade, by hand): the route comes back by itself.
+	if _, err := admin.Exec(`DELETE FROM transcript_sessions WHERE owner = $1`, below); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"schema":1,"columns":[{"name":"session","type":"text"}],"rows":[["s-sql-0001"]]}` + "\n"
+	if got := until(func() wire { return sqlCall(t, b, `SELECT session FROM log_sessions`) },
+		func(w wire) bool { return w.body == want }); got.body != want {
+		t.Fatalf("after the foreign session is gone, without a restart: %d %q, want %q\n%s", got.status, got.body, want, c.out.String())
+	}
+	// A foreign owner sorting ABOVE the provisioned one, arriving WHILE the route serves: the periodic re-check
+	// closes it.
+	if _, err := admin.Exec(`INSERT INTO transcript_sessions (root, owner, host, runtime) VALUES ('s-sql-next', $1, 'host-c', 'claude')`, above); err != nil {
+		t.Fatal(err)
+	}
+	// (The reason alone: the re-check's "re-verification while serving failed" prefix lasts one 100 ms backoff
+	// before the re-open answers the same reason without it.)
+	if got := until(func() wire { return sqlCall(t, b, `SELECT session FROM log_sessions`) }, disabled); !disabled(got) {
+		t.Fatalf("a foreign owner above the provisioned one, while serving: %d %s, want the 503 naming %q\n%s",
+			got.status, got.body, reason, c.out.String())
+	}
+}
+
 // TestASharedServerOrADownStandbyIsA503NotAnOutage — the isolation check and an unreachable standby, each
 // on a running child: a verified role on the main database's OWN server (no override) is 503 naming the
 // shared server; a query DSN whose server does not answer is 503 too — and in both, search still serves.

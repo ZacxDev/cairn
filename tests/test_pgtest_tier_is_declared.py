@@ -225,6 +225,8 @@ DECLARED_TESTS = {
         # #328 audit round 1: a non-superuser main role survives provisioning; the mode never migrates.
         "TestProvisioningKeepsANonSuperuserMainRoleWorking",
         "TestTheProvisioningModeNeverMigrates",
+        # #337 audit round 2: another owner's indexed session disables the route until it is gone.
+        "TestAnotherOwnersIndexedSessionDisablesTheSQLRoute",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",

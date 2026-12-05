@@ -81,12 +81,22 @@ import (
 // histogram bounds by bisection. No narrowing of the rule closes it: any rule that reads the plan of a
 // table shared across owners reads those statistics.
 //
-// It is acceptable ONLY because the route exists only on a `-transcript-single-user` instance — the gate
-// is `logQuerySetup` in `cmd/cairn-ui/logquery.go` (`db == nil || !reads.LogEnabled()` → the route is
-// ABSENT), pinned end to end by `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`. There the
-// table's other rows are the owner's own, plus sessions whose deletion is still in flight. 🔴 IF THE ROUTE
-// IS EVER ENABLED ON A MULTI-USER INSTANCE, THIS DECISION MUST BE RE-OPENED: the options are dropping the
-// pre-flight (relying on the timeout) or per-owner tables/partitions so the statistics are per-owner.
+// It is acceptable ONLY because every row the statistics describe is the caller's own, and that is
+// ENFORCED, in two layers:
+//   - the route exists only on a `-transcript-single-user` instance. TWO gates hold that, and both must
+//     change if the decision is re-opened: `logQuerySetup` in `cmd/cairn-ui/logquery.go`
+//     (`db == nil || !reads.LogEnabled()` → no gate is built) and `clientapi.Handler.gated` →
+//     `transcript.Store.QueryEnabled` (`internal/clientapi/clientapi.go`, which leaves the route
+//     unregistered). `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent` pins the absence end to end;
+//   - single-user is a FLAG, not the data: a `-worker-owner` change, or a Backfill of an earlier owner's
+//     archive, indexes another owner's sessions on a single-user instance. So the gate's check
+//     (`logQueryCheck` → [RefuseOtherTranscriptOwners]) DISABLES the route — 503, logged with the reason
+//     "transcript_sessions holds owner(s) other than the provisioned one" — while ANY session's owner is
+//     not the provisioned one, re-evaluated on every open and periodic re-check, so it comes back once
+//     those sessions are gone. Pinned by `TestAnotherOwnersIndexedSessionDisablesTheSQLRoute`.
+// 🔴 IF THE ROUTE IS EVER ENABLED ON A MULTI-USER INSTANCE, THIS DECISION MUST BE RE-OPENED: the options are
+// dropping the pre-flight (relying on the timeout) or per-owner tables/partitions so the statistics are
+// per-owner.
 //
 // 🔴 FULL-TEXT THROUGH THE BARRIER DOES NOT USE THE GIN INDEX, AND MUST NOT BE MADE TO. A security-barrier
 // view is planned as a subquery, and the planner pushes a caller's predicate INTO it — where an index can
@@ -692,6 +702,39 @@ func IdentityOf(ctx context.Context, conn *sql.DB) (ServerIdentity, error) {
 		return id, fmt.Errorf("pgstore: reading the server's identity: %w", err)
 	}
 	return id, nil
+}
+
+// ErrOtherOwnersIndexed is the SQL route's single-owner precondition failing on the DATA: the transcript
+// index holds a session another owner uploaded (#337 audit round 2, finding A).
+var ErrOtherOwnersIndexed = errors.New("transcript_sessions holds owner(s) other than the provisioned one")
+
+// RefuseOtherTranscriptOwners answers [ErrOtherOwnersIndexed] while `transcript_sessions` holds ANY row
+// whose owner is not `owner` — the owner the query role's views are provisioned for.
+//
+// 🔴 WHY THE DATA, NOT THE FLAG. The EXPLAIN pre-flight ([tooBroad]) reads whole-table statistics, so it
+// is safe only while every row in the table is the caller's own. `-transcript-single-user` does not make
+// that true: a `-worker-owner` change, or a Backfill of an archive an earlier owner uploaded, indexes
+// another owner's sessions under THEIR owner while the instance is still single-user. This check is the
+// precondition ENFORCED. `transcript_units` needs no check of its own: it carries no owner column, and
+// every unit references its session (`ON DELETE CASCADE`), so a foreign unit implies a foreign session.
+//
+// Cheap by construction: two `EXISTS` range probes on `transcript_sessions_owner_last_idx` (owner is its
+// leading column), each stopping at its first row — `owner <> $1` would be a filter over a full scan.
+// It runs on `conn`, the MAIN connection: the query role cannot read the base tables, and the primary
+// sees a foreign row no later than a standby does.
+func RefuseOtherTranscriptOwners(ctx context.Context, conn *sql.DB, owner string) error {
+	if owner == "" {
+		return errors.New("pgstore: the single-owner check needs the provisioned owner")
+	}
+	var other bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM transcript_sessions WHERE owner < $1)
+		OR EXISTS (SELECT 1 FROM transcript_sessions WHERE owner > $1)`, owner).Scan(&other); err != nil {
+		return fmt.Errorf("pgstore: reading the transcript index's owners: %w", err)
+	}
+	if other {
+		return ErrOtherOwnersIndexed
+	}
+	return nil
 }
 
 // LogQuerier runs the SQL route's statements as the query role. It satisfies [transcript.Querier].

@@ -291,11 +291,20 @@ the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healin
   refuse/admit decision is a function of `transcript_units`' whole-table planner statistics, because a
   leakproof comparison on a view column (`text = '…'`, `class = '…'`, a `text` range) is pushed below the
   barrier and estimated from them. Measured in #337's audit: a string only another owner's units hold is
-  admitted, an absent one refused, both answering zero rows. This is accepted **only because the route is
-  single-user** (the gate is `logQuerySetup` in `cmd/cairn-ui/logquery.go`, pinned by
-  `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`): there the statistics describe the owner's own
-  rows, plus sessions whose deletion is still in flight. If the route is ever enabled on a multi-user
-  instance this decision must be re-opened (drop the pre-flight, or per-owner tables/partitions). It can
+  admitted, an absent one refused, both answering zero rows. This is accepted **only because every row the
+  statistics describe is the caller's own, and that is enforced, not assumed**:
+  - the route exists only on a single-user instance. **Two gates** hold that, and re-opening the decision
+    means changing both: `logQuerySetup` in `cmd/cairn-ui/logquery.go` (no gate is built) and
+    `clientapi.Handler.gated` → `Store.QueryEnabled` (`internal/clientapi/clientapi.go`; the route stays
+    unregistered). Pinned by `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`;
+  - single-user is a flag, not the data — a `-worker-owner` change or a Backfill of an earlier owner's archive
+    indexes another owner's sessions. So `logQueryCheck` (→ `pgstore.RefuseOtherTranscriptOwners`) keeps the
+    route **DISABLED** (503, reason "transcript_sessions holds owner(s) other than the provisioned one") while
+    any session's owner differs from the provisioned one, re-checked on every open and periodic re-check, so it
+    comes back once they are gone. Pinned by `TestAnotherOwnersIndexedSessionDisablesTheSQLRoute`.
+
+  If the route is ever enabled on a multi-user instance this decision must be re-opened (drop the pre-flight, or
+  per-owner tables/partitions). It can
   call the volatile catalog functions not
   revoked (`pg_sleep`; the timeout bounds it). `LIKE`/`ILIKE`/`~` and `to_tsvector(text)` through a view scan (no
   index serves them). The deny list's SPI entries are

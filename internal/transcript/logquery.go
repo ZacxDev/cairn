@@ -130,6 +130,10 @@ func (s *Store) WithQuerier(q Querier) *Store {
 // QueryEnabled is THE GATE for the SQL route: [Store.LogEnabled] — an archive, an index and the
 // SINGLE-USER policy — AND a query role. `internal/clientapi` asks it before dispatching, and
 // [Store.AnswerQuery] asks it again.
+//
+// ⚠ ONE OF TWO: `cmd/cairn-ui`'s `logQuerySetup` builds no query role off a single-user instance either,
+// and its `logQueryCheck` disables the route while the index holds another owner's session. Re-opening
+// the single-user decision (operator decision Q2) means changing BOTH gates.
 func (s *Store) QueryEnabled() bool {
 	return s.LogEnabled() && s.querier != nil
 }
