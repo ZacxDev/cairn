@@ -12,8 +12,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -84,6 +86,34 @@ def _common(p: argparse.ArgumentParser, questions_required: bool = True) -> None
 
 HERE = Path(__file__).resolve().parent
 
+#: A nix store path a wrapper script names: `/nix/store/<hash>-<name>`.
+STORE_REF = re.compile(rb"/nix/store/[0-9a-z]{32}-([A-Za-z0-9+._?=-]+)")
+#: Wrapper scripts are scanned for the store paths they name only up to this size (a client BINARY is not scanned).
+SCAN_MAX = 1 << 20
+
+
+def client_identity(argv: list[str]) -> dict:
+    """What a run records as the `cairn` client it resolved (`inputs.cairn_client`), and what `report`/`gate` refuse
+    to pool across (audit round 1, 🟡 3). Every argv element that is a file becomes `<name>@<sha256[:16]>`, `<name>`
+    being its nix store directory (`<hash>-<pname>`) when it lives in the store, else its basename; other elements
+    stay literal. CONTENT-BOUND, not path-bound: the same client built into two scratch dirs is the same client.
+
+    `refs` names the `cairn` store paths a wrapper SCRIPT points at (the PATH `cairn` is `cairn-with-receipt`, which
+    execs `…-cairn-go-<rev>/bin/cairn`): informative only — the wrapper's sha256 already changes with them."""
+    parts, refs = [], set()
+    for a in argv:
+        f = Path(a)
+        if not f.is_file():
+            parts.append(a)
+            continue
+        real = f.resolve()
+        data = real.read_bytes()
+        name = real.parts[3] if real.parts[1:3] == ("nix", "store") and len(real.parts) > 3 else real.name
+        parts.append(f"{name}@{hashlib.sha256(data).hexdigest()[:16]}")
+        if len(data) <= SCAN_MAX and b"\0" not in data[:4096]:
+            refs |= {m.decode() for m in STORE_REF.findall(data) if b"cairn" in m}
+    return {"argv": parts, "refs": sorted(refs)}
+
 
 def _ablation_inputs(a, arm_list: list[str], snap: S.Snapshot, tools: A.ToolCommands, tmp: Path) -> dict[str, dict]:
     """Wire the Phase 3a arms' extra inputs into `tools` and return `arm -> inputs` for the records. Every input is
@@ -122,9 +152,17 @@ def _ablation_inputs(a, arm_list: list[str], snap: S.Snapshot, tools: A.ToolComm
         tools.handoff = [sys.executable, str(HERE / "handoffs.py"), "--corpus", str(Path(a.handoff_corpus).resolve())]
         for arm in set(arm_list) & A.HANDOFF_ARMS:
             inputs.setdefault(arm, {})["handoff_corpus"] = H.identity(body)
-    for arm in set(arm_list) & A.LOG_ARMS:
-        inputs.setdefault(arm, {})["log_query"] = tools.log_query
     return inputs
+
+
+def _run_inputs(tools: A.ToolCommands) -> dict:
+    """The RUN-level inputs every record carries, whatever its arm: whether `log query` was offered, and the
+    `cairn` client(s) the run resolved. Recorded for every arm alike, so a declared legacy record (`--legacy-inputs`)
+    means the same thing in every arm."""
+    out = {"log_query": tools.log_query, "cairn_client": client_identity(tools.cairn)}
+    if tools.cairn_log is not None:
+        out["cairn_log_client"] = client_identity(tools.cairn_log)
+    return out
 
 
 def cmd_run(a) -> int:
@@ -174,6 +212,11 @@ def cmd_run(a) -> int:
         else:
             print("run: ⚠ NO --snapshot — the LIVE corpus; these runs are not comparable with runs on another day",
                   file=sys.stderr)
+    run_inputs = _run_inputs(tools)
+    arm_inputs = {arm: {**arm_inputs.get(arm, {}), **run_inputs} for arm in arm_list}
+    print(f"run: cairn client {' '.join(run_inputs['cairn_client']['argv'])}"
+          + (f" (-> {', '.join(run_inputs['cairn_client']['refs'])})" if run_inputs['cairn_client']['refs'] else ""),
+          file=sys.stderr)
     extra = {"MEMLOG_DB": os.environ["MEMLOG_DB"]} if os.environ.get("MEMLOG_DB") else {}
     qs = RU.load_questions(questions)
     if a.only:
@@ -285,8 +328,29 @@ def _recs_and_qs(a):
     return [r for d in expand_repeats([a.out]) for r in R.load(d) if r["qid"] in qs], qs
 
 
+def _pool(a, recs: list[dict], verb: str) -> bool:
+    """Print the pooling notes (overrides used) or the refusal; False = refuse."""
+    try:
+        legacy = json.loads(a.legacy_inputs) if a.legacy_inputs else None
+    except json.JSONDecodeError as e:
+        print(f"{verb}: --legacy-inputs is not JSON: {e}", file=sys.stderr)
+        return False
+    if legacy is not None and not isinstance(legacy, dict):
+        print(f"{verb}: --legacy-inputs must be a JSON object", file=sys.stderr)
+        return False
+    why, notes = R.pool_check(recs, legacy, a.pool_clients)
+    if why:
+        print(f"{verb}: refusing — {why}", file=sys.stderr)
+        return False
+    for n in notes:
+        print(f"pooling: {n}")
+    return True
+
+
 def cmd_report(a) -> int:
     recs, qs = _recs_and_qs(a)
+    if not _pool(a, recs, "report"):
+        return 2
     print(R.render(recs, qs, per_question=not a.aggregate_only))
     reps = expand_repeats([a.out])
     print(f"total spend in {a.out} (runs + judging): "
@@ -306,6 +370,9 @@ def cmd_gate(a) -> int:
               "--baseline (Phase 0: a recorded spread) or --expect (point values)", file=sys.stderr)
         return 2
     reps, qids = _repeats(a)
+    if not _pool(a, [r for rep in reps for r in rep], "gate"):
+        print("GATE: COULD NOT VOUCH")
+        return 2
     if a.compare:
         res = R.gate_compare(reps, qids, dirs=a.outs, allow_experimental=a.allow_experimental_grader)
         print(R.render_compare(res))
@@ -324,6 +391,8 @@ def cmd_gate(a) -> int:
 
 def cmd_baseline(a) -> int:
     reps, qids = _repeats(a)
+    if not _pool(a, [r for rep in reps for r in rep], "baseline"):
+        return 2
     try:
         base = R.make_baseline(reps, qids)
     except ValueError as e:
@@ -408,8 +477,18 @@ def main(argv=None) -> int:
     j.add_argument("--concurrency", type=int, default=3)
     j.set_defaults(fn=cmd_judge)
 
+    def pooling(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--legacy-inputs", metavar="JSON",
+                       help="records written before `inputs` existed carry none, and are refused beside recorded ones; "
+                            "this DECLARES theirs (a JSON object, e.g. {\"log_query\": false, \"cairn_client\": "
+                            "\"cairn-go-015c977\"}) and is printed in the output")
+        p.add_argument("--pool-clients", metavar="REASON",
+                       help="pool repeats whose `cairn_client` differs (or is unrecorded): only for clients KNOWN to be "
+                            "equivalent for the verbs the arms run; the reason is printed in the output")
+
     rp = sub.add_parser("report")
     _common(rp)
+    pooling(rp)
     rp.add_argument("--aggregate-only", action="store_true", help="omit the per-question table")
     rp.set_defaults(fn=cmd_report)
 
@@ -431,6 +510,7 @@ def main(argv=None) -> int:
                            help="answers allowed outside the band: [min-T, max+T] for --baseline, N±T for --expect")
         else:
             g.add_argument("--write", type=Path, required=True, help="where to record the spread (private)")
+        pooling(g)
         g.set_defaults(fn=fn)
 
     v = sub.add_parser("verify")

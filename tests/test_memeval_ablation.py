@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -78,7 +79,11 @@ def test_split_round_trips_byte_for_byte_and_only_history_lines_are_bullets():
     ("- 2000-01-02: OPEN: migrate the relay", "other", "lifecycle"),
     ("- 2000-01-02: RESOLVED abc123: root cause was a clock skew", "other", "lifecycle"),
     ("- 2000-01-07: 2000-01-06: OPEN: decide the retention", "other", "lifecycle"),   # a second date
-    ("- 2000-01-04: kelp relay v1.2.3 shipped (#12) and rolled out to the edge.", "other", "event"),
+    ("- 🔴 2000-01-02: RESOLVED abc123: root cause was a clock skew", "other", "lifecycle"),   # emoji, THEN date
+    ("- 2000-01-02: 🔴 2000-01-01: OPEN: decide the retention", "other", "lifecycle"),
+    ("- ⚠ 2000-01-02: the relay is OPEN to every host", "gotcha", "gotcha"),      # a marker must LEAD
+    # no "unmarked event" cut (round 0 D2): an event-led bullet with no cue is KEPT like any other
+    ("- 2000-01-04: kelp relay v1.2.3 shipped (#12) and rolled out to the edge.", "gotcha", "default"),
     ("- 2000-01-05: the backlog's root cause was a clock skew.", "conclusion", "conclusion"),
     ("- 2000-01-08: decided to keep retention at 9 days.", "decision", "decision"),
     ("- 2000-01-03: 🔴 the relay retries a batch twice", "gotcha", "gotcha"),
@@ -91,9 +96,10 @@ def test_classify_cut_mode(text, kind, rule):
 
 @pytest.mark.parametrize("text,kind,rule", [
     ("- 2000-01-05: RESOLVED abc123: the backlog's root cause was a clock skew", "conclusion", "lifecycle+conclusion"),
-    ("- 2000-01-02: OPEN: migrate the relay", "other", "lifecycle+event"),          # nothing durable after the marker
+    ("- 2000-01-02: OPEN: migrate the relay", "other", "lifecycle+bare"),           # nothing durable after the marker
+    ("- 🔴 2000-01-02: OPEN: migrate the relay", "other", "lifecycle+bare"),
     ("- 2000-01-02: OPEN:", "other", "lifecycle"),
-    ("- 2000-01-03: kelp relay shipped (#12).", "other", "event"),                  # unmarked bullets: as in cut mode
+    ("- 2000-01-03: kelp relay shipped (#12).", "gotcha", "default"),               # unmarked bullets: as in cut mode
 ])
 def test_classify_content_mode_classifies_what_follows_the_marker(text, kind, rule):
     assert K.classify(text, "content") == (kind, rule)
@@ -144,7 +150,7 @@ def test_label_tar_labels_every_history_bullet_and_nothing_else(tmp_path):
         (f"home/{SECOND_PATH}", 1, "conclusion", "conclusion"),      # "because" outranks "decided"
         (f"home/{ENTRY_PATH}", 0, "other", "lifecycle"),
         (f"home/{ENTRY_PATH}", 1, "gotcha", "gotcha"),
-        (f"home/{ENTRY_PATH}", 2, "other", "event"),
+        (f"home/{ENTRY_PATH}", 2, "gotcha", "default"),
         (f"home/{ENTRY_PATH}", 3, "other", "lifecycle"),
         (f"home/{ENTRY_PATH}", 4, "gotcha", "default"),
     ]
@@ -153,14 +159,14 @@ def test_label_tar_labels_every_history_bullet_and_nothing_else(tmp_path):
 def test_build_slim_removes_exactly_the_cut_bullets_and_keeps_headers_and_mtimes(tmp_path):
     snap = _snap(tmp_path)
     body = K.build_slim(snap, _labels(tmp_path, snap), tmp_path / "slim")
-    assert body["source_snapshot"] == snap.id and body["counts"]["cut"] == 4 and body["counts"]["kept"] == 3
+    assert body["source_snapshot"] == snap.id and body["counts"]["cut"] == 3 and body["counts"]["kept"] == 4
+    assert body["lifecycle"] == "cut" and K.load_slim(tmp_path / "slim", snap).identity()["lifecycle"] == "cut"
     slim = K.load_slim(tmp_path / "slim", snap)
     with tarfile.open(slim.root / K.SLIM_TAR) as t:
         got = {m.name: (t.extractfile(m).read().decode(), m.mtime) for m in t.getmembers()}
     text, mtime = got[f"home/{ENTRY_PATH}"]
     assert mtime == 946_771_200, "recall orders entries by mtime: a slim copy must keep it"
     assert text == ENTRY.replace("- 2000-01-02: OPEN: migrate the kelp relay off the old queue\n", "") \
-        .replace("- 2000-01-04: kelp relay v1.2.3 shipped (#12) and rolled out to the edge.\n", "") \
         .replace("- 2000-01-05: RESOLVED abc123: the backlog's root cause was a clock skew on the edge hosts.\n", "")
     assert "continuation of the never-retries bullet" in text and "(wrapped pointer line)" in text
     assert got[f"home/{SECOND_PATH}"][0] == SECOND.replace("- 2000-01-07: 2000-01-06: OPEN: decide the otter retention\n", "")
@@ -170,7 +176,17 @@ def test_build_slim_removes_exactly_the_cut_bullets_and_keeps_headers_and_mtimes
 def test_content_mode_cuts_only_markers_with_nothing_durable_behind_them(tmp_path):
     snap = _snap(tmp_path)
     body = K.build_slim(snap, _labels(tmp_path, snap, "content"), tmp_path / "slim")
-    assert body["counts"]["by_kind"]["other"] == 3      # the bare OPEN tasks and the shipped event; RESOLVED is kept
+    assert body["counts"]["by_kind"]["other"] == 2      # the two bare OPEN tasks; RESOLVED and the event are kept
+    assert body["lifecycle"] == "content"
+    assert K.load_slim(tmp_path / "slim", snap).identity()["lifecycle"] == "content"
+
+
+def test_build_slim_refuses_labels_of_mixed_lifecycle_modes(tmp_path):
+    snap = _snap(tmp_path)
+    rows = [dict(r, lifecycle="cut" if i else "content") for i, r in enumerate(K.label_tar(snap.artifact(S.L0)))]
+    K.write_labels(rows, tmp_path / "mixed.jsonl")
+    with pytest.raises(S.SnapshotError, match="lifecycle mode"):
+        K.build_slim(snap, tmp_path / "mixed.jsonl", tmp_path / "slim")
 
 
 def test_a_slim_artifact_is_bound_to_the_snapshot_it_was_cut_from(tmp_path):
@@ -231,7 +247,7 @@ def test_the_real_client_reads_a_slim_cache(tmp_path):
                             "CAIRN_URL": "http://127.0.0.1:9"})
     out = p.stdout + p.stderr
     assert "NEVER retries a batch twice" in out, out[-2000:]
-    assert "migrate the kelp relay" not in out and "rolled out to the edge" not in out
+    assert "migrate the kelp relay" not in out and "rolled out to the edge" in out
 
 
 # ------------------------------------------------------------------ route: citation pointers and the miss message
@@ -271,6 +287,33 @@ def test_a_curated_miss_says_so_and_names_the_log(miss):
 
 def test_a_hit_carries_no_miss_message():
     assert RT.rewrite("subsystem-recall: status=search-hit scope=(all scopes)\n- x\n", frozenset()).count("no L0") == 0
+
+
+#: `cairn search --all-scopes` over a store with TWO instances prints one status line PER INSTANCE. When the answer
+#: lives in only one of them, the output holds a hit AND a no-match (audit round 1, 🔴 1).
+HIT_ALPHA = "subsystem-recall: status=search-hit scope=(all scopes) query='kelp'\n- 2000-01-03: the relay never retries\n"
+MISS_BETA = "subsystem-recall: status=search-no-match scope=(all scopes) query='kelp'\nNO MATCH\n"
+
+
+@pytest.mark.parametrize("parts,missed", [
+    ((HIT_ALPHA, MISS_BETA), False),        # one instance hit: L0 HAS an entry, whatever the other one says
+    ((MISS_BETA, HIT_ALPHA), False),        # instance order does not matter
+    ((MISS_BETA, MISS_BETA), True),         # no instance hit: the miss message
+    (("subsystem-recall: status=recalled scope=alpha\n- x\n", "subsystem-recall: status=scope-empty scope=b\n"), False),
+])
+def test_the_miss_message_needs_every_instance_to_miss(parts, missed):
+    out = RT.rewrite("".join(parts), frozenset())
+    assert (RT.MISS_MESSAGE in out) is missed, out
+
+
+def test_the_route_filter_exits_quietly_when_the_cap_closes_its_pipe(tmp_path):
+    """The shim's `head -c` closes the pipe early on a long output: no BrokenPipeError traceback for the agent."""
+    big = tmp_path / "big.txt"
+    big.write_text(("x" * 99 + "\n") * 2500)                                   # 250 KB, past any pipe buffer
+    p = subprocess.run(["bash", "-c", f"{shlex.quote(sys.executable)} {shlex.quote(str(HERE / 'route.py'))} "
+                        f"--sessions {shlex.quote(str(_sessions(tmp_path)))} < {shlex.quote(str(big))} | head -c 10"],
+                       capture_output=True, text=True, timeout=60)
+    assert p.stdout == "x" * 10 and "BrokenPipe" not in p.stderr and "Traceback" not in p.stderr, p.stderr
 
 
 def test_a_session_set_for_another_snapshot_is_refused(tmp_path):
@@ -556,12 +599,16 @@ def test_run_wires_every_new_arm_to_its_frozen_input_and_records_their_identitie
     slim = K.load_slim(tmp_path / "slim", snap).identity()
     corpus = H.identity(H.load(tmp_path / "corpus"))
     sha = hashlib.sha256(_sessions(tmp_path, snap.id).read_bytes()).hexdigest()
+    client = {"argv": ["cairn-tool@" + hashlib.sha256(b"#!/bin/sh\n").hexdigest()[:16]], "refs": []}
+    run = {"log_query": False, "cairn_client": client}
     assert r["inputs"] == {
-        "both": {"log_query": False},
-        "both-slim": {"l0_slim": slim, "log_query": False},
-        "both-slim+route": {"l0_slim": slim, "route_sessions_sha256": sha, "log_query": False},
-        "l2+handoff": {"handoff_corpus": corpus, "log_query": False},
+        "both": run,
+        "both-slim": {"l0_slim": slim, **run},
+        "both-slim+route": {"l0_slim": slim, "route_sessions_sha256": sha, **run},
+        "l2+handoff": {"handoff_corpus": corpus, **run},
     }
+    assert slim["lifecycle"] == "cut" and slim["tar_sha256"] == hashlib.sha256(
+        (tmp_path / "slim" / K.SLIM_TAR).read_bytes()).hexdigest()
     assert r["log_env"]["MEMEVAL_SNAPSHOT_ID"] == snap.id
 
 
@@ -596,3 +643,142 @@ def test_run_refuses_inputs_derived_from_another_corpus(tmp_path, runs, capsys):
     assert _run(tmp_path, "l2+handoff", *(args[:i + 1] + [str(tmp_path / "late")] + args[i + 2:])) == 2
     assert "not the snapshot's" in capsys.readouterr().err
     assert runs == []
+
+
+# ------------------------------------------------------------------ the cairn client a run resolved
+
+def test_client_identity_is_content_bound_and_names_the_client_a_wrapper_execs(tmp_path):
+    real = "/nix/store/" + "a" * 32 + "-cairn-go-0000001/bin/cairn"
+    w = tmp_path / "one" / "cairn"
+    w.parent.mkdir()
+    w.write_text(f"#!/bin/sh\nexec {real} \"$@\"   # also /nix/store/{'b' * 32}-jq-1.7\n")
+    copy = tmp_path / "two" / "cairn"
+    copy.parent.mkdir()
+    shutil.copyfile(w, copy)
+    sha = hashlib.sha256(w.read_bytes()).hexdigest()[:16]
+    assert cli.client_identity([str(w)]) == {"argv": [f"cairn@{sha}"], "refs": ["cairn-go-0000001"]}
+    assert cli.client_identity([str(copy)]) == cli.client_identity([str(w)]), "content-bound, not path-bound"
+    copy.write_text(copy.read_text().replace("0000001", "0000002"))
+    assert cli.client_identity([str(copy)])["refs"] == ["cairn-go-0000002"]
+    assert cli.client_identity([str(copy)])["argv"] != cli.client_identity([str(w)])["argv"]
+    assert cli.client_identity(["/nonexistent/cairn", "--flag"]) == {"argv": ["/nonexistent/cairn", "--flag"],
+                                                                     "refs": []}
+
+
+def test_run_records_the_client_and_log_query_for_every_arm_even_without_a_snapshot(tmp_path, runs):
+    assert _run(tmp_path, "l0,none") == 0
+    (r,) = runs
+    client = cli.client_identity([str(tmp_path / "cairn-tool")])
+    assert r["inputs"] == {"l0": {"log_query": True, "cairn_client": client},
+                           "none": {"log_query": True, "cairn_client": client}}
+
+
+# ------------------------------------------------------------------ report/gate refuse to pool different inputs
+
+CLIENT_A = {"argv": ["x-cairn-go-015c977@1111111111111111"], "refs": []}
+CLIENT_B = {"argv": ["x-cairn-with-receipt@2222222222222222"], "refs": ["cairn-go-03827f8"]}
+SLIM_CUT = {"id": "c" * 16, "lifecycle": "cut", "tar_sha256": "1" * 64}
+SLIM_CONTENT = {"id": "d" * 16, "lifecycle": "content", "tar_sha256": "2" * 64}
+
+
+def _write_rep(d: Path, arm: str, inputs, label="correct", snap="ea8991f781d18652", qids=("q0",)):
+    """One repeat dir of graded run records. `inputs=None` writes a LEGACY record (no `inputs` key)."""
+    d.mkdir(parents=True, exist_ok=True)
+    for q in qids:
+        key = f"{q}.{arm}.haiku"
+        rec = {"key": key, "qid": q, "arm": arm, "model": "haiku", "model_id": "m", "rc": 0, "result": "r",
+               "is_error": False, "cost": 0.01, "turns": 1, "wall_s": 1.0, "snapshot": {"id": snap}}
+        if inputs is not None:
+            rec["inputs"] = inputs
+        (d / f"{key}.json").write_text(json.dumps(rec))
+        (d / f"{key}.grade.json").write_text(json.dumps({"label": label, "validated": True,
+                                                        "grader": "llm:haiku|prompt=strict|thinking=512"}))
+
+
+def _base(tmp_path, arm: str) -> str:
+    """A recorded spread every candidate here sits inside, so `gate --baseline` can only refuse for pooling."""
+    b = tmp_path / "base.json"
+    b.write_text(json.dumps({"n_questions": 1, "repeats": 2, "snapshot": "ea8991f781d18652",
+                             f"{arm}@haiku": {"runs": [1, 1], "mean": 1, "min": 0, "max": 1}}))
+    return str(b)
+
+
+def _qfile(tmp_path) -> Path:
+    q = tmp_path / "q.jsonl"
+    q.write_text(json.dumps({"id": "q0", "question": "q", "category": "c"}) + "\n")
+    return q
+
+
+@pytest.mark.parametrize("a,b,axis", [
+    ({"l0_slim": SLIM_CUT, "log_query": False}, {"l0_slim": SLIM_CONTENT, "log_query": False}, "l0_slim"),
+    ({"l0_slim": SLIM_CUT, "log_query": False}, {"l0_slim": dict(SLIM_CUT, tar_sha256="3" * 64), "log_query": False},
+     "l0_slim"),
+    ({"log_query": False}, {"log_query": True}, "log_query"),
+])
+def test_report_and_gate_refuse_to_pool_one_arm_over_different_inputs(tmp_path, capsys, a, b, axis):
+    _write_rep(tmp_path / "o" / "rep-1", "both-slim", a)
+    _write_rep(tmp_path / "o" / "rep-2", "both-slim", b)
+    q = _qfile(tmp_path)
+    assert cli.main(["report", "--questions", str(q), "--out", str(tmp_path / "o")]) == 2
+    err = capsys.readouterr().err
+    assert "arm both-slim pools records whose inputs differ" in err and f"{axis}:" in err, err
+    assert cli.main(["gate", "--questions", str(q), "--out", str(tmp_path / "o"), "--baseline",
+                     _base(tmp_path, "both-slim")]) == 2
+    c = capsys.readouterr()
+    assert "GATE: COULD NOT VOUCH" in c.out and "gate: refusing — arm both-slim pools" in c.err
+    # a client override never pools a difference in what the arm IS
+    assert cli.main(["report", "--questions", str(q), "--out", str(tmp_path / "o"), "--pool-clients", "x"]) == 2
+    _write_rep(tmp_path / "o" / "rep-2", "both-slim", a)        # the same inputs: pooled
+    assert cli.main(["report", "--questions", str(q), "--out", str(tmp_path / "o")]) == 0
+    assert cli.main(["gate", "--questions", str(q), "--out", str(tmp_path / "o"), "--baseline",
+                     _base(tmp_path, "both-slim")]) == 0
+
+
+def test_two_snapshots_under_one_arm_are_refused(tmp_path, capsys):
+    _write_rep(tmp_path / "o" / "rep-1", "l0", {"log_query": False})
+    _write_rep(tmp_path / "o" / "rep-2", "l0", {"log_query": False}, snap="ffffffffffffffff")
+    assert cli.main(["report", "--questions", str(_qfile(tmp_path)), "--out", str(tmp_path / "o")]) == 2
+    assert "snapshot: ea8991f781d18652 vs ffffffffffffffff" in capsys.readouterr().err
+
+
+def test_a_client_difference_pools_only_with_a_stated_reason_and_the_output_says_so(tmp_path, capsys):
+    _write_rep(tmp_path / "o" / "rep-1", "both", {"log_query": False, "cairn_client": CLIENT_A})
+    _write_rep(tmp_path / "o" / "rep-2", "both", {"log_query": False, "cairn_client": CLIENT_B})
+    q, o = _qfile(tmp_path), str(tmp_path / "o")
+    assert cli.main(["report", "--questions", str(q), "--out", o]) == 2
+    assert "different cairn clients" in capsys.readouterr().err
+    assert cli.main(["report", "--questions", str(q), "--out", o, "--pool-clients", "only `log query` differs"]) == 0
+    out = capsys.readouterr().out
+    assert "arm both POOLED ACROSS cairn clients" in out and "stated reason: only `log query` differs" in out
+    assert "x-cairn-go-015c977@1111111111111111" in out and "cairn-go-03827f8" in out
+    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both")]) == 2
+    assert "different cairn clients" in capsys.readouterr().err
+    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both"),
+                     "--pool-clients", "only `log query` differs"]) == 0
+    assert "stated reason" in capsys.readouterr().out
+
+
+def test_legacy_records_pool_only_as_declared_and_an_unrecorded_client_needs_the_override(tmp_path, capsys):
+    """The recorded Phase 3 baseline carries no `inputs` (it predates them); a top-up run records them."""
+    _write_rep(tmp_path / "o" / "rep-1", "l2", None)
+    _write_rep(tmp_path / "o" / "rep-2", "l2", {"log_query": False, "cairn_client": CLIENT_B})
+    q, o = _qfile(tmp_path), str(tmp_path / "o")
+    assert cli.main(["report", "--questions", str(q), "--out", o]) == 2
+    err = capsys.readouterr().err
+    assert "log_query: false vs unrecorded" in err or "log_query: unrecorded vs false" in err, err
+    # declared log_query, client left unrecorded: still a client difference -> the override, with its reason
+    assert cli.main(["report", "--questions", str(q), "--out", o, "--legacy-inputs", '{"log_query": false}']) == 2
+    assert "different cairn clients" in capsys.readouterr().err
+    assert cli.main(["report", "--questions", str(q), "--out", o, "--legacy-inputs", '{"log_query": false}',
+                     "--pool-clients", "baseline client unrecorded; 015c977..03827f8 changes only `log query`"]) == 0
+    out = capsys.readouterr().out
+    assert '1 record(s) carry no recorded inputs; pooled with them DECLARED (--legacy-inputs) as {"log_query": false}' in out
+    assert "unrecorded vs" in out and "stated reason: baseline client unrecorded" in out
+    # declared WITH the client's name: the output names it
+    assert cli.main(["report", "--questions", str(q), "--out", o, "--legacy-inputs",
+                     '{"log_query": false, "cairn_client": "cairn-go-015c977"}', "--pool-clients", "r"]) == 0
+    assert "cairn-go-015c977 vs" in capsys.readouterr().out
+    # a declaration that contradicts the recorded runs is still refused
+    assert cli.main(["report", "--questions", str(q), "--out", o, "--legacy-inputs", '{"log_query": true}',
+                     "--pool-clients", "r"]) == 2
+    assert cli.main(["baseline", "--questions", str(q), "--out", o, "--write", str(tmp_path / "b.json")]) == 2

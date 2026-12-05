@@ -770,7 +770,10 @@ jobs:
           # and +3 in `tests/test_memeval_harness.py` (its per-arm isolation test is parametrized over
           # `ARMS`, which grew from 5 to 8). Measured with `python3 -m pytest tests -p no:randomly
           # --collect-only -q`: 915 with the new file ignored and 964 with it, so `FLOOR = m = 964`.
-          FLOOR = 964
+          # ⚠ 964 -> 982 FOR THE PR #339 ROUND-1 AUDIT FIXES: +18 in `tests/test_memeval_ablation.py`
+          # (the two-instance miss rule, the pooling refusal, the recorded cairn client, the lifecycle
+          # rule). Measured the same way: 915 with that file ignored (unchanged) and 982 with it.
+          FLOOR = 982
           t = ET.parse("/tmp/r.xml").getroot()
           suites = [t] if t.tag == "testsuite" else list(t)
           ran = sum(int(s.get("tests", 0)) for s in suites)

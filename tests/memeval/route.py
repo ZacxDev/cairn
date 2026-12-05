@@ -9,6 +9,10 @@ applied to the curated verbs' output in the arm's shim — the cairn client itse
      `--from`/`--around`), so the pointer §5.3 sketches as `log read <session>` would be a usage error today.
   2. AN EXPLICIT MISS. When the curated read found nothing, append `MISS_MESSAGE`, so the agent is told to go to
      the log instead of searching the curated store until its turn cap.
+     🔴 "FOUND NOTHING" MEANS NO INSTANCE HIT. `cairn search --all-scopes` prints one status line PER INSTANCE, so
+     an answer held by one of two instances comes back as `status=search-hit` AND `status=search-no-match`. Keying
+     on the miss status alone told the agent "no L0 entry" under real hits: 32 of the 86 messages a replay of the
+     baseline's `both` calls produced (audit round 1, 🔴 1). A miss is a miss status with NO hit status anywhere.
 
 Run as a filter: `route.py --sessions FILE < client-output`.
 """
@@ -28,6 +32,13 @@ TRAILER = re.compile(r"\[cairn: [^/\]\s]+/([A-Za-z0-9_-]+)\]")
 #: The curated reads' "found nothing" answers: the renderer's miss statuses, and the routing refusal for a scope
 #: no instance holds (`recall --scope <unknown>`). Each is a line the client prints itself.
 MISS = re.compile(r"\bstatus=(search-no-match|scope-absent|scope-empty)\b|is not in the routing table")
+#: The curated reads' "found something" statuses: any one of them in the output vetoes the miss message.
+HIT = re.compile(r"\bstatus=(search-hit|recalled)\b")
+
+
+def missed(text: str) -> bool:
+    """True when the curated read found NOTHING: a miss status and no hit status from any instance."""
+    return bool(MISS.search(text)) and not HIT.search(text)
 
 
 def pointer(session: str) -> str:
@@ -52,7 +63,7 @@ def rewrite(text: str, sessions: frozenset[str]) -> str:
             line = line[:len(line) - len(nl)] + "".join(pointer(s) for s in sids) + nl
         out.append(line)
     res = "".join(out)
-    if MISS.search(res):
+    if missed(res):
         res += ("" if not res or res.endswith("\n") else "\n") + MISS_MESSAGE + "\n"
     return res
 
@@ -67,4 +78,6 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
+    import signal
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)   # the shim's `head -c` closes the pipe early: exit quietly
     raise SystemExit(main())

@@ -122,6 +122,64 @@ def _snapshot_refusal(ids: set[str]) -> str | None:
     return None
 
 
+# --------------------------------------------------------------------------- pooling repeats under one arm name
+
+#: An input a record does not carry (written before `inputs` existed, or before that input was recorded).
+UNRECORDED = "unrecorded"
+#: The one input an operator may pool across, with a stated reason (`--pool-clients`): clients KNOWN equivalent
+#: for the verbs the arms run. Every other input is what the arm IS, and a difference is never pooled.
+CLIENT_AXES = frozenset({"cairn_client", "cairn_log_client"})
+
+
+def pool_identity(r: dict, legacy: dict | None = None) -> dict:
+    """What a record was answered WITH: its `inputs` (the slim L0, the route session set, the handoff corpus,
+    `log_query`, the cairn client), plus the snapshot id. A record with no `inputs` at all takes the operator's
+    DECLARATION for them (`--legacy-inputs`), else none — every input then reads `unrecorded`."""
+    inp = dict(r["inputs"]) if "inputs" in r else dict(legacy or {})
+    inp["snapshot"] = (r.get("snapshot") or {}).get("id") or LIVE
+    return inp
+
+
+def _show(v) -> str:
+    if isinstance(v, dict) and "argv" in v:
+        return " ".join(v["argv"]) + (f" (-> {', '.join(v['refs'])})" if v.get("refs") else "")
+    return v if isinstance(v, str) else json.dumps(v, sort_keys=True)
+
+
+def pool_check(recs: list[dict], legacy: dict | None = None, pool_clients: str | None = None
+               ) -> tuple[str | None, list[str]]:
+    """`(refusal, notes)`. 🔴 `report` and `gate` average every record of an arm together, so two runs of ONE arm
+    name on different inputs — a `cut` and a `content` slim L0, a with-query top-up beside a `--no-query` run, two
+    snapshots — would silently average two different arms (audit round 1, 🟡 2). Refuse unless every record of
+    an arm has the same `pool_identity`. A difference in the cairn client ALONE pools with `pool_clients`, a stated
+    reason that lands in `notes` (printed in the output), as does a `legacy` declaration that was used."""
+    by_arm: dict[str, list[dict]] = defaultdict(list)
+    for r in recs:
+        by_arm[r["arm"]].append(pool_identity(r, legacy))
+    problems, notes = [], []
+    n_legacy = sum("inputs" not in r for r in recs)
+    if n_legacy and legacy is not None:
+        notes.append(f"{n_legacy} record(s) carry no recorded inputs; pooled with them DECLARED (--legacy-inputs) as "
+                     f"{json.dumps(legacy, sort_keys=True)}")
+    for arm, ids in sorted(by_arm.items()):
+        diff: dict[str, list[str]] = {}
+        for ax in sorted(set().union(*ids)):
+            vals = {json.dumps(i.get(ax, UNRECORDED), sort_keys=True): i.get(ax, UNRECORDED) for i in ids}
+            if len(vals) > 1:
+                diff[ax] = [_show(v) for _, v in sorted(vals.items())]
+        if not diff:
+            continue
+        said = "; ".join(f"{ax}: {' vs '.join(v)}" for ax, v in diff.items())
+        if set(diff) - CLIENT_AXES:
+            problems.append(f"arm {arm} pools records whose inputs differ ({said})")
+        elif not pool_clients:
+            problems.append(f"arm {arm} pools records from different cairn clients ({said}); pass --pool-clients "
+                            "REASON only if they are KNOWN equivalent for the verbs the arms run")
+        else:
+            notes.append(f"arm {arm} POOLED ACROSS cairn clients ({said}) — stated reason: {pool_clients}")
+    return ("; ".join(problems) if problems else None), notes
+
+
 # --------------------------------------------------------------------------- the gate
 
 @dataclass

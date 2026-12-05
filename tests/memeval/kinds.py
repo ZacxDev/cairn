@@ -4,7 +4,8 @@ curated (L0) bullet with a KIND, and build the SLIM L0 — a frozen snapshot's c
 
 KINDS. The four §5.1 keeps — `pointer` (where something lives), `decision` (what was chosen and why),
 `gotcha` (a non-obvious rule), `conclusion` (root cause / fix / measured magnitude at the end of an arc) —
-and `other`: work history that only restates events, and `OPEN:`/`RESOLVED` lifecycle markers.
+and `other`: a bullet carrying a leading `OPEN:`/`RESOLVED` lifecycle marker (the operator's literal cut,
+2026-12-05). No unmarked bullet is ever `other`.
 
 WHAT IS CLASSIFIED. Only the bullets of an entry's work-history section (`## Nuance / work-history`), the
 one section the slimming policy writes to and cuts from. Every other section — `What it is`, `Pointers`,
@@ -116,8 +117,10 @@ def _rx(*words: str) -> re.Pattern:
 
 
 #: A leading lifecycle marker (after the date): the bullet tracks a task's state. §5.1 cuts these.
-LIFECYCLE = re.compile(r"^(?:\W{0,4})(OPEN\b|RESOLVED\b|PARTLY (?:RESOLVED|OPEN)\b|CLOSED\b|REOPENED\b|DONE\b|"
-                       r"STILL OPEN\b|FIXED\b\s*[:(])", re.I)
+#: A marker can also sit after an emoji AND a date (`- 🔴 <date>: RESOLVED …`): `DATE` is anchored at `- `, so that
+#: date survives `body` and is skipped here (audit round 1, 🟢 5: 2 bullets were kept through it).
+LIFECYCLE = re.compile(r"^(?:\W{0,4})(?:\d{4}-\d{2}-\d{2}:\s*)*(OPEN\b|RESOLVED\b|PARTLY (?:RESOLVED|OPEN)\b|"
+                       r"CLOSED\b|REOPENED\b|DONE\b|STILL OPEN\b|FIXED\b\s*[:(])", re.I)
 
 CONCLUSION = _rx(r"\broot[- ]cause", r"\bcaused by\b", r"\bthe (?:real |actual )?cause\b", r"\bturned out\b",
                  r"\bwas (?:actually|really)\b", r"\bfalse (?:alarm|positive)", r"\bdiagnos", r"\bmeasured\b",
@@ -137,16 +140,10 @@ GOTCHA = re.compile("|".join([r"🔴", r"⚠", r"\bnever\b", r"\bmust\b", r"\bdo
                               r"\bis NOT\b", r"\bare NOT\b", r"\bNOT\b"]))
 POINTER = _rx(r"\blives? (?:in|at|under)\b", r"\blocated\b", r"\bsource of truth\b", r"\bdashboard\b",
               r"\brunbook\b", r"\bowned by\b", r"\bsee `", r"\bis at `", r"\bendpoint\b", r"`[\w.-]+/[\w./-]+`")
-#: Event restatement: the bullet OPENS by reporting that something happened. Only when no durable cue
-#: appears ANYWHERE in it is it work history, which §5.1 cuts — `log list` and arcs answer "what happened".
-EVENT_LEAD = _rx(r"\bmerged\b", r"\bshipped\b", r"\bdeployed\b", r"\breleased?\b", r"\blanded\b",
-                 r"\bopened\b", r"\bfiled\b", r"\bbumped\b", r"\badded\b", r"\bimplemented\b", r"\bcreated\b",
-                 r"\bwrote\b", r"\bbuilt\b", r"\bmigrated\b", r"\brolled (?:out|back)\b", r"\bcompleted\b",
-                 r"\bfinished\b", r"\bclosed\b", r"\barc\b", r"\bdid\b", r"\bPR #?\d+", r"\(#\d+")
-#: How far into the body the event must appear to count as the bullet's LEAD.
-EVENT_LEAD_CHARS = 100
-
 #: Kept kinds in priority order: a bullet naming a root cause is a conclusion even when it also warns.
+#: ⚠ THE SUB-KIND OF A KEPT BULLET IS UNVALIDATED and nothing reads it: the slim artifact keeps every kept kind
+#: alike, so these cues only fill `SLIM.json`'s `by_kind` counts — and, in `content` mode, decide whether a marked
+#: bullet has anything durable after its marker (the one place they change what is cut).
 ORDER = (("conclusion", CONCLUSION), ("decision", DECISION), ("gotcha", GOTCHA), ("pointer", POINTER))
 
 
@@ -168,12 +165,15 @@ LIFECYCLE_MODES = ("cut", "content")
 def classify(bullet_text: str, lifecycle: str = "cut") -> tuple[str, str]:
     """`(kind, rule)` for one history bullet. Deterministic; `rule` names what decided it.
 
-    1. A leading lifecycle marker (`OPEN:`, `RESOLVED …`, after any date): with `lifecycle="cut"` → `other`
-       (`lifecycle`); with `"content"` the marker is stripped and the rest goes through 2–3, its rule
-       prefixed `lifecycle+`.
-    2. An event verb in the first `EVENT_LEAD_CHARS` and NO durable cue anywhere → `other` (`event`).
-    3. Otherwise KEPT: the first kind with a cue, by priority conclusion > decision > gotcha > pointer, else
+    1. A leading lifecycle marker (`OPEN:`, `RESOLVED …`, after any emoji and date): with `lifecycle="cut"` →
+       `other` (`lifecycle`); with `"content"` the marker is stripped, and a bullet with NO cue after it is
+       `other` (`lifecycle+bare`); otherwise the rest goes through 2, its rule prefixed `lifecycle+`.
+    2. Otherwise KEPT: the first kind with a cue, by priority conclusion > decision > gotcha > pointer, else
        `gotcha` (`default`).
+
+    🔴 THERE IS NO "UNMARKED EVENT" CUT. A rule cutting an unmarked bullet that opens with an event verb and
+    carries no cue cut 19 bullets on the real store, about half of them gotchas (audit round 0 D2, round 1 🟢 4),
+    so it was deleted: in `cut` mode the slim L0 is exactly the operator's literal lifecycle cut.
 
     🔴 THE DEFAULT IS KEEP, AND THAT WAS MEASURED, NOT ASSUMED. A first draft cut every bullet with no cue word
     (and every event bullet whose only cue was a weak word like "only"); read by hand, those cuts were mostly
@@ -191,8 +191,8 @@ def classify(bullet_text: str, lifecycle: str = "cut") -> tuple[str, str]:
         if not b.strip():
             return "other", "lifecycle"
     hits = {k: len(rx.findall(b)) for k, rx in ORDER}
-    if not any(hits.values()) and (prefix or EVENT_LEAD.search(b[:EVENT_LEAD_CHARS])):
-        return "other", prefix + "event"            # a marker with nothing durable after it is pure tracking
+    if prefix and not any(hits.values()):
+        return "other", "lifecycle+bare"            # a marker with nothing durable after it is pure tracking
     for k, _ in ORDER:
         if hits[k]:
             return k, prefix + k
@@ -278,6 +278,9 @@ def build_slim(snap: S.Snapshot, labels: Path, dest: Path) -> dict:
     dest.mkdir(parents=True, exist_ok=True)
     os.chmod(dest, 0o700)
     rows = read_labels(labels)
+    modes = sorted({r.get("lifecycle") for r in rows}, key=str)
+    if len(modes) != 1 or modes[0] not in LIFECYCLE_MODES:
+        raise S.SnapshotError(f"{labels}: labels carry lifecycle mode(s) {modes}; one of {LIFECYCLE_MODES} expected")
     by_file: dict[str, dict[int, dict]] = {}
     for r in rows:
         by_file.setdefault(r["file"], {})[r["n"]] = r
@@ -314,7 +317,8 @@ def build_slim(snap: S.Snapshot, labels: Path, dest: Path) -> dict:
     os.chmod(out_tar, 0o600)
     body = {"format": 1, "source_snapshot": snap.id,
             "source_l0_sha256": snap.manifest["artifacts"][S.L0]["sha256"],
-            "labels_sha256": S.sha256_file(labels), "l0_root": snap.manifest["l0_root"], "counts": counts,
+            "labels_sha256": S.sha256_file(labels), "lifecycle": modes[0], "l0_root": snap.manifest["l0_root"],
+            "counts": counts,
             "tar": {"file": SLIM_TAR, "bytes": out_tar.stat().st_size, "sha256": S.sha256_file(out_tar)}}
     body["id"] = S.snapshot_id(body)
     m = dest / SLIM_MANIFEST
@@ -333,8 +337,11 @@ class Slim:
         return self.manifest["id"]
 
     def identity(self) -> dict:
+        """What a run records about the slim L0 it read, and what `report`/`gate` refuse to pool across: the
+        lifecycle mode (`cut` vs `content`) and the tarball's hash beside the id that covers them both."""
         return {"id": self.id, "source_snapshot": self.manifest["source_snapshot"],
-                "labels_sha256": self.manifest["labels_sha256"]}
+                "labels_sha256": self.manifest["labels_sha256"], "lifecycle": self.manifest.get("lifecycle"),
+                "tar_sha256": self.manifest["tar"]["sha256"]}
 
 
 def load_slim(root: Path, snap: S.Snapshot) -> Slim:
