@@ -39,6 +39,9 @@ type policyBase struct {
 	Path   string
 	// Why is printed in a refusal so the caller can see which base made the call.
 	Why string
+	// Unproven means the write HAS a base, but this client could not read it: `put
+	// --if-match` with no cached copy at that revision. The freeze is then left to the pod.
+	Unproven bool
 }
 
 // printKindAdvisory writes the kind findings to stderr, one header and one line per bullet.
@@ -63,39 +66,28 @@ func printKindAdvisory(env Env, label string, p write.BulletPolicy) {
 	}
 }
 
-// kindVocabularyText is `conclusion:|decision:|gotcha:|pointer:`.
-func kindVocabularyText() string {
-	parts := make([]string, 0, len(write.KindVocabulary))
-	for _, k := range write.KindVocabulary {
-		parts = append(parts, k+":")
-	}
-	return strings.Join(parts, "|")
-}
-
-// markerRefusalText is the refusal sentence for a write that ADDS a lifecycle marker.
-func markerRefusalText(p write.BulletPolicy, base policyBase) string {
-	return fmt.Sprintf("refused: this write ADDS an `OPEN:`/`RESOLVED` lifecycle marker "+
-		"(declared open %d → %d, all markers %d → %d, judged against %s). Those markers are "+
-		"FROZEN: existing ones stay and may be flipped from `OPEN:` to `RESOLVED <sha>:` in "+
-		"place, but no write may add one. Track the work in a handoff next-step or a task, "+
-		"and record the outcome as a `conclusion:` bullet",
-		p.Base.Open, p.Draft.Open, p.Base.Open+p.Base.Resolved, p.Draft.Open+p.Draft.Resolved,
-		base.Why)
-}
+// kindVocabularyText is `conclusion:|decision:|gotcha:|pointer:`, `write`'s one spelling.
+func kindVocabularyText() string { return write.KindVocabularyText() }
 
 // policyRefusal applies both rules for a WRITE verb: prints the kind advisory, then
-// returns the exit code and sentence of a refusal, or 0. Markers are checked first:
-// they refuse today, and the kind finding is printed either way.
+// returns the exit code and sentence of a refusal, or 0. The sentence is
+// `write.BulletPolicy.Refusal`, the one the pod answers with for the same write.
+//
+// A base with `Unproven` set (`put --if-match` with no cached copy at that revision) is
+// NOT judged for markers here: with no base every existing marker would read as added, so
+// the refusal would be wrong as often as right (round-1 audit G3). The pod judges the same
+// draft against the revision it holds, and the line printed says so.
 func policyRefusal(env Env, label string, p write.BulletPolicy, base policyBase) int {
-	printKindAdvisory(env, label, p)
-	if p.MarkersAdded() {
-		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: %s. Nothing was written: the write was "+
-			"never sent.\n", label, markerRefusalText(p, base))
-		return ExitWriteRefused
+	if base.Unproven {
+		fmt.Fprintf(env.Stderr, "cairn: %s: the OPEN:/RESOLVED freeze was not checked here (%s); the "+
+			"store checks it against the revision it holds and refuses at 422 if this write adds a "+
+			"marker\n", label, base.Why)
+		return ExitOK
 	}
-	if p.KindsRefused() {
-		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: refused: every new bullet must open with %s. "+
-			"Nothing was written: the write was never sent.\n", label, kindVocabularyText())
+	printKindAdvisory(env, label, p)
+	if refusal := p.Refusal(base.Why); refusal != "" {
+		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: %s. Nothing was written: the write was "+
+			"never sent.\n", label, refusal)
 		return ExitWriteRefused
 	}
 	return ExitOK
@@ -123,38 +115,55 @@ func cachedEntryFor(scopeDir, ref string) string {
 
 // explicitIfMatchBase is `put --if-match`'s base. That path does not sync, so the cached
 // copy is the base ONLY when its bytes ARE the revision the caller named. Otherwise the
-// base is unproven, and the draft is judged as if it had none. That refuses a draft
-// holding ANY marker, and the sentence says how to get a proven base: omit
-// `--if-match`, so the revision and the base come from one live sync.
+// base exists but is UNPROVEN here: the draft is not judged for markers by this client
+// (with no base, an unchanged or reworded `OPEN:` would read as added), and the pod, which
+// holds the revision, judges it instead (`policyRefusal`).
 func explicitIfMatchBase(cache, scope, ref, ifMatch string) policyBase {
 	path := cachedEntryFor(filepath.Join(cache, scope), ref)
 	if path == "" {
-		return policyBase{Source: "none", Why: "no base: no cached copy of " + scope + "/" + ref +
-			" to compare with — omit --if-match so put derives the revision and the base from one live sync"}
+		return policyBase{Source: "none", Unproven: true, Why: "no cached copy of " + scope + "/" + ref +
+			" to compare the draft with"}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return policyBase{Source: "none", Why: "no base: the cached copy could not be read (" +
+		return policyBase{Source: "none", Unproven: true, Why: "the cached copy could not be read (" +
 			pyOSError(err) + ")"}
 	}
 	if got := revisionOf(data); got != ifMatch {
-		return policyBase{Source: "none", Path: path, Why: "no base: the cached copy is revision " +
-			got + ", not the --if-match " + ifMatch + " — omit --if-match so put derives the " +
-			"revision and the base from one live sync"}
+		return policyBase{Source: "none", Unproven: true, Path: path, Why: "the cached copy is revision " +
+			got + ", not the --if-match " + ifMatch}
 	}
 	return policyBase{Data: data, Source: "cache", Path: path,
 		Why: "the cached copy at revision " + ifMatch}
+}
+
+// sameFile is whether two paths name one file: the same path, or the same inode (a
+// hard link, a symlink, `./x` against `x`). False when either cannot be stat'ed.
+func sameFile(a, b string) bool {
+	ia, errA := os.Stat(a)
+	ib, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // validateBase is `validate --file`'s base: `--base PATH` when given; otherwise the
 // routed instance's CACHED copy of the entry the draft will be written as, read without
 // a sync (the verb is offline); otherwise none. A routing or cache failure is not an
 // error here. It means there is no base, and the JSON document and any refusal say so.
+//
+// 🔴 A BASE THAT IS THE DRAFT ITSELF IS NO BASE (round-1 audit G2). `--file` pointed at the
+// cached copy (or `--base` at the `--file`) compared the draft with itself, so a brand-new
+// `OPEN:` written straight into the cache was "accepted". Such a base is discarded and the
+// draft is judged with none, which the refusal and the JSON `base.source: none` say.
 func validateBase(opts Options, scope, filename string) (policyBase, error) {
 	if opts.Base != "" {
 		data, err := os.ReadFile(opts.Base)
 		if err != nil {
 			return policyBase{}, err
+		}
+		if sameFile(opts.Base, opts.File) {
+			return policyBase{Source: "none", Path: opts.Base, Why: "no base: --base " + opts.Base +
+				" is the --file itself, so the draft would be compared with itself — pass the " +
+				"entry's previous version"}, nil
 		}
 		return policyBase{Data: data, Source: "flag", Path: opts.Base, Why: "--base " + opts.Base}, nil
 	}
@@ -168,6 +177,11 @@ func validateBase(opts Options, scope, filename string) (policyBase, error) {
 	if err != nil {
 		return policyBase{Source: "none", Why: "no base: no cached copy at " + path +
 			" (a new entry, or pass --base PATH)"}, nil
+	}
+	if sameFile(path, opts.File) {
+		return policyBase{Source: "none", Path: path, Why: "no base: --file " + opts.File + " IS the " +
+			"cached copy at " + path + ", so the draft would be compared with itself — edit a copy, " +
+			"or pass --base PATH with the entry's previous version"}, nil
 	}
 	return policyBase{Data: data, Source: "cache", Path: path,
 		Why: "the cached copy at " + path + " (not synced)"}, nil
@@ -212,7 +226,14 @@ type validateDocKindFind struct {
 type validateDocMarker struct {
 	Base  write.MarkerCounts `json:"base"`
 	Draft write.MarkerCounts `json:"draft"`
-	Added bool               `json:"added"`
+	// Requirements is the same pair under `## Requirements`, judged on its own.
+	Requirements validateDocReqMarkers `json:"requirements"`
+	Added        bool                  `json:"added"`
+}
+
+type validateDocReqMarkers struct {
+	Base  write.MarkerCounts `json:"base"`
+	Draft write.MarkerCounts `json:"draft"`
 }
 
 func newValidateDoc(file, scope, filename string, base policyBase, p write.BulletPolicy) validateDoc {
@@ -225,7 +246,8 @@ func newValidateDoc(file, scope, filename string, base policyBase, p write.Bulle
 			NewBullets:  p.NewBullets,
 			Findings:    []validateDocKindFind{},
 		},
-		Markers: validateDocMarker{Base: p.Base, Draft: p.Draft, Added: p.MarkersAdded()},
+		Markers: validateDocMarker{Base: p.Base, Draft: p.Draft, Added: p.MarkersAdded(),
+			Requirements: validateDocReqMarkers{Base: p.BaseRequirements, Draft: p.DraftRequirements}},
 	}
 	for _, f := range p.Kinds {
 		if f.Token == "" {
@@ -317,7 +339,7 @@ func citationBlock(pointers []citationPointer) string {
 		"with the command beside it (not checked against the archive: a session past L2 " +
 		"retention, or never captured, answers not-found):"}
 	for _, p := range pointers {
-		lines = append(lines, "  cairn log read "+p.Session+" --from 1   ← "+strings.Join(p.Labels, " "))
+		lines = append(lines, "  "+citationCommand(p.Session)+"   ← "+strings.Join(p.Labels, " "))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -338,10 +360,30 @@ var l0MissStatuses = map[string]bool{
 // the L2 search should look for: the search query, or for `recall` the ref, the ref-to,
 // the tag or the scope, the narrowest operand the caller gave.
 func l0MissLine(status, query string) string {
+	command := l0MissCommand(status, query)
+	if command == "" {
+		return ""
+	}
+	return "no L0 entry matches; try L2: " + command
+}
+
+// l0MissCommand is the L2 search a miss suggests, or "" when the status is not a miss.
+//
+// 🔴 `--all-repos`, ALWAYS (round-1 audit G4). `log search` covers the CURRENT repo's
+// records by default and refuses outside a repo, while an L0 scope is often not the cwd's
+// repo at all, so the repo-scoped default searched the wrong sessions or refused. The hint
+// is a command to paste, so it must mean the same thing wherever it is pasted.
+func l0MissCommand(status, query string) string {
 	if !l0MissStatuses[status] {
 		return ""
 	}
-	return "no L0 entry matches; try L2: cairn log search " + shellQuote(query)
+	return "cairn log search " + shellQuote(query) + " --all-repos"
+}
+
+// citationCommand is the `log read` a pointer prints, one spelling for the text block and
+// the `recall --json` `citations` array.
+func citationCommand(session string) string {
+	return "cairn log read " + session + " --from 1"
 }
 
 // recallMissQuery is the operand a recall miss should search L2 for.

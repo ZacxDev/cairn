@@ -472,7 +472,8 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if warning != "" {
 			fmt.Fprintln(env.Stderr, warning)
 		}
-		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning)); err != nil {
+		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning,
+			pointers, l0MissCommand(status, missQuery))); err != nil {
 			return 0, err
 		}
 		return code, nil
@@ -1415,11 +1416,8 @@ func validateFile(env Env, opts Options) (int, error) {
 	case checkErr != nil:
 		code, refusal = ExitCorrupt, checkErr.Error()
 		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %s\n", label, checkErr)
-	case policy.MarkersAdded():
-		code, refusal = ExitCorrupt, markerRefusalText(policy, base)
-		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: %s\n", label, refusal)
-	case policy.KindsRefused():
-		code, refusal = ExitCorrupt, "refused: every new bullet must open with "+kindVocabularyText()
+	case policy.Refusal(base.Why) != "":
+		code, refusal = ExitCorrupt, policy.Refusal(base.Why)
 		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: %s\n", label, refusal)
 	}
 	if opts.JSON {

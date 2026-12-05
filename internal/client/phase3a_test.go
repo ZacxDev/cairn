@@ -389,7 +389,7 @@ func TestSearchPointsAtTheSessionOfEachHunk(t *testing.T) {
 }
 
 // TestAnL0MissSaysSoAndNamesTheL2Search — item 4, the WHOLE line pinned. RED at the base: the
-// line is absent. The hit row is the control that it is printed only on a miss.
+// line is absent. RED at 5477a18 too, for G4: the command there had no `--all-repos`. The hit row is the control that it is printed only on a miss.
 func TestAnL0MissSaysSoAndNamesTheL2Search(t *testing.T) {
 	home, _ := ledgerHost(t)
 	seedCited(t, home)
@@ -398,15 +398,15 @@ func TestAnL0MissSaysSoAndNamesTheL2Search(t *testing.T) {
 		return lines[len(lines)-1]
 	}
 	_, stdout, _ := runCLI(t, "search", "zygomorphic quokka", "--scope", "beta-notes", "--no-sync")
-	if got, want := lastLine(stdout), "no L0 entry matches; try L2: cairn log search 'zygomorphic quokka'"; got != want {
+	if got, want := lastLine(stdout), "no L0 entry matches; try L2: cairn log search 'zygomorphic quokka' --all-repos"; got != want {
 		t.Errorf("search miss: last line %q, want %q", got, want)
 	}
 	_, stdout, _ = runCLI(t, "search", "it's absent", "--scope", "beta-notes", "--no-sync")
-	if got, want := lastLine(stdout), `no L0 entry matches; try L2: cairn log search 'it'\''s absent'`; got != want {
+	if got, want := lastLine(stdout), `no L0 entry matches; try L2: cairn log search 'it'\''s absent' --all-repos`; got != want {
 		t.Errorf("a quote in the query: last line %q, want %q", got, want)
 	}
 	_, stdout, _ = runCLI(t, "recall", "--scope", "beta-notes", "--ref", "no-such-gadget", "--no-sync")
-	if got, want := lastLine(stdout), "no L0 entry matches; try L2: cairn log search 'no-such-gadget'"; got != want {
+	if got, want := lastLine(stdout), "no L0 entry matches; try L2: cairn log search 'no-such-gadget' --all-repos"; got != want {
 		t.Errorf("recall ref miss: last line %q, want %q", got, want)
 	}
 	_, stdout, _ = runCLI(t, "search", "flywheel stalls under load", "--scope", "beta-notes", "--no-sync")

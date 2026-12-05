@@ -1,8 +1,10 @@
 package write
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/ZacxDev/cairn/internal/store"
 )
@@ -13,9 +15,11 @@ import (
 // (`claudedocs/plan-cairn-v1-phase3-slim-curated.md` §5.1 and §5.3.)
 // =============================================================================
 //
-// 🔴 PURE FUNCTIONS OVER BYTES, AND THAT IS WHY THEY LIVE IN THE WRITER'S PACKAGE. Today
-// the CLIENT applies them (`validate --file`, `append`, `put`, `create`), before the
-// network. The day the pod enforces them it calls these same functions on the same
+// 🔴 PURE FUNCTIONS OVER BYTES, AND THAT IS WHY THEY LIVE IN THE WRITER'S PACKAGE. BOTH
+// sides apply them: the CLIENT (`validate --file`, `append`, `put`, `create`) before the
+// network, and the POD inside its three write primitives (`AppendBullet`, `ReplaceEntry`
+// against the bytes its `If-Match` was checked on, `CreateEntry` against no base), so an
+// older client, another host or a raw request is refused too. Same functions, same
 // bytes, so the rule cannot exist twice. They are NOT in `internal/store`: that is
 // the READER, and `tagvocab.go` records why a write-time vocabulary must never be
 // reachable from the reader's parse (a refusal there makes existing entries
@@ -97,8 +101,14 @@ type BulletPolicy struct {
 	// declares a lifecycle marker is not in here: the freeze governs it, and closing
 	// a frozen `OPEN:` must never need a kind.
 	Kinds []KindFinding
-	// Base and Draft are the declared-marker counts on each side.
+	// Base and Draft are the declared-marker counts on each side, in the nuance journal.
 	Base, Draft MarkerCounts
+	// BaseRequirements and DraftRequirements are the same counts under `## Requirements`,
+	// read through `store.ParseRequirements` and `Requirement.IsOpen`/`IsMet`, the exact
+	// predicates behind the readers' `RequirementsOpen` count and the UI's open-first
+	// partition (round-1 audit G1). A SEPARATE pair, so moving an `OPEN:` from the journal
+	// into the requirements grows the requirements population and is refused.
+	BaseRequirements, DraftRequirements MarkerCounts
 }
 
 // MarkersAdded reports whether the write ADDS a lifecycle marker.
@@ -119,9 +129,63 @@ type BulletPolicy struct {
 // the same write keeps both counts and is allowed. The population cannot GROW, which
 // is what "frozen" is for. Pinning marker identity would need a stable bullet id,
 // and the citation id moves with every prose edit.
+//
+// The same rule is applied to the `## Requirements` section's counts on their own: a
+// write adds a marker when EITHER population grows.
 func (p BulletPolicy) MarkersAdded() bool {
-	return p.Draft.Open > p.Base.Open ||
-		p.Draft.Open+p.Draft.Resolved > p.Base.Open+p.Base.Resolved
+	return countsGrow(p.Base, p.Draft) || countsGrow(p.BaseRequirements, p.DraftRequirements)
+}
+
+func countsGrow(base, draft MarkerCounts) bool {
+	return draft.Open > base.Open || draft.Open+draft.Resolved > base.Open+base.Resolved
+}
+
+// KindVocabularyText is `conclusion:|decision:|gotcha:|pointer:`, the spelling every
+// refusal and warning uses.
+func KindVocabularyText() string {
+	parts := make([]string, 0, len(KindVocabulary))
+	for _, k := range KindVocabulary {
+		parts = append(parts, k+":")
+	}
+	return strings.Join(parts, "|")
+}
+
+// Refusal is the sentence that refuses this write, or "" when the policy lets it through.
+// `against` names the base the judgement was made against, for the reader of the refusal.
+//
+// 🔴 ONE SENTENCE FOR BOTH SIDES OF THE WIRE. The client prints it before sending, and the
+// pod (`ReplaceEntry`/`CreateEntry`/`AppendBullet`) answers it in a 422 for a write that
+// reached it anyway: an older client, another host, a raw POST. Markers are checked first;
+// the kind refusal can only fire once `KindEnforcement` is flipped.
+func (p BulletPolicy) Refusal(against string) string {
+	if p.MarkersAdded() {
+		return fmt.Sprintf("refused: this write ADDS an `OPEN:`/`RESOLVED` lifecycle marker "+
+			"(declared open %d → %d, all markers %d → %d; under %s open %d → %d, all %d → %d; "+
+			"judged against %s). Those markers are FROZEN: existing ones stay and may be flipped "+
+			"from `OPEN:` to `RESOLVED <sha>:` in place, but no write may add one. Track the work "+
+			"in a handoff next-step or a task, and record the outcome as a `conclusion:` bullet",
+			p.Base.Open, p.Draft.Open, p.Base.Open+p.Base.Resolved, p.Draft.Open+p.Draft.Resolved,
+			store.RequirementsHeading,
+			p.BaseRequirements.Open, p.DraftRequirements.Open,
+			p.BaseRequirements.Open+p.BaseRequirements.Resolved,
+			p.DraftRequirements.Open+p.DraftRequirements.Resolved,
+			against)
+	}
+	if p.KindsRefused() {
+		return "refused: every new bullet must open with " + KindVocabularyText()
+	}
+	return ""
+}
+
+// policyError is the pod's refusal of a write the bullet policy forbids: an
+// `EntryShapeError`, so it answers 422 with `X-Store-Status: entry-shape`, the shape every
+// other "fix the body and resend" refusal on the write routes already has. nil when the
+// policy lets the write through.
+func policyError(p BulletPolicy, against string) error {
+	if refusal := p.Refusal(against); refusal != "" {
+		return &EntryShapeError{message: refusal}
+	}
+	return nil
 }
 
 // KindsRefused is whether the kind findings refuse this write under `KindEnforcement`.
@@ -155,6 +219,26 @@ func countMarkers(bullets []store.JournalBullet) MarkerCounts {
 	return c
 }
 
+// requirementMarkers counts the `## Requirements` section's declared markers, by the
+// readers' own predicates: `IsOpen` is what `RequirementsOpen` counts, `IsMet` (resolved,
+// with or without a sha) is the rest. nil bytes (no base) count nothing.
+func requirementMarkers(entry []byte) MarkerCounts {
+	var c MarkerCounts
+	if entry == nil {
+		return c
+	}
+	body := store.ExtractSections(string(entry), []string{store.RequirementsHeading})[store.RequirementsHeading]
+	for _, r := range store.ParseRequirements(body) {
+		switch {
+		case r.IsOpen():
+			c.Open++
+		case r.IsMet():
+			c.Resolved++
+		}
+	}
+	return c
+}
+
 // JudgeEntry judges a whole-entry draft (`put`, `create`, `validate --file`) against
 // its base. `base == nil` means there is no base: a `create`, or a draft with no
 // cached entry to compare with. Then every bullet is new and every marker is added.
@@ -169,7 +253,10 @@ func JudgeEntry(base, draft []byte) BulletPolicy {
 	for _, b := range baseBullets {
 		seen[BulletContent(b.Lines)]++
 	}
-	p := BulletPolicy{Base: countMarkers(baseBullets), Draft: countMarkers(draftBullets)}
+	p := BulletPolicy{
+		Base: countMarkers(baseBullets), Draft: countMarkers(draftBullets),
+		BaseRequirements: requirementMarkers(base), DraftRequirements: requirementMarkers(draft),
+	}
 	for _, b := range draftBullets {
 		key := BulletContent(b.Lines)
 		if seen[key] > 0 {
@@ -186,8 +273,15 @@ func JudgeEntry(base, draft []byte) BulletPolicy {
 // empty base. The text is judged in the position the server writes it, after
 // `- <date>: `. A synthetic opener stands in for that prefix, and the date is
 // optional to both parsers, so it is left out.
+//
+// 🔴 THE TEXT IS JUDGED AS STORED, THROUGH `StoredBulletText`, THE FUNCTION
+// `RenderBullet` ITSELF CALLS. Judging the raw text let a leading U+00A0/U+2003/U+3000
+// hide a marker from this judge that the stored line then declared (round-1 audit Y1).
+// ⚠ ONE KNOWN FAIL-CLOSED DIFFERENCE REMAINS: a text that itself opens with
+// `YYYY-MM-DD: OPEN:` is judged a marker, while the stored line `- <today>: YYYY-MM-DD:
+// OPEN:` is not one to any reader. The refusal costs nothing a writer needs.
 func JudgeAppend(text string) BulletPolicy {
-	bullets := store.ParseJournalBullets("- " + text)
+	bullets := store.ParseJournalBullets("- " + StoredBulletText(text))
 	if len(bullets) == 0 {
 		return BulletPolicy{}
 	}

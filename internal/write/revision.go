@@ -371,9 +371,21 @@ func collapseBullet(lines []string) string {
 //
 // ⚠ AND THE GUARANTEE IS EXACTLY AS WIDE AS THIS FUNCTION'S CALLERS. Only
 // AppendBullet renders through here; ReplaceEntry and CreateEntry write the
-// caller's bytes verbatim and enforce nothing. Stated because "the actor comes from
+// caller's bytes verbatim and enforce no attribution (they refuse only a body the
+// loader rejects, an off-vocabulary tag, and an added lifecycle marker). Stated because "the actor comes from
 // the token" reads like a property of the SERVER, and it is a property of one ROUTE.
 func RenderBullet(text, actor, session, today string) string {
-	return "- " + today + ": " + pytext.StripWhitespace(text) +
+	return "- " + today + ": " + StoredBulletText(text) +
 		fmt.Sprintf(attributionFormat, actor, session)
+}
+
+// StoredBulletText is an append's `text` in the form `RenderBullet` puts it on disk: Python
+// `str.strip()` whitespace removed from both ends, which includes U+00A0, U+2003 and U+3000.
+//
+// 🔴 IT IS ITS OWN FUNCTION SO THE BULLET POLICY CAN JUDGE THE STORED BYTES, NOT THE SENT
+// ONES. `JudgeAppend` judged the RAW text, so `<U+00A0>OPEN: …` was no marker to the judge
+// and was stored as `- <date>: OPEN: …`, a declared marker to every reader (round-1 audit Y1
+// on #338). Both callers now reach the same normalisation through this one name.
+func StoredBulletText(text string) string {
+	return pytext.StripWhitespace(text)
 }

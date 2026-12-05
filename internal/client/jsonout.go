@@ -137,9 +137,32 @@ type recallDoc struct {
 	ListingPages       int             `json:"listing_pages"`
 	Malformed          []jsonMalformed `json:"malformed"`
 	MalformedElsewhere []jsonMalformed `json:"malformed_elsewhere"`
+	// Citations and MissHint are the text output's `L2 CITATIONS` block and L0-miss command
+	// (Phase 3a), added to the document so a `--json` consumer gets them too (round-1 audit
+	// Y3). Additive: `schema` stays 1.
+	Citations []jsonCitation `json:"citations"`
+	MissHint  string         `json:"miss_hint"`
 }
 
-func recallJSON(rep *report.RecallReport, state State, alias, cache string, code int, warning string) recallDoc {
+// jsonCitation is one L2 pointer: the session an attribution trailer names, the command
+// that reads its source, and the `[cb:…]` tokens of the bullets naming it.
+type jsonCitation struct {
+	Session string   `json:"session"`
+	Command string   `json:"command"`
+	Bullets []string `json:"bullets"`
+}
+
+func citationsJSON(pointers []citationPointer) []jsonCitation {
+	out := make([]jsonCitation, 0, len(pointers))
+	for _, p := range pointers {
+		out = append(out, jsonCitation{Session: p.Session, Command: citationCommand(p.Session),
+			Bullets: nonNil(p.Labels)})
+	}
+	return out
+}
+
+func recallJSON(rep *report.RecallReport, state State, alias, cache string, code int, warning string,
+	pointers []citationPointer, missHint string) recallDoc {
 	var ref *string
 	if rep.HasRef {
 		r := rep.Ref
@@ -168,6 +191,8 @@ func recallJSON(rep *report.RecallReport, state State, alias, cache string, code
 		ListingPages:       rep.ListingPages,
 		Malformed:          malformedJSON(rep.Malformed),
 		MalformedElsewhere: malformedJSON(rep.MalformedElsewhere),
+		Citations:          citationsJSON(pointers),
+		MissHint:           missHint,
 	}
 }
 

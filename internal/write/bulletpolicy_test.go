@@ -171,6 +171,37 @@ func TestNoBaseMeansEveryMarkerIsAdded(t *testing.T) {
 	}
 }
 
+// TestJudgeAppendJudgesTheTextAsTheServerStoresIt is round-1 audit Y1 on #338. The server
+// stores `- <date>: ` + `StoredBulletText(text)`, which strips Unicode whitespace from both
+// ends, so a marker behind a leading NBSP, em space or ideographic space is a DECLARED marker
+// on disk. RED at 5477a18: `JudgeAppend` parsed the raw text, saw no marker, and every
+// leading-space row reported MarkersAdded() == false.
+//
+// Each row is also checked against what a READER makes of the rendered line, so the
+// expectation is the reader's verdict on the stored bytes, not a restatement of the judge.
+func TestJudgeAppendJudgesTheTextAsTheServerStoresIt(t *testing.T) {
+	spaces := map[string]string{"NBSP": " ", "em space": " ", "ideographic space": "　"}
+	markers := map[string]string{"OPEN": "OPEN: a smuggled chore", "RESOLVED": "RESOLVED abc1234: a smuggled closure"}
+	for sname, sp := range spaces {
+		for mname, m := range markers {
+			text := sp + m
+			stored := RenderBullet(text, "ops-bot", "ses-q8t2", "2000-06-07")
+			bullets := journalBullets(entryWithJournal(stored))
+			if len(bullets) != 1 || bullets[0].Openness == "" {
+				t.Fatalf("%s+%s: the fixture must store a DECLARED marker, got %q", sname, mname, stored)
+			}
+			if !JudgeAppend(text).MarkersAdded() {
+				t.Errorf("%s+%s: JudgeAppend(%q) did not count the marker the server stores as %q",
+					sname, mname, text, stored)
+			}
+		}
+	}
+	// Control: a trailing NBSP on prose is stripped too, and adds nothing.
+	if JudgeAppend("conclusion: no marker here ").MarkersAdded() {
+		t.Error("a marker-free append counted as adding a marker")
+	}
+}
+
 // TestKindFindingsCoverNEWBulletsOnly: existing text is grandfathered. The base carries two
 // unkinded bullets; the draft keeps them (one re-dated and re-attributed, which is still the
 // same bullet by `BulletContent`) and adds four: two kinded, one with no kind, one unknown.
@@ -217,5 +248,71 @@ func TestAMarkerBulletIsNotJudgedForAKind(t *testing.T) {
 	p := JudgeEntry(base, draft)
 	if p.NewBullets != 1 || len(p.Kinds) != 0 {
 		t.Fatalf("a flipped marker bullet: new=%d kinds=%+v, want new=1 and no kind finding", p.NewBullets, p.Kinds)
+	}
+}
+
+// withRequirements is `entryWithJournal` with a `## Requirements` section holding `reqs`.
+func withRequirements(reqs string, journal ...string) []byte {
+	return []byte("---\nservice: sprocket-feed\nscope: delta-notes\n---\n\n" +
+		"## What it is\n\nA synthetic entry.\n\n## Requirements\n\n" + reqs + "\n\n" +
+		"## Nuance / work-history\n\n" + strings.Join(journal, "\n") + "\n")
+}
+
+// TestRequirementsMarkersAreFrozenOnTheirOwn is round-1 audit G1. The readers count `OPEN:`
+// under `## Requirements` (`RequirementsOpen`), so a write adding one adds a marker. The section
+// is judged as its OWN population, so moving a journal `OPEN:` into it is refused even though the
+// journal's counts shrink. RED at 5477a18: the section was not read, so every refusal row there
+// reported MarkersAdded() == false.
+func TestRequirementsMarkersAreFrozenOnTheirOwn(t *testing.T) {
+	journal := []string{"- 2000-01-03: OPEN: the drain hook races the reaper.", "- 2000-01-02: pointer: runbooks/x.md"}
+	base := withRequirements("- OPEN: (operator) the feed names its owner.\n- RESOLVED abc1234: (operator) it pages.", journal...)
+	rows := []struct {
+		name  string
+		draft []byte
+		added bool
+	}{
+		{"unchanged", base, false},
+		{"a requirement flipped in place", withRequirements(
+			"- RESOLVED 9a8b7c6: (operator) the feed names its owner.\n- RESOLVED abc1234: (operator) it pages.", journal...), false},
+		{"a new requirement OPEN", withRequirements(
+			"- OPEN: (operator) the feed names its owner.\n- RESOLVED abc1234: (operator) it pages.\n"+
+				"- OPEN: (operator) a brand new tracked chore.", journal...), true},
+		{"a new requirement RESOLVED", withRequirements(
+			"- OPEN: (operator) the feed names its owner.\n- RESOLVED abc1234: (operator) it pages.\n"+
+				"- RESOLVED 1112131: (operator) another.", journal...), true},
+		{"a journal OPEN moved under Requirements", withRequirements(
+			"- OPEN: (operator) the feed names its owner.\n- RESOLVED abc1234: (operator) it pages.\n"+
+				"- OPEN: the drain hook races the reaper.", "- 2000-01-02: pointer: runbooks/x.md"), true},
+	}
+	for _, r := range rows {
+		p := JudgeEntry(base, r.draft)
+		if p.BaseRequirements != (MarkerCounts{Open: 1, Resolved: 1}) {
+			t.Fatalf("%s: base requirements %+v, want 1 open / 1 resolved", r.name, p.BaseRequirements)
+		}
+		if p.MarkersAdded() != r.added {
+			t.Errorf("%s: MarkersAdded() = %v, want %v (requirements %+v → %+v)", r.name,
+				p.MarkersAdded(), r.added, p.BaseRequirements, p.DraftRequirements)
+		}
+	}
+}
+
+// TestTheRefusalSentenceIsPinnedWhole pins `Refusal`, the sentence the client prints and the pod
+// answers in its 422, as one literal: the counts in it are distinct (1→2, 3→4, 0→1, 2→3) so a
+// sentence reading the wrong pair cannot match.
+func TestTheRefusalSentenceIsPinnedWhole(t *testing.T) {
+	p := BulletPolicy{
+		Base: MarkerCounts{Open: 1, Resolved: 2}, Draft: MarkerCounts{Open: 2, Resolved: 2},
+		BaseRequirements: MarkerCounts{Open: 0, Resolved: 2}, DraftRequirements: MarkerCounts{Open: 1, Resolved: 2},
+	}
+	want := "refused: this write ADDS an `OPEN:`/`RESOLVED` lifecycle marker (declared open 1 → 2, " +
+		"all markers 3 → 4; under ## Requirements open 0 → 1, all 2 → 3; judged against the probe base). " +
+		"Those markers are FROZEN: existing ones stay and may be flipped from `OPEN:` to " +
+		"`RESOLVED <sha>:` in place, but no write may add one. Track the work in a handoff next-step " +
+		"or a task, and record the outcome as a `conclusion:` bullet"
+	if got := p.Refusal("the probe base"); got != want {
+		t.Fatalf("\n got: %q\nwant: %q", got, want)
+	}
+	if got := (BulletPolicy{Base: p.Draft, Draft: p.Draft}).Refusal("x"); got != "" {
+		t.Fatalf("an unchanged write was refused: %q", got)
 	}
 }

@@ -61,8 +61,8 @@ func seedWidget(t *testing.T, home string) {
 // ---------------------------------------------------------------- B1: recall --json
 
 var recallKeys = []string{
-	"cache_root", "candidates", "entries", "exit", "instance", "known_scopes", "listing",
-	"listing_page", "listing_pages", "listing_total", "malformed", "malformed_elsewhere", "mode",
+	"cache_root", "candidates", "citations", "entries", "exit", "instance", "known_scopes", "listing",
+	"listing_page", "listing_pages", "listing_total", "malformed", "malformed_elsewhere", "miss_hint", "mode",
 	"ref", "schema", "scope", "state", "state_detail", "status", "total_in_scope", "verb", "warning",
 }
 
