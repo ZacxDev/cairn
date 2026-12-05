@@ -8,7 +8,7 @@ grades the answers with a validated judge, and turns the grades into a gate.
 
 | arm | tools the model may run |
 |---|---|
-| `l0` | the curated store: `cairn recall \| search \| ls-entries`, offline (`--no-sync` forced) |
+| `l0` | the curated store: `cairn recall \| search \| ls-entries`, offline (`--no-sync` forced; with `--snapshot`, a copy of the frozen cache) |
 | `l2` | the raw event log through cairn: its `log` verbs, `list \| search \| read \| query` (read-only SQL over the `log_sessions` / `log_units` views) |
 | `both` | `l0` + `l2` |
 | `memlog` | an EXTERNAL raw-log reader (`memlog list \| search \| read \| query`) — the baseline `l2` is compared against, not part of cairn |
@@ -44,6 +44,57 @@ directory (by convention `~/.cache/memory-eval/`, mode 0700, files 0600) with:
 
 Only the **aggregate** lines of `gate` (and `report --aggregate-only`) may be quoted elsewhere.
 
+## Frozen snapshots — run every measurement on one
+
+Without one, `l0` reads the host's LIVE curated cache and `l2` a live server, so two runs on
+different days differ in their inputs as well as in sampling (Phase 3 design
+`claudedocs/plan-cairn-v1-phase3-slim-curated.md` §6.1). A snapshot (`snapshot.py`) is a private
+directory of artifacts plus a `MANIFEST.json` holding each one's sha256 and size:
+
+| artifact | what it is | how a run uses it |
+|---|---|---|
+| `l0` | a tarball of the curated read cache (`cairn sync`'s cache root) | each `run` extracts a fresh read-only copy; the curated verbs get `--cache <copy>` beside `--no-sync`, and a model-supplied `--cache` is refused (the client takes the LAST one) |
+| `l2-*` | whatever was frozen to serve `cairn log` — e.g. the transcript archive, an index dump, the control journal | not read by the harness: a separate serve step stands a server up from them and records it in `served.json` |
+
+The snapshot's **id** is the hash of its manifest, recomputed on every load (a hand-edited
+manifest that kept its old id is refused). `run --snapshot DIR` refuses an altered artifact, and
+refuses an `l2`/`both` arm unless `served.json` names THIS id and a live process; the L2 client
+config reaches the `log` verbs only. Every run record carries `{"id", "created", "cutoff"}` (`null` =
+the live corpus), and `gate` (both modes) and `baseline` refuse repeats answered on different
+corpora. A cutoff clamp, if one is used, still applies: the snapshot pins what lies before it.
+
+```bash
+python3 tests/memeval/snapshot.py freeze --root $P/snapshots/<tag> --l0-root subsystem-store \
+    --created <when frozen> --cutoff <corpus cutoff> --sources sources.json \
+    --artifact l0=cache.tar --artifact l2-archive=archive.tar --artifact l2-index=index.dump
+python3 tests/memeval/snapshot.py show --root $P/snapshots/<tag> --full     # re-hash every artifact
+#   the serve step records itself: tests/memeval/snapshot.py served --root … --pid … --client-env … --url …
+```
+
+🔴 A snapshot holds real transcripts and credential hashes: it lives beside the private set
+(`freeze` refuses a root inside a git work tree, and writes 0700/0600). Its bulky L2 half may live
+on another disk behind a symlink.
+
+## Repeats and strata
+
+`run --repeats N` (**default 6** — at 3 repeats one arm's mean carried a standard error of about 1.1
+answers) writes repeat `k` to `--out/rep-k`, all under ONE `--budget`. `judge`, `report`, `gate` and
+`baseline` handed that `--out` read its `rep-*` dirs as the repeats; a dir holding both run
+records and `rep-*` dirs is refused as ambiguous. `--repeats 1` writes into `--out` itself.
+
+A question may carry a `stratum` (design §6.2 item 5), checked by `verify` against what is
+MEASURED, and broken out by `report`:
+
+| stratum | meaning | `verify` requires |
+|---|---|---|
+| `l0-unique` | in the curated store, not findable in the raw log | `answer_in_cairn` true, a `cairn` provenance |
+| `l0-trap` | a curated entry looks complete but omits or contradicts a specific only the log has | `answer_in_cairn` true (the misleading entry), a `session` provenance |
+| `l0-absent` | only in the raw log | `answer_in_cairn` false, a `session` provenance |
+| `both` | answerable from either | `answer_in_cairn` true |
+
+"Not findable in the raw log" (`l0-unique`) is the author's search, not a check `verify` can run
+against every reader; say how it was established beside the private set.
+
 ## Running the gate on a private set
 
 ```bash
@@ -52,6 +103,7 @@ Q=$P/questions-r2.jsonl
 OUT=$P/runs-<tag>                            # a fresh dir per measurement
 # 1. answer (resumable; stops starting runs once $OUT holds --budget of spend)
 MEMLOG_DB=$P/memlog.db python3 tests/memeval/cli.py run --questions $Q --out $OUT \
+    --snapshot $P/snapshots/<tag> \
     --arms l0,memlog,none --models flash --prompt-profile $P/prompt-profile.json \
     --memlog-cmd "<argv of the external memlog reader>" --allow-third-party-raw-log --budget 3
 # 2. validate the judge on its five control classes, then grade (grading refuses without a passing validation)
