@@ -155,6 +155,19 @@ def _ablation_inputs(a, arm_list: list[str], snap: S.Snapshot, tools: A.ToolComm
     return inputs
 
 
+def pin_argv(argv: list[str] | None) -> list[str] | None:
+    """Every argv element that is a file, replaced by its FINAL path (symlinks resolved), once, at run start.
+
+    🔴 THE SHIM MUST EXEC THE BYTES THAT WERE HASHED. The default client is `~/.local/bin/cairn`, a home-manager
+    symlink every switch re-points; hashed once but exec'd through the symlink on every call, a switch landing
+    mid-run changed the client while every record kept the start-of-run identity (audit round 2, 🟡 2). A store
+    path does not change under a run. A private reader that names its OWN client (the L2 clamp) must take it as an
+    argv element (`--client PATH`), so it is pinned and hashed here like the rest."""
+    if argv is None:
+        return None
+    return [str(Path(x).resolve()) if Path(x).is_file() else x for x in argv]
+
+
 def _run_inputs(tools: A.ToolCommands) -> dict:
     """The RUN-level inputs every record carries, whatever its arm: whether `log query` was offered, and the
     `cairn` client(s) the run resolved. Recorded for every arm alike, so a declared legacy record (`--legacy-inputs`)
@@ -212,6 +225,7 @@ def cmd_run(a) -> int:
         else:
             print("run: ⚠ NO --snapshot — the LIVE corpus; these runs are not comparable with runs on another day",
                   file=sys.stderr)
+    tools.cairn, tools.cairn_log = pin_argv(tools.cairn), pin_argv(tools.cairn_log)
     run_inputs = _run_inputs(tools)
     arm_inputs = {arm: {**arm_inputs.get(arm, {}), **run_inputs} for arm in arm_list}
     print(f"run: cairn client {' '.join(run_inputs['cairn_client']['argv'])}"
@@ -328,28 +342,35 @@ def _recs_and_qs(a):
     return [r for d in expand_repeats([a.out]) for r in R.load(d) if r["qid"] in qs], qs
 
 
-def _pool(a, recs: list[dict], verb: str) -> bool:
-    """Print the pooling notes (overrides used) or the refusal; False = refuse."""
+def _legacy(a, verb: str) -> tuple[bool, dict | None]:
     try:
         legacy = json.loads(a.legacy_inputs) if a.legacy_inputs else None
     except json.JSONDecodeError as e:
         print(f"{verb}: --legacy-inputs is not JSON: {e}", file=sys.stderr)
-        return False
+        return False, None
     if legacy is not None and not isinstance(legacy, dict):
         print(f"{verb}: --legacy-inputs must be a JSON object", file=sys.stderr)
-        return False
+        return False, None
+    return True, legacy
+
+
+def _pool(a, recs: list[dict], verb: str) -> list[str] | None:
+    """Print the pooling notes (overrides used) and return them, or print the refusal and return None."""
+    ok, legacy = _legacy(a, verb)
+    if not ok:
+        return None
     why, notes = R.pool_check(recs, legacy, a.pool_clients)
     if why:
         print(f"{verb}: refusing — {why}", file=sys.stderr)
-        return False
+        return None
     for n in notes:
         print(f"pooling: {n}")
-    return True
+    return notes
 
 
 def cmd_report(a) -> int:
     recs, qs = _recs_and_qs(a)
-    if not _pool(a, recs, "report"):
+    if _pool(a, recs, "report") is None:
         return 2
     print(R.render(recs, qs, per_question=not a.aggregate_only))
     reps = expand_repeats([a.out])
@@ -370,7 +391,10 @@ def cmd_gate(a) -> int:
               "--baseline (Phase 0: a recorded spread) or --expect (point values)", file=sys.stderr)
         return 2
     reps, qids = _repeats(a)
-    if not _pool(a, [r for rep in reps for r in rep], "gate"):
+    cand = [r for rep in reps for r in rep]
+    base = json.loads(a.baseline.read_text()) if a.baseline else None
+    # --baseline: the candidate pools with the BASELINE's recorded inputs too, not only with its own repeats
+    if _pool(a, cand + (R.baseline_records(base) if base is not None else []), "gate") is None:
         print("GATE: COULD NOT VOUCH")
         return 2
     if a.compare:
@@ -378,7 +402,7 @@ def cmd_gate(a) -> int:
         print(R.render_compare(res))
         return res.code
     if a.baseline:
-        code, rows = R.gate_spread(reps, qids, json.loads(a.baseline.read_text()), a.tolerance)
+        code, rows = R.gate_spread(reps, qids, base, a.tolerance)
         print(R.render_spread(code, rows))
         return code
     if len(reps) != 1:
@@ -391,10 +415,13 @@ def cmd_gate(a) -> int:
 
 def cmd_baseline(a) -> int:
     reps, qids = _repeats(a)
-    if not _pool(a, [r for rep in reps for r in rep], "baseline"):
+    notes = _pool(a, [r for rep in reps for r in rep], "baseline")
+    if notes is None:
         return 2
     try:
-        base = R.make_baseline(reps, qids)
+        base = R.make_baseline(reps, qids, _legacy(a, "baseline")[1])
+        if notes:
+            base["pooling"] = notes
     except ValueError as e:
         print(f"baseline: refusing — {e}", file=sys.stderr)
         return 2
@@ -402,7 +429,7 @@ def cmd_baseline(a) -> int:
     a.write.write_text(json.dumps(base, indent=1) + "\n")
     a.write.chmod(0o600)
     for k, v in base.items():
-        if isinstance(v, dict):
+        if "@" in k:
             print(f"{k}: runs={v['runs']} mean={v['mean']} min={v['min']} max={v['max']}")
     return 0
 

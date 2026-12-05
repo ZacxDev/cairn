@@ -180,6 +180,38 @@ def pool_check(recs: list[dict], legacy: dict | None = None, pool_clients: str |
     return ("; ".join(problems) if problems else None), notes
 
 
+#: The axis a spread file written before it recorded inputs is given: a value no record can carry, so such a file
+#: is never SAME as any candidate (round 2, 🟡 3) — and, not being a client axis, no override pools it.
+SPREAD_WITHOUT_INPUTS = {"spread_inputs": "absent from the baseline file"}
+
+
+def baseline_inputs(recs: list[dict], legacy: dict | None = None) -> dict[str, list[dict]]:
+    """`arm -> [pool_identity, …]` (distinct, sorted) for a spread file, so `gate --baseline` can compare a candidate
+    with what the baseline was answered WITH, not only with its scores."""
+    out: dict[str, dict[str, dict]] = defaultdict(dict)
+    for r in recs:
+        i = pool_identity(r, legacy)
+        out[r["arm"]][json.dumps(i, sort_keys=True)] = i
+    return {arm: [v for _, v in sorted(ids.items())] for arm, ids in sorted(out.items())}
+
+
+def baseline_records(baseline: dict) -> list[dict]:
+    """The spread file's recorded inputs as records `pool_check` can pool a candidate with. A file without them
+    stands for EVERY arm it scores, each carrying `SPREAD_WITHOUT_INPUTS`."""
+    rows = []
+    recorded = baseline.get("inputs")
+    for k in baseline:
+        if "@" not in k:
+            continue
+        arm = k.partition("@")[0]
+        ids = (recorded or {}).get(arm) if recorded is not None else None
+        for i in (ids if ids else [dict(SPREAD_WITHOUT_INPUTS, snapshot=baseline.get("snapshot") or LIVE)]):
+            i = dict(i)
+            snap = i.pop("snapshot", None) or LIVE
+            rows.append({"arm": arm, "inputs": i, "snapshot": None if snap == LIVE else {"id": snap}})
+    return rows
+
+
 # --------------------------------------------------------------------------- the gate
 
 @dataclass
@@ -262,7 +294,7 @@ def _repeat_scores(recs: list[dict], qids: set[str]) -> dict[tuple[str, str], tu
                 sum(unvouchable(r) for r in g)) for k, g in out.items()}
 
 
-def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
+def make_baseline(repeats: list[list[dict]], qids: set[str], legacy: dict | None = None) -> dict:
     """`{"<arm>@<model>": {"runs": [...], "mean", "min", "max"}, "n_questions": N, "repeats": R}`.
 
     Refuses (ValueError) a repeat with a missing, ungraded or unparsed run, and an (arm, model)
@@ -273,7 +305,8 @@ def make_baseline(repeats: list[list[dict]], qids: set[str]) -> dict:
     per = [_repeat_scores(r, qids) for r in repeats]
     keys = set().union(*per) if per else set()
     base: dict = {"n_questions": len(qids), "repeats": len(repeats),
-                  "snapshot": next(iter(snapshot_ids(repeats, qids)), LIVE)}
+                  "snapshot": next(iter(snapshot_ids(repeats, qids)), LIVE),
+                  "inputs": baseline_inputs([r for rep in repeats for r in rep if r["qid"] in qids], legacy)}
     for k in sorted(keys):
         runs = []
         for i, p in enumerate(per):

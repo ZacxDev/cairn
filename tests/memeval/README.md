@@ -85,7 +85,11 @@ store paths a wrapper script names). `report`, `gate` and `baseline` REFUSE to p
 inputs or snapshot differ. Two overrides, both printed in the output: `--pool-clients REASON` pools a difference in
 the client ALONE (clients known equivalent for the verbs the arms run), and `--legacy-inputs JSON` declares the
 inputs of records written before `inputs` existed (the Phase 3 baseline), which are otherwise refused beside
-recorded ones.
+recorded ones. `baseline` writes each arm's inputs into the spread file, and `gate --baseline` refuses a
+candidate answered with different ones (a spread file without them is never the same as anything). `run` resolves
+each client argv file to its final path ONCE and the shims exec that path, so a home-manager switch mid-run cannot
+change the client under a recorded identity; a private reader that names its own client (the L2 clamp) must take it
+as an argv element (`--client PATH`) to be pinned and hashed.
 
 | arm | reads | input (`run` option) |
 |---|---|---|

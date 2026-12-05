@@ -300,6 +300,10 @@ MISS_BETA = "subsystem-recall: status=search-no-match scope=(all scopes) query='
     ((MISS_BETA, HIT_ALPHA), False),        # instance order does not matter
     ((MISS_BETA, MISS_BETA), True),         # no instance hit: the miss message
     (("subsystem-recall: status=recalled scope=alpha\n- x\n", "subsystem-recall: status=scope-empty scope=b\n"), False),
+    # an instance the client could NOT read: a miss from the other one is not a confirmed miss (round 2, 🟢 1)
+    ((MISS_BETA, "🔴 cairn: PARTIAL — 1 of 2 instance(s) could not be read (alpha). Anything printed above is "
+                 "what the instances that ANSWERED hold\n"), False),
+    ((MISS_BETA, "subsystem-recall: status=search-unreadable scope=(all scopes) query='kelp'\n"), False),
 ])
 def test_the_miss_message_needs_every_instance_to_miss(parts, missed):
     out = RT.rewrite("".join(parts), frozenset())
@@ -695,11 +699,16 @@ def _write_rep(d: Path, arm: str, inputs, label="correct", snap="ea8991f781d1865
                                                         "grader": "llm:haiku|prompt=strict|thinking=512"}))
 
 
-def _base(tmp_path, arm: str) -> str:
-    """A recorded spread every candidate here sits inside, so `gate --baseline` can only refuse for pooling."""
+def _base(tmp_path, arm: str, *inputs: dict, recorded: bool = True) -> str:
+    """A recorded spread every candidate here sits inside, so `gate --baseline` can only refuse for pooling. Its
+    `inputs` are the given identities (each answered on the fixtures' snapshot); `recorded=False` writes a spread
+    file from before baselines recorded inputs."""
     b = tmp_path / "base.json"
-    b.write_text(json.dumps({"n_questions": 1, "repeats": 2, "snapshot": "ea8991f781d18652",
-                             f"{arm}@haiku": {"runs": [1, 1], "mean": 1, "min": 0, "max": 1}}))
+    body = {"n_questions": 1, "repeats": 2, "snapshot": "ea8991f781d18652",
+            f"{arm}@haiku": {"runs": [1, 1], "mean": 1, "min": 0, "max": 1}}
+    if recorded:
+        body["inputs"] = {arm: [dict(i, snapshot="ea8991f781d18652") for i in inputs]}
+    b.write_text(json.dumps(body))
     return str(b)
 
 
@@ -723,7 +732,7 @@ def test_report_and_gate_refuse_to_pool_one_arm_over_different_inputs(tmp_path, 
     err = capsys.readouterr().err
     assert "arm both-slim pools records whose inputs differ" in err and f"{axis}:" in err, err
     assert cli.main(["gate", "--questions", str(q), "--out", str(tmp_path / "o"), "--baseline",
-                     _base(tmp_path, "both-slim")]) == 2
+                     _base(tmp_path, "both-slim", a)]) == 2
     c = capsys.readouterr()
     assert "GATE: COULD NOT VOUCH" in c.out and "gate: refusing — arm both-slim pools" in c.err
     # a client override never pools a difference in what the arm IS
@@ -731,7 +740,7 @@ def test_report_and_gate_refuse_to_pool_one_arm_over_different_inputs(tmp_path, 
     _write_rep(tmp_path / "o" / "rep-2", "both-slim", a)        # the same inputs: pooled
     assert cli.main(["report", "--questions", str(q), "--out", str(tmp_path / "o")]) == 0
     assert cli.main(["gate", "--questions", str(q), "--out", str(tmp_path / "o"), "--baseline",
-                     _base(tmp_path, "both-slim")]) == 0
+                     _base(tmp_path, "both-slim", a)]) == 0
 
 
 def test_two_snapshots_under_one_arm_are_refused(tmp_path, capsys):
@@ -751,9 +760,10 @@ def test_a_client_difference_pools_only_with_a_stated_reason_and_the_output_says
     out = capsys.readouterr().out
     assert "arm both POOLED ACROSS cairn clients" in out and "stated reason: only `log query` differs" in out
     assert "x-cairn-go-015c977@1111111111111111" in out and "cairn-go-03827f8" in out
-    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both")]) == 2
+    ab = {"log_query": False, "cairn_client": CLIENT_A}
+    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both", ab)]) == 2
     assert "different cairn clients" in capsys.readouterr().err
-    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both"),
+    assert cli.main(["gate", "--questions", str(q), "--out", o, "--baseline", _base(tmp_path, "both", ab),
                      "--pool-clients", "only `log query` differs"]) == 0
     assert "stated reason" in capsys.readouterr().out
 
@@ -782,3 +792,82 @@ def test_legacy_records_pool_only_as_declared_and_an_unrecorded_client_needs_the
     assert cli.main(["report", "--questions", str(q), "--out", o, "--legacy-inputs", '{"log_query": true}',
                      "--pool-clients", "r"]) == 2
     assert cli.main(["baseline", "--questions", str(q), "--out", o, "--write", str(tmp_path / "b.json")]) == 2
+
+
+# ------------------------------------------------------------------ round 2: the baseline's inputs, the pinned clients
+
+def test_baseline_records_its_inputs_and_gate_refuses_a_candidate_answered_with_others(tmp_path, capsys):
+    q = _qfile(tmp_path)
+    for k in (1, 2):
+        _write_rep(tmp_path / "base" / f"rep-{k}", "both", {"log_query": True, "cairn_client": CLIENT_A})
+    b = tmp_path / "spread.json"
+    assert cli.main(["baseline", "--questions", str(q), "--out", str(tmp_path / "base"), "--write", str(b)]) == 0
+    assert json.loads(b.read_text())["inputs"] == {
+        "both": [{"log_query": True, "cairn_client": CLIENT_A, "snapshot": "ea8991f781d18652"}]}
+    capsys.readouterr()
+    # a `--no-query` candidate: its own repeats agree, so only the baseline's inputs can refuse it
+    for k in (1, 2):
+        _write_rep(tmp_path / "cand" / f"rep-{k}", "both", {"log_query": False, "cairn_client": CLIENT_A})
+    c = ["gate", "--questions", str(q), "--out", str(tmp_path / "cand"), "--baseline", str(b)]
+    assert cli.main(c) == 2
+    out = capsys.readouterr()
+    assert "GATE: COULD NOT VOUCH" in out.out and "log_query: false vs true" in out.err, out.err
+    assert cli.main(c + ["--pool-clients", "r"]) == 2, "a client override never pools what the arm IS"
+    for k in (1, 2):      # the same inputs as the baseline: gated
+        _write_rep(tmp_path / "cand" / f"rep-{k}", "both", {"log_query": True, "cairn_client": CLIENT_A})
+    assert cli.main(c) == 0
+    for k in (1, 2):      # only the client differs: pooled with the override, said in the output
+        _write_rep(tmp_path / "cand" / f"rep-{k}", "both", {"log_query": True, "cairn_client": CLIENT_B})
+    capsys.readouterr()
+    assert cli.main(c) == 2 and "different cairn clients" in capsys.readouterr().err
+    assert cli.main(c + ["--pool-clients", "known equivalent"]) == 0
+    assert "stated reason: known equivalent" in capsys.readouterr().out
+
+
+def test_a_spread_file_without_inputs_is_never_the_same_as_a_candidate(tmp_path, capsys):
+    """An absent field is "unrecorded", never SAME — even beside a candidate that recorded nothing either."""
+    q = _qfile(tmp_path)
+    old = _base(tmp_path, "both", recorded=False)
+    for inputs in ({"log_query": True}, None):
+        for k in (1, 2):
+            _write_rep(tmp_path / "cand" / f"rep-{k}", "both", inputs)
+        assert cli.main(["gate", "--questions", str(q), "--out", str(tmp_path / "cand"), "--baseline", old,
+                         "--pool-clients", "r"]) == 2
+        assert "spread_inputs: absent from the baseline file" in capsys.readouterr().err
+
+
+def test_run_pins_the_clients_to_their_resolved_paths_so_a_switch_mid_run_changes_nothing(tmp_path, monkeypatch):
+    """`~/.local/bin/cairn` is a symlink every home-manager switch re-points: the shim must exec the bytes the
+    record hashed. The L2 reader names its own client as an argv element, so that is pinned and hashed too."""
+    def exe(name, says):
+        f = tmp_path / name
+        f.write_text(f"#!/bin/sh\necho {says}\n")
+        f.chmod(0o755)
+        return f
+    old, new = exe("cairn-go-old", "OLD-CLIENT"), exe("cairn-go-new", "NEW-CLIENT")
+    link = tmp_path / "bin-link" / "cairn"
+    link.parent.mkdir()
+    link.symlink_to(old)
+    l2 = exe("query-client", "L2")
+    l2_link = tmp_path / "l2-link"
+    l2_link.symlink_to(l2)
+    clamp = exe("clamp.py", "x")
+    seen = {}
+
+    def fake(qs, arms, models, cfg, budget, conc=3):
+        b = A.make_shims(tmp_path / "shims", "l0", cfg.tools)
+        link.unlink()
+        link.symlink_to(new)                          # the switch lands mid-run
+        seen.update(tools=cfg.tools, inputs=cfg.arm_inputs, out=_sh(b, "cairn recall --scope s").stdout)
+        shutil.rmtree(cfg.scratch_root, ignore_errors=True)
+        return []
+    monkeypatch.setattr(RU, "run_all", fake)
+    assert cli.main(["run", "--questions", str(_qf(tmp_path)), "--out", str(tmp_path / "o"), "--arms", "l0",
+                     "--models", "haiku", "--cairn-cmd", str(link), "--repeats", "1",
+                     "--cairn-log-cmd", f"{sys.executable} {clamp} --client {l2_link}"]) == 0
+    assert seen["tools"].cairn == [str(old)] and "OLD-CLIENT" in seen["out"]
+    assert seen["tools"].cairn_log == [str(Path(sys.executable).resolve()), str(clamp), "--client", str(l2)]
+    sha = lambda f: hashlib.sha256(f.read_bytes()).hexdigest()[:16]  # noqa: E731
+    rec = seen["inputs"]["l0"]
+    assert rec["cairn_client"]["argv"] == [f"cairn-go-old@{sha(old)}"]
+    assert rec["cairn_log_client"]["argv"][1:] == [f"clamp.py@{sha(clamp)}", "--client", f"query-client@{sha(l2)}"]

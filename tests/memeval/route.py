@@ -34,11 +34,15 @@ TRAILER = re.compile(r"\[cairn: [^/\]\s]+/([A-Za-z0-9_-]+)\]")
 MISS = re.compile(r"\bstatus=(search-no-match|scope-absent|scope-empty)\b|is not in the routing table")
 #: The curated reads' "found something" statuses: any one of them in the output vetoes the miss message.
 HIT = re.compile(r"\bstatus=(search-hit|recalled)\b")
+#: An instance the client could NOT read: its own `PARTIAL` warning ("'no matches' above does not mean the query
+#: matches nothing"), or an `*-unreadable` status. Then a miss from the others is not a CONFIRMED miss (round 2, 🟢 1).
+UNREAD = re.compile(r"\bcairn: PARTIAL\b|\bstatus=[a-z-]*unreadable\b")
 
 
 def missed(text: str) -> bool:
-    """True when the curated read found NOTHING: a miss status and no hit status from any instance."""
-    return bool(MISS.search(text)) and not HIT.search(text)
+    """True when the curated read found NOTHING: a miss status, no hit status from any instance, and no instance
+    left unread."""
+    return bool(MISS.search(text)) and not HIT.search(text) and not UNREAD.search(text)
 
 
 def pointer(session: str) -> str:
