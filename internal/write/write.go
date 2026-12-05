@@ -147,6 +147,14 @@ func AppendBullet(path, text, actor, session, today string, interleave func()) (
 			return "duplicate", existing.Lines[0], EntryRevision(original), nil
 		}
 	}
+	// 🔴 THE PHASE 3a MARKER FREEZE, ON THE POD (round-1 audit Y2 on #338). After the
+	// duplicate check, so a retry of a bullet already on disk stays an idempotent
+	// `duplicate` that writes nothing; before the render, so a refused text is never
+	// spliced. `JudgeAppend` judges the text through `StoredBulletText`, the same
+	// normalisation `RenderBullet` applies on the next line.
+	if err := policyError(JudgeAppend(text), "no base: an append always adds one new bullet"); err != nil {
+		return "", "", "", err
+	}
 	rendered := RenderBullet(text, actor, session, today)
 	if interleave != nil {
 		// 🔴 THE INTERLEAVE POINT: after the read, before the write — which is
@@ -281,6 +289,13 @@ func ReplaceEntry(path string, data []byte, ifMatch []string, scope, filename st
 	if err := validateEntryBytes(data, scope, filename); err != nil {
 		return "", err
 	}
+	// 🔴 THE PHASE 3a MARKER FREEZE, JUDGED AGAINST `original`: the bytes read UNDER THE
+	// LOCK whose revision the `If-Match` just matched, so the base is exactly the version
+	// the caller claimed to be editing and no concurrent write can slip between the two.
+	// After the loader's check, so a body that fails both keeps the loader's sentence.
+	if err := policyError(JudgeEntry(original, data), "the stored entry at revision "+current); err != nil {
+		return "", err
+	}
 	if interleave != nil {
 		interleave()
 	}
@@ -317,6 +332,11 @@ func ReplaceEntry(path string, data []byte, ifMatch []string, scope, filename st
 // silently conjures.
 func CreateEntry(path string, data []byte, scope, filename string, interleave func()) (string, error) {
 	if err := validateEntryBytes(data, scope, filename); err != nil {
+		return "", err
+	}
+	// 🔴 THE PHASE 3a MARKER FREEZE: a create has no base, so every declared marker is added.
+	// Before the name is claimed, for the reason above.
+	if err := policyError(JudgeEntry(nil, data), "no base: a create has no prior bytes"); err != nil {
 		return "", err
 	}
 	if err := os.Mkdir(filepath.Dir(path), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
