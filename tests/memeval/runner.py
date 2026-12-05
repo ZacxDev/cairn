@@ -106,7 +106,7 @@ def run_all(questions: list[dict], arm_list: list[str], models: list[B.Model], c
         shutil.rmtree(cfg.scratch_root, ignore_errors=True)
         raise A.Refused(why)
     try:
-        A.check_tools(arm_list, cfg.tools, cfg.scratch_root)
+        A.check_tools(arm_list, cfg.tools, cfg.scratch_root, agent_path=B.SYSTEM_PATH)
     except A.Refused:
         shutil.rmtree(cfg.scratch_root, ignore_errors=True)
         raise

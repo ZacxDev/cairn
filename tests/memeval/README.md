@@ -130,7 +130,10 @@ Measure ONE question first (`run --only <id>`), read its spend, and project befo
 unknown (killed at its timeout) the most expensive KNOWN run cost in that directory — or, while
 none is known, `spend.UNKNOWN_RUN_CEILING` ($0.50) — never 0. `run` refuses to start unless every
 wrapped tool is an absolute executable outside the shim dirs: a bare `memlog` resolved back to
-its own shim and recursed without end.
+its own shim and recursed without end. It also refuses a `#!/usr/bin/env NAME` script whose NAME is not on
+the AGENT's PATH (shim dir + system dirs): such a reader failed every call with "No such file or
+directory" while the runs still recorded rc 0. Put the interpreter's absolute path in front
+(`--cairn-log-cmd "/abs/python3 clamp.py"`).
 
 ### What "pass" means — two gates, one per phase
 

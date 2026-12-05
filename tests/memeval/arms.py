@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -206,7 +207,21 @@ def _case_patterns(words: list[tuple[str, ...]]) -> str:
     return "|".join(pats)
 
 
-def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path) -> None:
+def _env_shebang(exe: Path) -> str | None:
+    """The interpreter NAME of a `#!/usr/bin/env NAME` script, else None."""
+    try:
+        with open(exe, "rb") as f:
+            first = f.readline(256)
+    except OSError:
+        return None
+    parts = first[2:].decode(errors="replace").split() if first.startswith(b"#!") else []
+    if len(parts) >= 2 and Path(parts[0]).name == "env":
+        rest = [x for x in parts[1:] if not x.startswith("-")]
+        return rest[0] if rest else None
+    return None
+
+
+def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path, agent_path: str | None = None) -> None:
     """Refuse (`Refused`) unless every tool the requested arms wrap resolves to an ABSOLUTE,
     executable file OUTSIDE `shim_root`.
 
@@ -234,6 +249,14 @@ def check_tools(arm_list: list[str], tc: ToolCommands, shim_root: Path) -> None:
             raise Refused(f"refusing: the `{name}` tool {exe!r} is not an executable file")
         if real == root or root in real.parents:
             raise Refused(f"refusing: the `{name}` tool {exe!r} is inside the shim dir {root}")
+        # 🔴 A `#!/usr/bin/env NAME` SCRIPT RESOLVES NAME ON THE AGENT'S PATH (shim dir + system
+        # dirs), NOT THIS SHELL'S. Measured: a reader script whose interpreter was not there failed
+        # EVERY call with "env: 'python3': No such file or directory" — and the runs still recorded
+        # rc 0, because the model answered anyway. Pass the interpreter's absolute path first.
+        interp = _env_shebang(real) if agent_path is not None else None
+        if interp and not shutil.which(interp, path=agent_path):
+            raise Refused(f"refusing: the `{name}` tool {exe!r} runs `#!/usr/bin/env {interp}`, and `{interp}` is "
+                          f"not on the agent's PATH ({agent_path}) — prefix the interpreter's absolute path")
 
 
 def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:

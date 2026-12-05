@@ -364,3 +364,42 @@ def test_the_report_breaks_results_down_by_stratum_when_the_set_has_them():
     assert out.startswith("corpus: snapshot aaaa")
     del qs["q0"]["stratum"], qs["q1"]["stratum"], qs["q2"]["stratum"], qs["q3"]["stratum"]
     assert "Stratum x arm" not in R.render(recs, qs, per_question=False)
+
+
+# ------------------------------------------------------------------ a reader the agent cannot run
+
+def _script(tmp_path, name, shebang):
+    f = tmp_path / name
+    f.write_text(f"{shebang}\nprint('hi')\n")
+    f.chmod(0o755)
+    return str(f)
+
+
+def test_a_reader_whose_env_shebang_the_AGENT_PATH_cannot_resolve_is_refused_before_any_run(tmp_path, capsys,
+                                                                                          monkeypatch):
+    """`run` refuses a wrapped tool that would fail EVERY call on the agent's PATH (measured: a clamp
+    script with `#!/usr/bin/env python3` answered "No such file or directory" to all 11 l2 calls of a
+    smoke run, which still recorded rc 0)."""
+    monkeypatch.setattr(B, "run_claude", lambda *a, **k: pytest.fail("a model run started"))
+    bad = _script(tmp_path, "clamp.py", "#!/usr/bin/env memeval-no-such-interpreter")
+    assert cli.main(["run", "--questions", str(_qf(tmp_path)), "--out", str(tmp_path / "o"), "--arms", "l2",
+                     "--models", "haiku", "--cairn-cmd", _tool(tmp_path), "--cairn-log-cmd", bad, "--repeats", "1"]) == 2
+    err = capsys.readouterr().err
+    assert "memeval-no-such-interpreter` is not on the agent's PATH" in err
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_binary_has_no_shebang_to_resolve():
+    sh = os.path.realpath("/bin/sh")
+    assert A._env_shebang(Path(sh)) is None
+    A.check_tools(["l2"], A.ToolCommands(cairn=[sh]), Path("/nonexistent-shim-root"), agent_path="/nonexistent")
+
+
+def test_the_shebang_check_resolves_on_the_agent_path_not_this_shell(tmp_path):
+    s = _script(tmp_path, "r.sh", "#!/usr/bin/env -S sh -e")
+    A.check_tools(["l2"], A.ToolCommands(cairn=[s]), tmp_path / "shims", agent_path=B.SYSTEM_PATH)   # sh is there
+    with pytest.raises(A.Refused, match="not on the agent's PATH"):
+        A.check_tools(["l2"], A.ToolCommands(cairn=[s]), tmp_path / "shims", agent_path=str(tmp_path / "empty"))
+    # with an absolute interpreter in FRONT, argv[0] is the interpreter and the script is not inspected
+    py = _script(tmp_path, "c.py", "#!/usr/bin/env memeval-no-such-interpreter")
+    A.check_tools(["l2"], A.ToolCommands(cairn=[sys.executable, py]), tmp_path / "shims", agent_path=B.SYSTEM_PATH)
