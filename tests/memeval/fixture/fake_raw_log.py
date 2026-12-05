@@ -106,8 +106,9 @@ def main(argv=None) -> int:
     r.add_argument("--to", type=int)
     r.add_argument("--around", type=int)
     r.add_argument("--context", type=int, default=3)
-    if a.flavor == "memlog":
-        sub.add_parser("query").add_argument("sql")
+    q = sub.add_parser("query")
+    q.add_argument("sql")
+    q.add_argument("--limit", type=int)
     b = p.parse_args(rest)
     evs = load(a.transcripts)
     if b.verb == "list":
@@ -117,7 +118,7 @@ def main(argv=None) -> int:
     elif b.verb == "read":
         return cmd_read(evs, b)
     else:
-        print("memlog query: not available in the synthetic world", file=sys.stderr)
+        print(f"{p.prog} query: not available in the synthetic world", file=sys.stderr)
         return 2
     return 0
 

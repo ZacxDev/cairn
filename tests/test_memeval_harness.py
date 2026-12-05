@@ -61,7 +61,8 @@ def test_tool_allowlists_per_arm_are_exactly_these():
     assert _flag(B.claude_argv(["claude"], "none", "m", "q", "SP"), "--tools") == ""
     assert "--allowedTools" not in B.claude_argv(["claude"], "none", "m", "q", "SP")
     assert B.allowed_tools("l0") == ["Bash(cairn recall:*)", "Bash(cairn search:*)", "Bash(cairn ls-entries:*)"]
-    assert B.allowed_tools("l2") == ["Bash(cairn log list:*)", "Bash(cairn log search:*)", "Bash(cairn log read:*)"]
+    assert B.allowed_tools("l2") == ["Bash(cairn log list:*)", "Bash(cairn log search:*)", "Bash(cairn log read:*)",
+                                     "Bash(cairn log query:*)"]
     assert B.allowed_tools("both") == B.allowed_tools("l0") + B.allowed_tools("l2")
     assert B.allowed_tools("memlog") == ["Bash(memlog list:*)", "Bash(memlog search:*)",
                                          "Bash(memlog read:*)", "Bash(memlog query:*)"]
@@ -178,7 +179,7 @@ def test_the_opencode_config_denies_everything_then_allows_only_the_arms_verbs(t
     perms = cfg["agents"]["evalarm"]["permissions"]
     assert perms == [{"action": "*", "resource": "*", "effect": "deny"}] + [
         {"action": "shell", "resource": r, "effect": "allow"}
-        for r in ("cairn log list*", "cairn log search*", "cairn log read*")]
+        for r in ("cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*")]
     assert cfg["agents"]["evalarm"]["steps"] == 25
     none_base, _ = _sandbox(tmp_path, "none")
     cfg = json.loads((none_base / "home/.config/opencode/opencode.json").read_text())
@@ -191,9 +192,9 @@ def test_the_opencode_allowlist_per_arm_is_exactly_these():
     (measured: the l0-widened-to-both mutant survived the world suite)."""
     assert {a: B.shell_allow(a) for a in A.ARMS} == {
         "l0": ["cairn recall*", "cairn search*", "cairn ls-entries*"],
-        "l2": ["cairn log list*", "cairn log search*", "cairn log read*"],
+        "l2": ["cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*"],
         "both": ["cairn recall*", "cairn search*", "cairn ls-entries*",
-                 "cairn log list*", "cairn log search*", "cairn log read*"],
+                 "cairn log list*", "cairn log search*", "cairn log read*", "cairn log query*"],
         "memlog": ["memlog list*", "memlog search*", "memlog read*", "memlog query*"],
         "none": [],
     }
@@ -266,9 +267,10 @@ def test_each_arm_gets_a_wrapper_for_exactly_its_own_tools(tmp_path):
 @pytest.mark.parametrize("arm,allowed,refused", [
     ("l0", ["cairn search x", "cairn recall --scope s", "cairn ls-entries"],
      ["cairn log search x", "cairn sync", "cairn put x", "cairn searchx"]),
-    ("l2", ["cairn log search x", "cairn log list", "cairn log read S --from 1"],
-     ["cairn search x", "cairn log query x", "cairn log", "cairn recall --scope s"]),
-    ("both", ["cairn search x", "cairn log read S --around 3"], ["cairn sync", "cairn log delete S"]),
+    ("l2", ["cairn log search x", "cairn log list", "cairn log read S --from 1", "cairn log query \"SELECT 1\""],
+     ["cairn search x", "cairn log queryx", "cairn log", "cairn recall --scope s"]),
+    ("both", ["cairn search x", "cairn log read S --around 3", "cairn log query \"SELECT 1\""],
+     ["cairn sync", "cairn log delete S"]),
     ("memlog", ["memlog search x", "memlog query \"SELECT 1\""], ["memlog index", "memlog"]),
 ])
 def test_the_shim_wall_admits_the_arms_verbs_and_refuses_the_rest(tmp_path, arm, allowed, refused):
