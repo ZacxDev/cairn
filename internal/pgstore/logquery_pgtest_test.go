@@ -1348,8 +1348,21 @@ func (r *sqlRig) markFullTextMatchLeakproof() {
 // fullTextProbe is the STACK-DEPTH ORACLE (#337 audit round 0): `TS_execute` short-circuits `&`, so it
 // descends into the deep phrase chain on the right — and, deep enough, raises 54001 — only on a row whose
 // vector holds `word`.
+//
+// 🔴 THE tsquery IS A SCALAR SUBQUERY, NOT AN EXPRESSION THE PLANNER CAN FOLD — and that is what makes the
+// oracle observable on every server. Written inline, the cast folds to a Const, and `@@`'s selectivity
+// estimator (`tsmatchsel` → `tsquery_opr_selec_no_stats`, which runs with NO statistics too) walks the same
+// deep chain RECURSIVELY at plan time, for every word. Its threshold is then a SECOND stack-depth failure
+// shared by OWN and ABSENT alike, and the oracle exists only in the gap between the executor's threshold and
+// the estimator's. MEASURED, max_stack_depth 2MB both: nixpkgs PostgreSQL 18.6 (glibc) gave a ~400-level
+// gap (OWN fails from ~13,058, everything from ~13,458); `postgres:18.6-alpine` (musl, CI's server) gave
+// NONE — EXPLAIN alone fails from 14,510, the executor from 14,529 — so CI's pgtest refused to vouch.
+// Raising max_stack_depth for the role cannot fix that: it scales both thresholds, not their order. Behind
+// a subquery the tsquery is an InitPlan Param, the estimator returns its default without walking it, and the
+// only recursion left that depends on the depth is the executor's — so ABSENT answers at every depth the
+// parser accepts (measured on the alpine image: past 200,000) while OWN fails from the executor's threshold.
 func fullTextProbe(word string, depth int) string {
-	return fmt.Sprintf(`SELECT count(*) FROM log_units WHERE tsv_en @@ ('%s & zz' || repeat(' <-> zz', %d))::tsquery`, word, depth)
+	return fmt.Sprintf(`SELECT count(*) FROM log_units WHERE tsv_en @@ (SELECT ('%s & zz' || repeat(' <-> zz', %d))::tsquery)`, word, depth)
 }
 
 // probeOutcome is an answer or its error, as one comparable string.
@@ -1370,8 +1383,9 @@ const (
 )
 
 // oracleDepths are the depths at which the oracle WORKS on this server, found rather than assumed — the
-// threshold is a function of the server's stack (measured on PostgreSQL 18.6 here: OWN starts failing at
-// 13,500, ABSENT at 14,500; the audit measured 15,000–19,000 on another build). At each returned depth a
+// threshold is a function of the server's build and stack (the OWN probe starts failing around 13,000 on
+// nixpkgs PostgreSQL 18.6 and 14,529 on `postgres:18.6-alpine`; the audit measured 15,000–19,000 on another
+// build; [fullTextProbe] says why ABSENT no longer fails near it). At each returned depth a
 // probe for the querier's OWN word fails with 54001 while a probe for an ABSENT word answers: so the
 // oracle is live there, and any difference between OTHER and ABSENT is a fact about another owner's rows.
 // No such depth is a refusal to vouch, never a pass.
