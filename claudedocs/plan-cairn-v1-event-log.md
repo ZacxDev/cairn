@@ -506,7 +506,7 @@ over the role as the operator mode provisions it, and reached by a weakened one 
 service-login-plus-`SET ROLE`). Each of the layers a row names refuses it alone (67 single-layer refusals). `LOCK`
 is NOT refused by `READ ONLY` alone, and `NOTIFY` not by the role.
 
-**Exit criterion, eval half (R9) — measured 2026-12-04: `query` added no measurable lift.** The `l2` and `both`
+**Exit criterion, eval half (R9) — measured: `query` added no measurable lift.** The `l2` and `both`
 arms now offer `cairn log query` (verb table and tool text in `tests/memeval/arms.py`: the two views and their
 columns, the 5 s timeout, read-only over the caller's own sessions, not repo-scoped). Everything else was held to
 the 2026-12-03 re-run of §6.1's setup (3 repeats, `gate --compare` PASS): the same private 16-question set, prompt
@@ -540,7 +540,7 @@ identical hit lines — and drops the new stderr coverage line. `query` goes thr
 SQL runs under CTEs named `log_sessions`/`log_units` that keep only pre-cutoff rows (`first_at` before it, with
 `last_at` capped; `at` before it), and a schema-qualified view or any `transcript_*` relation is refused.
 Controls: a post-cutoff-only phrase found 15 times directly and 0 through the clamp; pre-cutoff counts identical
-both ways (787,802 units since 2026-11-20; 3,396 sessions). Not held: the curated store the `l0` arm reads
+both ways (787,802 units; 3,396 sessions). Not held: the curated store the `l0` arm reads
 offline (the host's cache, not pinned) and the day.
 
 **Open from the #328 sandbox audit:** finding 🟢 7, recorded as open by the coordinator. Its text was not in this
