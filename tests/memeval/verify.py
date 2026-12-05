@@ -1,7 +1,8 @@
 """Mechanical checks on a question set, run before any model sees it.
 
 For every question:
-  * schema: the required fields are present and `category` is one of the four;
+  * schema: the required fields are present and `category` is one of the four; an optional
+    `stratum` is one of `STRATA` and agrees with the measured `answer_in_cairn` and provenance;
   * secrets: no field matches a token / key / password / email pattern;
   * answer_in_cairn: MEASURED, never hand-set — true iff EVERY string in `cairn_tokens`
     occurs (case-insensitive) in ONE entry under the given cache root(s). Per-entry
@@ -20,6 +21,16 @@ import sqlite3
 from pathlib import Path
 
 CATEGORIES = frozenset({"cairn_fact", "episodic", "supersession", "cross_session"})
+#: The Phase 3 strata (design `plan-cairn-v1-phase3-slim-curated.md` §6.2 item 5), in report order.
+#: OPTIONAL per question; when present it is checked against what was MEASURED:
+#:   l0-unique  the answer is in the curated store (and, by the author's search, not in the raw log)
+#:   l0-trap    a curated entry on the topic exists (`cairn_tokens` match it) but omits or contradicts
+#:              a key specific only the raw log holds — the entry LOOKS complete and misleads
+#:   l0-absent  the answer is only in the raw log: `cairn_tokens` must NOT co-occur in one entry
+#:   both       answerable from either layer
+STRATA = ("l0-unique", "l0-trap", "l0-absent", "both")
+#: stratum -> the `answer_in_cairn` it requires (measured from `cairn_tokens`)
+STRATUM_IN_CAIRN = {"l0-unique": True, "l0-trap": True, "l0-absent": False, "both": True}
 REQUIRED = frozenset({"id", "category", "question", "gold", "stale_answer", "wrong_answer",
                       "cairn_tokens", "provenance", "answer_in_cairn"})
 SECRET_PATTERNS = [
@@ -93,11 +104,23 @@ def check(questions: list[dict], corpus, *, transcripts: Path | None = None, db:
                     prov.append(None)   # no session source given: unchecked, never "ok"
             else:
                 prov.append(p["quote"].lower() in entries.get(p["cairn"], "").lower())
+        schema = sorted(REQUIRED - set(q)) or ([] if q.get("category") in CATEGORIES
+                                               else [f"category={q.get('category')!r}"])
+        measured = in_cairn(q.get("cairn_tokens", []), corpus)
+        stratum = q.get("stratum")
+        if stratum is not None and stratum not in STRATA:
+            schema.append(f"stratum={stratum!r}")
+        elif stratum is not None and STRATUM_IN_CAIRN[stratum] != measured:
+            schema.append(f"stratum={stratum} needs answer_in_cairn={STRATUM_IN_CAIRN[stratum]}, measured {measured}")
+        elif stratum in ("l0-trap", "l0-absent") and not any("session" in p for p in q.get("provenance", [])):
+            schema.append(f"stratum={stratum} needs a session provenance (the raw log holds the answer)")
+        elif stratum == "l0-unique" and not any("cairn" in p for p in q.get("provenance", [])):
+            schema.append("stratum=l0-unique needs a cairn provenance")
         rows.append({"id": q.get("id"),
-                     "schema": sorted(REQUIRED - set(q)) or ([] if q.get("category") in CATEGORIES
-                                                             else [f"category={q.get('category')!r}"]),
+                     "schema": schema,
                      "provenance_ok": prov,
-                     "answer_in_cairn": in_cairn(q.get("cairn_tokens", []), corpus),
+                     "answer_in_cairn": measured,
+                     "stratum": stratum,
                      "declared_in_cairn": q.get("answer_in_cairn"),
                      "secrets": secrets_in(q)})
     return rows

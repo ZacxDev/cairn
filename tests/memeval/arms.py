@@ -159,6 +159,12 @@ class ToolCommands:
     clean_env: bool = False
     #: run the wrapped tool from this directory instead of the agent's scratch cwd
     cwd: str | None = None
+    #: a FROZEN curated cache (snapshot.l0_copy): the curated verbs get `--cache <this>` beside
+    #: `--no-sync`, so the l0 surface reads the pinned copy and never the host's live cache
+    l0_cache: str | None = None
+    #: applied on top of `env` for the `log` verbs ONLY (the frozen L2 server's client config):
+    #: the curated verbs never see the L2 credential
+    log_env: dict[str, str] = field(default_factory=dict)
 
 
 #: Never handed to a wrapped tool: with a session id in its environment a cairn client
@@ -166,14 +172,14 @@ class ToolCommands:
 SESSION_ENV = ("CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID")
 
 
-def _env_prefix(tc: ToolCommands) -> str:
+def _env_prefix(tc: ToolCommands, extra: dict[str, str] | None = None) -> str:
     parts = ["env"]
     if tc.clean_env:
         parts.append("-i")
     else:
         for n in SESSION_ENV:
             parts += ["-u", n]
-    parts += [f"{k}={v}" for k, v in sorted(tc.env.items())]
+    parts += [f"{k}={v}" for k, v in sorted({**tc.env, **(extra or {})}.items())]
     cd = f"cd {shlex.quote(tc.cwd)} && " if tc.cwd else ""
     return cd + " ".join(shlex.quote(p) for p in parts)
 
@@ -245,11 +251,20 @@ def make_shims(bin_dir: Path, arm: str, tc: ToolCommands) -> Path:
             if log:
                 # `$1` is `log`; the l2 binary is handed `log <verb> …` unchanged.
                 log_cmd = tc.cairn_log if tc.cairn_log is not None else tc.cairn
-                branches.append(f"  log) {envp} {shlex.join(log_cmd)} \"$@\" 2>&1 | head -c {OUTPUT_CAP};;")
+                branches.append(f"  log) {_env_prefix(tc, tc.log_env)} {shlex.join(log_cmd)} \"$@\" 2>&1 "
+                                f"| head -c {OUTPUT_CAP};;")
             if l0:
-                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb.
-                branches.append(f"  *) v=\"$1\"; shift; {envp} {shlex.join(tc.cairn)} \"$v\" --no-sync \"$@\" "
-                                f"2>&1 | head -c {OUTPUT_CAP};;")
+                # the curated reads stay OFFLINE: `--no-sync` is forced after the verb, and with a
+                # frozen snapshot `--cache <copy>` too. 🔴 A MODEL-SUPPLIED `--cache` IS REFUSED
+                # HERE: the client takes the LAST `--cache` it sees, so passing one through would
+                # let the model re-point the arm at the host's live cache.
+                cache, guard = "", ""
+                if tc.l0_cache:
+                    cache = f"--cache {shlex.quote(tc.l0_cache)} "
+                    guard = ("for a in \"$@\"; do case \"$a\" in --cache|--cache=*) "
+                             "echo 'cairn: --cache is fixed by the eval' >&2; exit 2;; esac; done; ")
+                branches.append(f"  *) {guard}v=\"$1\"; shift; {envp} {shlex.join(tc.cairn)} \"$v\" --no-sync "
+                                f"{cache}\"$@\" 2>&1 | head -c {OUTPUT_CAP};;")
             invoke = "case \"$1\" in\n" + "\n".join(branches) + "\nesac"
             text = (
                 "#!/usr/bin/env bash\n"
