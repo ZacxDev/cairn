@@ -559,6 +559,12 @@ host and can be re-shipped. Per root, in this ORDER — each step assumes the on
    holds an entry the transcript store does not own`, `archive.ErrForeignEntry`), so a
    `journal.bak` left beside the journal turns the restart this step asks for into an outage —
    measured, not inferred.
+   ⚠ **An off-site backup of the transcript directory will refuse the edited journal** if, like the
+   reference deployment's, it only ever uploads a journal that EXTENDS the copy it already holds —
+   removing lines makes it stop extending, so every run refuses until you run ONE deliberate
+   rebase. See your deployment's backup docs (the reference deployment's restore runbook,
+   "After editing the store's journal": one backup run with
+   `TX_JOURNAL_REBASE_SHA256=<sha256 of the edited journal>`).
 2. **Host:** stop the capture timer (`systemctl --user stop cairn-capture.timer`) and confirm no pass
    holds the run lock (`<state>.lock`; `--clear-held` answers "another run holds the lock" while one
    does).
