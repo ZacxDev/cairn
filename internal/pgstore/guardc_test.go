@@ -155,8 +155,18 @@ var pgstoreLedger = map[string]string{
 	"LogQueryDSNCredentials":    "func(string) (string, string, error)",
 	"ErrLogQueryCredentials":    `var = errors.New("pgstore: the query-role connection string names no user or no password")`,
 	"LogQueryStatementTimeout":  "const",
-	"LogSessionsView":           "const",
-	"LogUnitsView":              "const",
+	"LogQueryScanCostLimit":     "const",
+	// #337 audit round 2: the single-owner precondition checked on the data. An error and a sentinel; no value.
+	"RefuseOtherTranscriptOwners": "func(context.Context, *sql.DB, string) error",
+	"ErrOtherOwnersIndexed":       `var = errors.New("transcript_sessions holds owner(s) other than the provisioned one")`,
+	// The EXPLAIN pre-flight's view of one plan node (unexported type, exported for `encoding/json`): a
+	// plan's shape and cost, never a row's content.
+	"planNode.NodeType":     "string",
+	"planNode.RelationName": "string",
+	"planNode.TotalCost":    "float64",
+	"planNode.Plans":        "[]planNode",
+	"LogSessionsView":       "const",
+	"LogUnitsView":          "const",
 	// The batch's `jsonb` row: exported FIELDS of an unexported type (they are `encoding/json`'s).
 	"unitRow.At":     "*time.Time",
 	"unitRow.Bytes":  "int",

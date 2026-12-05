@@ -286,11 +286,83 @@ the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healin
   repairs it. A real streaming hot standby was measured by hand (the PR) — the tier has none, so its standby cases
   are the identity pair and a read-only session.
 - ⚠ **What it does not claim.** Memory (above). The role reads the catalogs PUBLIC reads (names, definitions — the
-  owner literal included — settings, `pg_class.reltuples`). It can call the volatile catalog functions not
-  revoked (`pg_sleep`; the timeout bounds it). Text matching through a view scans. The deny list's SPI entries are
+  owner literal included — settings, `pg_class.reltuples`). It cannot read `pg_stats` or `pg_statistic` for the
+  base tables, **but the EXPLAIN pre-flight hands those statistics back one bit per statement**: its
+  refuse/admit decision is a function of `transcript_units`' whole-table planner statistics, because a
+  leakproof comparison on a view column (`text = '…'`, `class = '…'`, a `text` range) is pushed below the
+  barrier and estimated from them. Measured in #337's audit: a string only another owner's units hold is
+  admitted, an absent one refused, both answering zero rows. This is accepted **only because every row the
+  statistics describe is the caller's own, and that is enforced, not assumed**:
+  - the route exists only on a single-user instance. **Two gates** hold that, and re-opening the decision
+    means changing both: `logQuerySetup` in `cmd/cairn-ui/logquery.go` (no gate is built) and
+    `clientapi.Handler.gated` → `Store.QueryEnabled` (`internal/clientapi/clientapi.go`; the route stays
+    unregistered). Pinned by `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`;
+  - single-user is a flag, not the data — a `-worker-owner` change or a Backfill of an earlier owner's archive
+    indexes another owner's sessions. So `logQueryCheck` (→ `pgstore.RefuseOtherTranscriptOwners`) keeps the
+    route **DISABLED** (503, reason "transcript_sessions holds owner(s) other than the provisioned one") while
+    any session's owner differs from the provisioned one, re-checked on every open and periodic re-check, so it
+    comes back once they are gone. Pinned by `TestAnotherOwnersIndexedSessionDisablesTheSQLRoute`.
+
+  If the route is ever enabled on a multi-user instance this decision must be re-opened (drop the pre-flight, or
+  per-owner tables/partitions). It can
+  call the volatile catalog functions not
+  revoked (`pg_sleep`; the timeout bounds it). `LIKE`/`ILIKE`/`~` and `to_tsvector(text)` through a view scan (no
+  index serves them). The deny list's SPI entries are
   the known ones, not a proven-complete set. The PUBLIC revokes reach every non-superuser role but the main one;
   the reversal recipe is on `pgstore.ProvisionLogQueryRole`. Migrations that touch the `transcript_*` columns
   must drop the views first (`pgstore/migrate.go`).
+
+### The EXPLAIN pre-flight, and full-text on the GIN index
+
+An eval of the verb measured 28 of 123 calls ending at the 5 s timeout, almost all `LIKE`/`ILIKE` over
+`log_units.text` with no time or session bound. Tool text already named the remedies and was ignored, so the
+refusal moved into the error path.
+
+- **The pre-flight** (`pgstore.LogQuerier.Query`, `tooBroad`). Before running a statement, the executor runs
+  `EXPLAIN (FORMAT JSON)` on the EXACT row statement it would run, in the same READ ONLY transaction, as the same
+  role, under the same timeout. The statement is REFUSED, never run, when both of these hold:
+  - some plan node is a `Seq Scan` of `transcript_units` whose own cost exceeds `pgstore.LogQueryScanCostLimit`
+    (50,000), so the table is large and the plan reads all of it;
+  - the plan's ROOT cost exceeds the limit too, so the planner does not expect the read to stop early.
+
+  The refusal is a 400 whose `error` is `query-too-broad` (not `bad-request`), with a fixed `detail` that names
+  the remedies. The client prints that detail verbatim and exits **12**. The constant's measurements are on its
+  declaration.
+- 🔴 **Why the root clause** (measured, the rule's first draft refused on the scan alone). The executor wraps
+  every statement in `LIMIT <rows+1>`. Under that LIMIT, the planner chooses a sequential scan for a common
+  word, because it expects to fill the limit early, and such a statement answers at the row cap in
+  milliseconds. A scan-only rule refused it anyway.
+- 🔴 **Full-text through the barrier does NOT use the GIN index, and `@@` must stay NOT LEAKPROOF.** Postgres
+  ships `ts_match_vq`/`ts_match_qv` NOT leakproof, so a caller's `tsv_en @@ …` stays above the security barrier
+  (`Subquery Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on transcript_units`, PostgreSQL
+  18.6). #337's first revision marked both LEAKPROOF to reach the index; audit round 0 measured that as an
+  ERROR ORACLE and it was removed. `TS_execute` short-circuits `&`, so `('<word> & zz' || repeat(' <-> zz',
+  N))::tsquery` hits `check_stack_depth` (54001) only on rows holding `<word>` — pushed below the barrier, on
+  ANOTHER owner's rows. Provisioning now sets both NOT LEAKPROOF on every run (`pgstore.logQueryNotLeakproofFunctions`),
+  clearing a mark an earlier run left. `TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord` pins the
+  oracle closed, with an in-test control that re-applies the mark and watches it open.
+- **Measured** on a 1,000,000-unit synthetic fixture (152,239 pages), through the production executor at the
+  production limit:
+  - REFUSED in 3–10 ms: unbounded `ILIKE` (a rare word, a common word, and with `ORDER BY … LIMIT`), `~`,
+    `count(*)` over `ILIKE`, `to_tsvector(text) @@`, and `count(*)` over a `tsv_en @@` word in most units;
+  - ANSWERED: rows of a common word (59 ms, a scan stopped early), a 7-day `at` range with `ILIKE` (480 ms), a
+    session with `ILIKE` (75 ms), and every `log_sessions` shape.
+
+  ⚠ Those timings were taken with `@@` marked LEAKPROOF (since removed). Without the mark an unbounded
+  `tsv_en @@` on a rare word scans like `ILIKE` does, and the pre-flight refuses it; the tier pins that.
+
+  The Postgres tier pins the split on a 99,000-unit table with the limit lowered
+  (`TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes`).
+- **Before → after**, the same fixture through the base executor (no pre-flight) and this one:
+  - `count(*)` over `ILIKE` and over `to_tsvector(text) @@`: a 5 s timeout → refused in ~4 ms.
+- ⚠ **What it refuses that used to answer — a measured cost, accepted by design.** Rows of an unbounded
+  `ILIKE` whose matches fill the row cap early used to answer quickly: 43 ms for a word in 0.45% of units, 8 ms
+  for one in ~2%. Both are now refused. The planner gives every `'%…%'` the same low estimate, so the plan cannot
+  tell them from a rare match that reads the whole table, which is what timed out in the eval. The remedies
+  still answer: an `at` or `session` bound, and `cairn log search` for a word across the whole archive.
+- ⚠ **What it does not see.** It cannot catch a scan the planner wrongly expects to stop early. It also cannot
+  catch an index scan repeated per session, which reads every unit with no `Seq Scan` node. Below the limit
+  nothing is refused. The statement timeout still bounds what the pre-flight misses.
 
 ## Shapes deliberately NOT declared
 

@@ -212,6 +212,12 @@ const (
 	LogQueryMaxRows     = 1000
 )
 
+// ErrorQueryTooBroad is the `error` of the query route's 400 for a statement REFUSED BEFORE IT RAN by the
+// EXPLAIN pre-flight (`internal/pgstore`'s [LogQueryScanCostLimit] rule): its plan sequentially scans the
+// units table past the limit. Every other 400 says `bad-request`; the client tells the two apart by this
+// value alone, and exits with a code of its own for it. The body's `detail` is the remedy, verbatim.
+const ErrorQueryTooBroad = "query-too-broad"
+
 // LogQuerySchema is the version of [LogQueryBody]. A consumer branches on it; a change to the body's
 // shape that an old consumer would misread is a new number.
 const LogQuerySchema = 1

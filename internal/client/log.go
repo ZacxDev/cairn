@@ -59,11 +59,12 @@ import (
 // line); a listener older than that answers 405, which is 3. A hit or row outside the scope anyway is
 // refused unprinted (5).
 //
-// Exits — `transcript`'s, no new code: 0 served (an empty answer included); 2 usage, and the
+// Exits — `transcript`'s: 0 served (an empty answer included); 2 usage, and the
 // listener's 400; 3 nothing was read — unreachable, unconfigured, the credential refused, the one
 // `not-found` (a session this credential cannot read, or none such: ONE answer), an instance that
 // does not serve search, or one too old for the repo filter (405); 5 any other answer, a hit or row
-// outside the repo filter included; 11 unrouted.
+// outside the repo filter included; 11 unrouted. ONE code is `query`'s own: 12, a statement the
+// listener's EXPLAIN pre-flight refused before running it (`logquery.go`).
 
 // logActions is the closed action set.
 var logActions = []string{"list", "search", "read", "query"}

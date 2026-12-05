@@ -89,9 +89,13 @@ type QueryAnswer struct {
 // QueryRefusal is a statement the database or the executor refused: a 400 carrying the SQLSTATE and
 // the message, never a 500. The message is about the CALLER'S statement over rows it may read (the
 // views are security barriers, so no expression of the caller's is evaluated on a row it cannot see).
+//
+// Kind, when set, is the 400 body's `error` in place of `bad-request` — [transcriptwire.ErrorQueryTooBroad]
+// for the EXPLAIN pre-flight's refusal, which never ran the statement and carries no SQLSTATE.
 type QueryRefusal struct {
 	Code    string
 	Message string
+	Kind    string
 }
 
 func (e *QueryRefusal) Error() string {
@@ -126,6 +130,10 @@ func (s *Store) WithQuerier(q Querier) *Store {
 // QueryEnabled is THE GATE for the SQL route: [Store.LogEnabled] — an archive, an index and the
 // SINGLE-USER policy — AND a query role. `internal/clientapi` asks it before dispatching, and
 // [Store.AnswerQuery] asks it again.
+//
+// ⚠ ONE OF TWO: `cmd/cairn-ui`'s `logQuerySetup` builds no query role off a single-user instance either,
+// and its `logQueryCheck` disables the route while the index holds another owner's session. Re-opening
+// the single-user decision (operator decision Q2) means changing BOTH gates.
 func (s *Store) QueryEnabled() bool {
 	return s.LogEnabled() && s.querier != nil
 }
@@ -178,7 +186,11 @@ func (s *Store) AnswerQuery(ctx context.Context, viewer Viewer, q url.Values) (i
 		return http.StatusServiceUnavailable, append(marshal(map[string]string{"error": ErrorSQLUnavailable,
 			"reason": unavailable.Reason}), '\n'), nil
 	case errors.As(err, &refused):
-		return http.StatusBadRequest, append(marshal(map[string]string{"error": "bad-request",
+		kind := "bad-request"
+		if refused.Kind != "" {
+			kind = refused.Kind
+		}
+		return http.StatusBadRequest, append(marshal(map[string]string{"error": kind,
 			"detail": transcriptwire.ParamSQL + ": " + refused.Error()}), '\n'), nil
 	case err != nil:
 		return http.StatusInternalServerError, []byte(`{"error":"internal"}` + "\n"), err

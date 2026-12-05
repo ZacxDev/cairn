@@ -133,6 +133,12 @@ func TestTheQueryRouteRefusesNamesItsCapsAndHasOneMiss(t *testing.T) {
 		got.body != `{"detail":"sql: 42501: permission denied for table sessions","error":"bad-request"}`+"\n" {
 		t.Errorf("a refused statement: %+v", got)
 	}
+	// The EXPLAIN pre-flight's refusal: the same 400, its KIND as the body's `error`, no SQLSTATE.
+	q.refuse = &transcript.QueryRefusal{Message: "a synthetic remedy", Kind: transcriptwire.ErrorQueryTooBroad}
+	if got := r.do(http.MethodGet, queryPath+"?sql=SELECT+1", "", peerA, bearer(tokA)); got.status != http.StatusBadRequest ||
+		got.body != `{"detail":"sql: a synthetic remedy","error":"query-too-broad"}`+"\n" {
+		t.Errorf("a statement refused before it ran: %+v", got)
+	}
 	q.refuse, q.truncated = nil, transcriptwire.TruncatedByBytes
 	if got := r.do(http.MethodGet, queryPath+"?sql=SELECT+1", "", peerA, bearer(tokA)); got.status != http.StatusOK ||
 		!strings.Contains(got.body, `"truncated":{"by":"bytes","row_cap":100,"byte_cap":1048576,"returned":1}`) {

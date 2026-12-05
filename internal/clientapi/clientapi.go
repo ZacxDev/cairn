@@ -194,7 +194,8 @@ var routes = map[routeKey]func(*Handler, http.ResponseWriter, *http.Request, ide
 //
 // 🔴 THE SQL ROUTE HAS ITS OWN, NARROWER GATE — `transcript.Store.QueryEnabled`: everything search needs
 // (so a MULTI-USER instance never has it — operator decision Q2) AND a dedicated query role. Ruled on
-// before the prefix, so no deployment can serve it on search's gate alone.
+// before the prefix, so no deployment can serve it on search's gate alone. It is one of TWO gates on that
+// route — `cmd/cairn-ui`'s `logQuerySetup` is the other — and re-opening Q2 means changing both.
 func (h *Handler) gated(path string) bool {
 	if path == transcriptwire.LogPathPrefix+transcriptwire.RouteLogQuery {
 		return !h.cfg.Transcripts.QueryEnabled()

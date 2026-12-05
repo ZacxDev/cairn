@@ -11,6 +11,7 @@ package client
 //	                4  `sync` only: not refreshed, though a usable cache survived
 //	                5  the server's archive was REFUSED (link, traversal, duplicate, count)
 //	USAGE           2  the caller must change the command line
+//	                12 `log query` only: the statement was refused BEFORE it ran — narrow it
 //	WRITE outcomes  6  the store refused the request
 //	                7  the write did NOT happen and the reason is not the request
 //	                8  the precondition failed (412 on a `put`)
@@ -81,6 +82,16 @@ const (
 	// it, and a caller branching on 10 could no longer tell "diagnostics were blind" from
 	// "nobody said where this scope lives".
 	ExitUnrouted = 11
+
+	// ExitQueryTooBroad — `log query` only: the listener REFUSED THE STATEMENT BEFORE RUNNING IT, because
+	// its plan would scan every stored unit (the 400 `query-too-broad`, `internal/pgstore`'s EXPLAIN
+	// pre-flight). Nothing ran and nothing was read.
+	//
+	// 🔴 ITS OWN CODE, NOT 2, because the remedy differs from every other refusal: the statement is valid
+	// and permitted, and the fix is to NARROW it (a time range on `at`, or a session) — which
+	// the printed message names. A caller (an agent's harness) that branches on 2 for "the SQL is wrong"
+	// would otherwise read "too broad" as "malformed". 12, clear of doctor's 10 and of 11.
+	ExitQueryTooBroad = 12
 )
 
 // ExitCodes is the client's own code set, as data, so a test can DISCOVER it instead of
@@ -102,6 +113,7 @@ func ExitCodes() map[string]int {
 		"EXIT_WRITE_PRECONDITION":    ExitWritePrecondition,
 		"EXIT_WRITE_EXISTS":          ExitWriteExists,
 		"EXIT_UNROUTED":              ExitUnrouted,
+		"EXIT_QUERY_TOO_BROAD":       ExitQueryTooBroad,
 	}
 }
 

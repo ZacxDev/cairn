@@ -540,7 +540,7 @@ func TestEveryWriteCodeIsDisjointFromEveryReadCode(t *testing.T) {
 	for _, name := range []string{
 		"EXIT_OK", "EXIT_USAGE", "EXIT_UNREACHABLE_NO_CACHE", "EXIT_REFRESH_FAILED",
 		"EXIT_CORRUPT", "EXIT_WRITE_REFUSED", "EXIT_WRITE_UNREACHABLE",
-		"EXIT_WRITE_PRECONDITION", "EXIT_WRITE_EXISTS", "EXIT_UNROUTED",
+		"EXIT_WRITE_PRECONDITION", "EXIT_WRITE_EXISTS", "EXIT_UNROUTED", "EXIT_QUERY_TOO_BROAD",
 	} {
 		if _, present := all[name]; !present {
 			t.Errorf("%s is not in ExitCodes(), so `-exit-codes` cannot report it and the "+
@@ -554,8 +554,8 @@ func TestEveryWriteCodeIsDisjointFromEveryReadCode(t *testing.T) {
 	if ExitUnrouted == ExitUnreachableNoCache || ExitUnrouted == ExitWriteUnreachable {
 		t.Errorf("EXIT_UNROUTED collides with a read or write code at %d", ExitUnrouted)
 	}
-	if len(all) != 10 {
-		t.Fatalf("ExitCodes() has %d rows; ten constants are documented", len(all))
+	if len(all) != 11 {
+		t.Fatalf("ExitCodes() has %d rows; eleven constants are documented", len(all))
 	}
 }
 

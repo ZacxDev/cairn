@@ -37,6 +37,13 @@ import (
 // decision Q2: shared instances never get SQL in v1. The owner is `-worker-owner`, the instance's SOLE
 // capture owner; the views were provisioned for one owner, and a mismatch refuses (the views are the
 // authority — the per-request owner check is the second guard).
+//
+// 🔴 TWO GATES KEEP THE ROUTE ABSENT OFF A SINGLE-USER INSTANCE, AND RE-OPENING Q2 MEANS CHANGING BOTH:
+// `logQuerySetup` below (`db == nil || !reads.LogEnabled()` → no gate is built) and
+// `clientapi.Handler.gated` → `transcript.Store.QueryEnabled` (`internal/clientapi/clientapi.go`), which
+// keeps the route unregistered. Either alone keeps it absent today, since both go through `SingleUser`.
+// And single-user is a FLAG: the precondition the EXPLAIN pre-flight rests on — every indexed session is
+// the provisioned owner's — is ENFORCED on the data by [logQueryCheck], not assumed.
 
 const (
 	flagLogQueryDSN = "log-query-dsn"
@@ -336,8 +343,16 @@ func queryWhere(q logQueryConn, ctx context.Context) string {
 }
 
 // logQueryCheck is the gate's `check`, and the second half of its `open`: the role verifies on the query
-// connection for its owner (writing nothing — it may be a standby), and that connection's server is not
-// the main database's own unless `allowShared`.
+// connection for its owner (writing nothing — it may be a standby), that connection's server is not the
+// main database's own unless `allowShared`, and the transcript index holds no other owner's session.
+//
+// 🔴 THE LAST CLAUSE IS THE SINGLE-OWNER PRECONDITION ENFORCED ON THE DATA (#337 audit round 2, finding
+// A). The EXPLAIN pre-flight's refuse/admit decision reads whole-table statistics, so it leaks a bit per
+// statement about every row in `transcript_units`. `-transcript-single-user` is a FLAG: after a
+// `-worker-owner` change, or a Backfill of an earlier owner's archive, the table holds another owner's
+// sessions while the instance is still single-user. So while it does, the route is DISABLED — the gate
+// stays unavailable (503 naming [pgstore.ErrOtherOwnersIndexed]) — and since this runs on every open and
+// every periodic re-check, the route comes back by itself once those sessions are gone.
 func logQueryCheck(db *pgstore.DB, allowShared bool) func(context.Context, logQueryConn) error {
 	return func(ctx context.Context, c logQueryConn) error {
 		q, ok := c.(*pgstore.LogQuerier)
@@ -355,7 +370,17 @@ func logQueryCheck(db *pgstore.DB, allowShared bool) func(context.Context, logQu
 		if err != nil {
 			return err
 		}
-		return isolationRefusal(mainID, queryID, allowShared)
+		if err := isolationRefusal(mainID, queryID, allowShared); err != nil {
+			return err
+		}
+		if err := pgstore.RefuseOtherTranscriptOwners(ctx, db.SQL(), q.Owner()); err != nil {
+			if errors.Is(err, pgstore.ErrOtherOwnersIndexed) {
+				return fmt.Errorf("DISABLED: %w (provisioned for %s); the EXPLAIN pre-flight would expose their "+
+					"table statistics, so the route serves again only once those sessions are gone", err, q.Owner())
+			}
+			return err
+		}
+		return nil
 	}
 }
 

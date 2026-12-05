@@ -136,6 +136,9 @@ func TestTheArcsCheckAddedNoExitCode(t *testing.T) {
 		"EXIT_OK": 0, "EXIT_USAGE": 2, "EXIT_UNREACHABLE_NO_CACHE": 3, "EXIT_REFRESH_FAILED": 4,
 		"EXIT_CORRUPT": 5, "EXIT_WRITE_REFUSED": 6, "EXIT_WRITE_UNREACHABLE": 7,
 		"EXIT_WRITE_PRECONDITION": 8, "EXIT_WRITE_EXISTS": 9, "EXIT_UNROUTED": 11,
+		// Added by the `log query` EXPLAIN pre-flight, not by the arcs check: the table is pinned here
+		// as a whole, so that addition moves this literal too.
+		"EXIT_QUERY_TOO_BROAD": 12,
 	}
 	wantDoctor := map[string]int{"EXIT_DOCTOR_OK": 0, "EXIT_DOCTOR_PROBLEM": 9, "EXIT_DOCTOR_UNMEASURED": 10}
 	if got := ExitCodes(); !maps.Equal(got, wantClient) {

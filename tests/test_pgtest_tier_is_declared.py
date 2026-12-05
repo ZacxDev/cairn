@@ -209,6 +209,12 @@ DECLARED_TESTS = {
         "TestOpenForProvisioningNeverMigrates",
         # #328 audit round 2: the main role must own schema_migrations.
         "TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema",
+        # The `log query` EXPLAIN pre-flight.
+        "TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes",
+        # #337 audit round 0 D1: `@@` stays NOT LEAKPROOF (the stack-depth error oracle), and
+        # provisioning clears a mark an earlier run left.
+        "TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord",
+        "TestProvisioningClearsALeakproofMarkOnFullTextMatch",
     },
     "internal/pgstore/export_logquery_pgtest_test.go": set(),
     "cmd/cairn-ui/logquery_pgtest_test.go": {
@@ -219,6 +225,8 @@ DECLARED_TESTS = {
         # #328 audit round 1: a non-superuser main role survives provisioning; the mode never migrates.
         "TestProvisioningKeepsANonSuperuserMainRoleWorking",
         "TestTheProvisioningModeNeverMigrates",
+        # #337 audit round 2: another owner's indexed session disables the route until it is gone.
+        "TestAnotherOwnersIndexedSessionDisablesTheSQLRoute",
     },
     "cmd/cairn-ui/database_pgtest_test.go": {
         "TestWithADatabaseTheSurfaceMovesItsStateThereAndHoldsInvitations",
