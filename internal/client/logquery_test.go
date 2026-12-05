@@ -91,7 +91,8 @@ func TestTheQueryActionPrintsATableOrTheAnswerVerbatim(t *testing.T) {
 	}
 }
 
-// TestTheQueryActionsExitsAndRefusals — a refused statement is exit 2 naming its SQLSTATE; a credential
+// TestTheQueryActionsExitsAndRefusals — a refused statement is exit 2 naming its SQLSTATE; one the
+// EXPLAIN pre-flight refused (`query-too-broad`) is exit 12 printing the listener's message; a credential
 // that is not the bound owner's is the one miss, exit 3; an instance without the route is exit 3 saying
 // what it needs; and usage errors (no SQL, `--json` on another action, another action's flag) are exit 2
 // without a request.
@@ -101,6 +102,17 @@ func TestTheQueryActionsExitsAndRefusals(t *testing.T) {
 	if code, out, stderr := runCLI(t, "log", "query", "SELECT * FROM sessions"); code != ExitUsage || out != "" ||
 		stderr != "cairn: log query: refused — sql: 42501: permission denied for table sessions\n" {
 		t.Errorf("a refused statement: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	// The pre-flight's refusal: its own exit, its message VERBATIM. Its message carries no SQLSTATE, and a
+	// 400 that is NOT `query-too-broad` but carries the same text stays exit 2 (the kind decides, not text).
+	tooBroad := "a synthetic remedy line naming at, session and tsv_en @@"
+	q.refuse = &transcript.QueryRefusal{Message: tooBroad, Kind: transcriptwire.ErrorQueryTooBroad}
+	if code, out, stderr := runCLI(t, "log", "query", "SELECT * FROM log_units WHERE text ILIKE '%x%'"); code != 12 || out != "" || stderr != "cairn: log query: refused before it ran — sql: "+tooBroad+"\n" {
+		t.Errorf("a too-broad statement: exit %d, stdout %q, stderr %q", code, out, stderr)
+	}
+	q.refuse = &transcript.QueryRefusal{Message: tooBroad}
+	if code, _, stderr := runCLI(t, "log", "query", "SELECT 1"); code != ExitUsage || stderr != "cairn: log query: refused — sql: "+tooBroad+"\n" {
+		t.Errorf("the same text as an ordinary refusal: exit %d, stderr %q", code, stderr)
 	}
 	q.refuse, q.down = nil, "the standby is down"
 	if code, out, stderr := runCLI(t, "log", "query", "SELECT 1"); code != ExitUnreachableNoCache || out != "" ||

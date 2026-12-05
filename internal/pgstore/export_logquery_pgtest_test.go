@@ -34,6 +34,18 @@ func SetLogQueryTimeoutForTest(d time.Duration) func() {
 	return func() { logQueryTimeout = old }
 }
 
+// SetLogQueryScanCostLimitForTest sets the limit [OpenLogQuery] gives a querier; the returned func restores it.
+func SetLogQueryScanCostLimitForTest(limit float64) func() {
+	old := logQueryScanCostLimit
+	logQueryScanCostLimit = limit
+	return func() { logQueryScanCostLimit = old }
+}
+
+// LogQueryLeakproofFunctionsForTest is the list provisioning marks LEAKPROOF.
+func LogQueryLeakproofFunctionsForTest() []string {
+	return append([]string(nil), logQueryLeakproofFunctions...)
+}
+
 // LogQueryDeniedFunctionsForTest is the deny list.
 func LogQueryDeniedFunctionsForTest() []string {
 	return append([]string(nil), logQueryDeniedFunctions...)

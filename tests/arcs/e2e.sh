@@ -327,10 +327,11 @@ assert outsider-lists-opted-in-arc-not-the-other eval 'rc_is 0 && has "- alpha-n
 cairn outsider arc-show --scope alpha-notes --slug e2e-rollout
 assert outsider-still-blind-to-the-arc-that-did-not-opt-in eval 'rc_is 0 && [[ "$out" == "$never" ]]'
 
-# --- 5. no new exit code (Q5): the printed tables, whole ------------------------------------------
+# --- 5. no new exit code from the arcs check (Q5): the printed tables, whole (12 is log query's) ------
 cairn writer -exit-codes
 want_codes="client EXIT_CORRUPT 5
 client EXIT_OK 0
+client EXIT_QUERY_TOO_BROAD 12
 client EXIT_REFRESH_FAILED 4
 client EXIT_UNREACHABLE_NO_CACHE 3
 client EXIT_UNROUTED 11

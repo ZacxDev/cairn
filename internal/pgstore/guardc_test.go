@@ -155,8 +155,15 @@ var pgstoreLedger = map[string]string{
 	"LogQueryDSNCredentials":    "func(string) (string, string, error)",
 	"ErrLogQueryCredentials":    `var = errors.New("pgstore: the query-role connection string names no user or no password")`,
 	"LogQueryStatementTimeout":  "const",
-	"LogSessionsView":           "const",
-	"LogUnitsView":              "const",
+	"LogQueryScanCostLimit":     "const",
+	// The EXPLAIN pre-flight's view of one plan node (unexported type, exported for `encoding/json`): a
+	// plan's shape and cost, never a row's content.
+	"planNode.NodeType":     "string",
+	"planNode.RelationName": "string",
+	"planNode.TotalCost":    "float64",
+	"planNode.Plans":        "[]planNode",
+	"LogSessionsView":       "const",
+	"LogUnitsView":          "const",
 	// The batch's `jsonb` row: exported FIELDS of an unexported type (they are `encoding/json`'s).
 	"unitRow.At":     "*time.Time",
 	"unitRow.Bytes":  "int",

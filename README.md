@@ -240,7 +240,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 | `hostid` | which machine this is: the identity every `host:` line prints, its label and what decided it (`CAIRN_HOST`, `ASIB_HOST`, `ACTIVITY_HOST`, else the hostname); `--json` adds the full machine id; offline | *Go* |
 | `associate --scope X --paths-from F` | which entries of the scope a list of repo-relative paths names (`-` reads stdin; `--min-paths N`, `--json`) | *Go* |
 | `log list\|search QUERY\|read SESSION` | search stored transcripts: your sessions, full-text hits (one per block), or verbatim records around a hit (`--since`, `--until`, `--cwd`, `--all-repos`, `--session`, `--limit`; `read --from/--to` or `--around/--context`); `list`/`search` cover **the current repo's records by default** (per record) — § [*`cairn log` covers the current repo*](#cairn-log-covers-the-current-repo); single-user instances only | *Go* |
-| `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
+| `log query SQL` | ONE read-only SELECT over `log_sessions` and `log_units` (your sessions only; `cairn log --help` lists the columns): a table, or the answer's JSON (`schema: 1`) with `--json`; `--limit` rows (default 100, max 1000), 1 MiB, 5 s. On a large archive a statement whose plan reads every unit (unbounded `LIKE`/`ILIKE` on `text`) is refused before it runs, exit 12, naming the remedy: an `at` range, a `session`, or `tsv_en @@ websearch_to_tsquery(…)`, which uses the text index. Single-user instances with a query role only — the guarantee and its escape battery: [`internal/transcript/README.md`](internal/transcript/README.md#the-l2-sql-route-v1-phase-2) | *Go* |
 
 Every verb that takes `--scope` except `sync` also accepts `--repo P` instead, deriving the
 scope from the repository (`sync --repo` is a usage error, exit 2; `routes` and `doctor` take
@@ -311,6 +311,7 @@ write outcomes are **disjoint**, so a supervisor cannot read silence as success:
 | `8` | precondition failed: re-sync, re-derive, re-apply |
 | `9` | `create` only: the entry already exists — **do not** retry, and do not conflate it with `8` |
 | `11` | no instance could be decided for this scope |
+| `12` | `log query` only: the statement was refused **before it ran** — its plan would scan every stored unit; narrow it as the message says |
 
 ⚠ **Exit `3` from an unreadable cache is a permissions problem on this host, not an outage
 to retry**: fix the mode, or `cairn sync` to replace the cache. `cairn validate` over that

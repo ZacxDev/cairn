@@ -24,7 +24,8 @@ import (
 // a consumer branches on `schema` rather than on this client's rendering.
 //
 // Exits are `log`'s: 0 served; 2 usage, and a statement the database refused (the 400 carries its
-// SQLSTATE); 3 nothing was read (unreachable, the credential refused, an instance without the route, a
+// SQLSTATE); 12 a statement refused BEFORE it ran because its plan would scan every stored unit (the 400
+// `query-too-broad`, whose message is printed verbatim); 3 nothing was read (unreachable, the credential refused, an instance without the route, a
 // credential that is not the instance owner's, or the route UNAVAILABLE — its 503); 5 any other answer.
 
 // logQueryCellChars bounds one printed cell of the table.
@@ -58,8 +59,11 @@ var logQueryNotes = func() string {
 		"can be changed. One statement only (a trailing ; is fine); it is cut at 5 s and at --limit rows (default " + strconv.Itoa(transcriptwire.LogQueryDefaultRows) +
 		", at most " + strconv.Itoa(transcriptwire.LogQueryMaxRows) + ") or 1 MiB of rows.\n" +
 		"`text` is the indexed copy of a unit (bounded), `text_bytes` its full size; `class` is human-text, agent-prompt,\n" +
-		"assistant-text, tool-call or tool-result. For WORDS use `log search`: matching text in SQL cannot use the\n" +
-		"text index and scans. SQL is for structure: counts per tool, per day, per session, cwd, time ranges.\n" +
+		"assistant-text, tool-call or tool-result. SQL is for structure: counts per tool, per day, per session, time ranges.\n" +
+		"WORDS: `tsv_en @@ websearch_to_tsquery('english', 'your words')` uses the text index; LIKE/ILIKE/~ on text and\n" +
+		"to_tsvector(text) cannot, and read every unit. On a large archive a statement whose plan reads every unit is\n" +
+		"REFUSED BEFORE IT RUNS (exit 12, the message names the remedy): bound it by time (WHERE at >= now() - interval\n" +
+		"'7 days'), by session (WHERE session = '…'), or use tsv_en @@. Ranked word search with context: `log search`.\n" +
 		"It exists only on a single-user instance whose cairn-ui has a query role ($CAIRN_UI_LOG_QUERY_DSN).")
 	return b.String()
 }()
@@ -111,9 +115,17 @@ func logQueryAnswer(env Env, cfg UIConfig, a memoAnswer, asJSON bool, alias stri
 		return ExitUnreachableNoCache
 	case a.status == http.StatusBadRequest:
 		var refused struct {
+			Error  string `json:"error"`
 			Detail string `json:"detail"`
 		}
-		if json.Unmarshal(a.body, &refused) == nil && refused.Detail != "" {
+		decoded := json.Unmarshal(a.body, &refused) == nil
+		if decoded && refused.Error == transcriptwire.ErrorQueryTooBroad && refused.Detail != "" {
+			// The listener's message VERBATIM: it names the remedy, and error text steers a caller better
+			// than help text does (the reason the pre-flight exists).
+			fmt.Fprintf(env.Stderr, "cairn: log query: refused before it ran — %s\n", refused.Detail)
+			return ExitQueryTooBroad
+		}
+		if decoded && refused.Detail != "" {
 			fmt.Fprintf(env.Stderr, "cairn: log query: refused — %s\n", refused.Detail)
 		} else {
 			fmt.Fprintf(env.Stderr, "cairn: log query: the listener refused the request%s\n", oneLineSuffix(a.body))

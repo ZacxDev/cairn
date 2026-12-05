@@ -66,9 +66,18 @@ import (
 // statistics such as `pg_class.reltuples` — on a single-user instance those describe the owner's own
 // data. `pg_stats` is filtered to tables the role can SELECT (none of the base tables), and
 // `pg_statistic`/`pg_authid` are refused. It can call the volatile catalog functions not on the deny
-// list (`pg_sleep` among them — the timeout is what bounds it). And full-text matching through a view
-// cannot use the text index (`@@` is not leakproof, so the barrier evaluates it after the owner filter):
-// SQL is for structure and aggregates; `cairn log search` is the text search.
+// list (`pg_sleep` among them — the timeout is what bounds it).
+//
+// 🔴 FULL-TEXT THROUGH THE BARRIER USES THE GIN INDEX ONLY BECAUSE PROVISIONING MARKS `@@` LEAKPROOF
+// ([logQueryLeakproofFunctions]). A security-barrier view is planned as a subquery, and the planner pushes a
+// caller's predicate INTO it — where an index can serve it — only when every function the predicate
+// applies to a column is leakproof. Postgres ships `ts_match_vq`/`ts_match_qv` (`@@`) NOT leakproof, so
+// before the mark `WHERE tsv_en @@ q` was evaluated ABOVE the view, over every unit the owner filter
+// passed: a sequential scan of the units table, whatever the index (measured, PostgreSQL 18.6: `Subquery
+// Scan on log_units / Filter: (tsv_en @@ …) / Hash Join / Seq Scan on transcript_units`; with the mark,
+// `Bitmap Index Scan on transcript_units_tsv_en_idx`). `LIKE`/`ILIKE`/`~` and `to_tsvector(text) @@ …`
+// stay above the barrier and scan — no index serves them anyway — and the EXPLAIN pre-flight
+// ([LogQueryScanCostLimit]) refuses such a scan of a large table BEFORE it runs, naming the remedies.
 
 // The two views the query role may read.
 //
@@ -145,6 +154,46 @@ var logQueryDeniedFunctions = []string{
 	"ts_stat", "ts_rewrite",
 	"pg_logical_emit_message",
 }
+
+// logQueryLeakproofFunctions are the `pg_catalog` functions provisioning marks LEAKPROOF, so that a
+// caller's `tsv_en @@ <tsquery>` is pushed below the views' security barrier and served by the GIN index
+// (this file's header has the measured plans).
+//
+// 🔴 WHY THE MARK IS SAFE, AND WHAT IT CHANGES. LEAKPROOF is the planner's licence to evaluate a function
+// on rows the owner filter will REJECT, before it rejects them — so it is a claim that the function reveals
+// nothing about its arguments except through its result, which the filter then discards. `ts_match_vq`
+// (`tsvector @@ tsquery`) and its commutator `ts_match_qv` evaluate the query tree against the vector's
+// sorted lexemes: no `ereport` they reach depends on the VECTOR's content — `check_stack_depth` and an
+// unrecognised-operator error are functions of the QUERY, which is the caller's own; out-of-memory carries
+// no value. That is a reading of PostgreSQL's `tsvector_op.c`, not a proof, and it is stated as one; the
+// escape battery's hidden-row row (a predicate that errors on another owner's value) still has to stay
+// red against the barrier, and it is re-run with the mark in place. TIMING was never closed by the
+// barrier for any function.
+//
+// ⚠ THE MARK IS DATABASE-WIDE (it is a `pg_proc` row): it applies to every security-barrier view and
+// row-level-security policy in this database — today only these two views. It is NOT checked by
+// [VerifyLogQueryRole]: without it the route is exactly as safe and only slower (`@@` scans, and the
+// pre-flight refuses that on a large table). Reversal: `ALTER FUNCTION pg_catalog.<each> NOT LEAKPROOF`.
+var logQueryLeakproofFunctions = []string{"ts_match_vq(tsvector, tsquery)", "ts_match_qv(tsquery, tsvector)"}
+
+// LogQueryScanCostLimit is the EXPLAIN pre-flight's limit, in the planner's cost units: a statement whose
+// plan sequentially scans the units table at an estimated cost above it, under a root that costs above it
+// too, is refused before it runs ([tooBroad]).
+//
+// 🔴 IT IS A TABLE SIZE, AND THE NUMBER IS MEASURED. A sequential scan costs, on the default planner
+// settings, the table's pages plus 1% of its rows (plus its filter): ~50,000 is a units table of ~50,000
+// pages, ~390 MiB — at the density a real archive's index measured (~7.5 units per page), ~375,000 units.
+// Measured on PostgreSQL 18.6 (synthetic fixtures, one worker, the shared workstation): a full
+// `ILIKE '%…%'` scan ran at 11.9–17.4 µs per cost unit WARM at three sizes (cost 3,285 / 4,431 / 164,739:
+// 55 ms / 53 ms / 2.87 s) and ~80 µs per unit on a first, cold read. So at the limit a scan takes ~0.6–0.9 s
+// warm and up to ~4 s cold — inside the 5 s timeout — and past it the timeout starts to win; a real
+// archive of ~640,000 cost units (4.6 GB) timed out on a bare `count(*)` through the view. Below the limit
+// no statement is refused at all, so a small instance keeps every shape it has today.
+const LogQueryScanCostLimit = 50000
+
+// logQueryScanCostLimit is the limit [OpenLogQuery] gives a querier; the Postgres tier lowers it so a
+// fixture it can build in seconds is "large". Production never changes it.
+var logQueryScanCostLimit float64 = LogQueryScanCostLimit
 
 // logQuerySensitiveCatalogs are catalogs the role must NOT read; [VerifyLogQueryRole] asserts each.
 var logQuerySensitiveCatalogs = []string{"pg_authid", "pg_statistic", "pg_statistic_ext_data", "pg_user_mapping",
@@ -295,15 +344,17 @@ var ErrLogQueryRoleTaken = errors.New("pgstore: the query role already exists an
 // require one. Run by a role without it, nothing is changed. `cairn-ui` itself does NOT need to be one:
 // at runtime it only verifies, and the revoked functions are granted back to its role.
 //
-// ⚠ TWO OF ITS STATEMENTS CHANGE THE DATABASE FOR EVERY ROLE: `TEMP` on the database, and EXECUTE on the
+// ⚠ THREE OF ITS STATEMENTS CHANGE THE DATABASE FOR EVERY ROLE: `TEMP` on the database, and EXECUTE on the
 // deny list, are revoked from PUBLIC (PUBLIC's grant would otherwise reach the query role whatever is
-// revoked from it directly). Any non-superuser role other than the main one loses them. REVERSAL, on the
+// revoked from it directly), and `@@` is marked LEAKPROOF ([logQueryLeakproofFunctions]). Any
+// non-superuser role other than the main one loses the first two. REVERSAL, on the
 // primary, as a superuser:
 //
 //	DROP VIEW IF EXISTS log_units, log_sessions;
 //	DROP OWNED BY <role>; DROP ROLE <role>;
 //	GRANT TEMPORARY ON DATABASE <db> TO PUBLIC;
 //	GRANT EXECUTE ON FUNCTION <each of logQueryDeniedFunctions, every overload> TO PUBLIC;
+//	ALTER FUNCTION pg_catalog.<each of logQueryLeakproofFunctions> NOT LEAKPROOF;
 //
 // (`SELECT format('GRANT EXECUTE ON FUNCTION %s TO PUBLIC', oid::regprocedure) FROM pg_proc WHERE
 // pronamespace = 'pg_catalog'::regnamespace AND proname = ANY(<the list>)` prints the last line's
@@ -411,6 +462,12 @@ func ProvisionLogQueryRole(ctx context.Context, db *DB, p LogQueryProvisioning) 
 	}
 	for i, f := range logQueryViewFormats {
 		if err := execFormatted(fmt.Sprintf("view %d", i+1), quoteFormat(f)+`, $1::text`, p.Owner); err != nil {
+			return err
+		}
+	}
+	for _, sig := range logQueryLeakproofFunctions {
+		// `sig` is a constant of this file, never input.
+		if err := exec("mark "+sig+" leakproof", `ALTER FUNCTION pg_catalog.`+sig+` LEAKPROOF`); err != nil {
 			return err
 		}
 	}
@@ -623,6 +680,9 @@ type LogQuerier struct {
 	db     *sql.DB
 	owner  string
 	guards queryGuards
+	// scanCostLimit is the EXPLAIN pre-flight's limit ([tooBroad]); 0 runs no pre-flight. Production is
+	// [LogQueryScanCostLimit]. NOT one of [queryGuards]: it refuses no escape, it refuses a slow statement.
+	scanCostLimit float64
 }
 
 var _ transcript.Querier = (*LogQuerier)(nil)
@@ -669,7 +729,7 @@ func OpenLogQuery(ctx context.Context, dsn, owner string) (*LogQuerier, error) {
 		pool.Close()
 		return nil, err
 	}
-	return &LogQuerier{db: pool, owner: owner, guards: allGuards}, nil
+	return &LogQuerier{db: pool, owner: owner, guards: allGuards, scanCostLimit: logQueryScanCostLimit}, nil
 }
 
 // Owner is the uploader key the views were verified to serve.
@@ -799,6 +859,14 @@ func (q *LogQuerier) Query(ctx context.Context, stmt string, maxRows, maxBytes i
 		return st.QueryContext(ctx)
 	}
 	if g.wrap {
+		// 🔴 THE PRE-FLIGHT RUNS ON THE SAME TRANSACTION, ROLE AND TIMEOUT AS THE STATEMENT, and EXPLAINs the
+		// EXACT row statement [wrappedQuery] will run — never a reconstruction of it. A statement refused here
+		// never ran. Only the wrapped path has it: the unwrapped one is the escape battery's weakened executor.
+		if q.scanCostLimit > 0 {
+			if err := preflight(run, rowsStatement(stmt, maxRows, maxBytes), q.scanCostLimit); err != nil {
+				return transcript.QueryAnswer{}, refusal(err)
+			}
+		}
 		ans, err = wrappedQuery(run, stmt, maxRows, maxBytes)
 	} else {
 		ans, err = rawQuery(run, stmt, maxRows)
@@ -835,8 +903,7 @@ func refusal(err error) error {
 // them and returns them in that order.
 func wrappedQuery(run func(string) (*sql.Rows, error), stmt string, maxRows, maxBytes int) (transcript.QueryAnswer, error) {
 	var ans transcript.QueryAnswer
-	inner := "(\n" + stmt + "\n) AS cairn_query"
-	rows, err := run("SELECT * FROM " + inner + " LIMIT 0")
+	rows, err := run("SELECT * FROM " + innerQuery(stmt) + " LIMIT 0")
 	if err != nil {
 		return ans, err
 	}
@@ -851,11 +918,7 @@ func wrappedQuery(run func(string) (*sql.Rows, error), stmt string, maxRows, max
 	if err := rows.Close(); err != nil {
 		return ans, err
 	}
-	rows, err = run(fmt.Sprintf(`SELECT CASE WHEN r.total <= %d THEN r.j END, r.total FROM (
-	SELECT n.i, n.j, sum(octet_length(n.j)) OVER (ORDER BY n.i ROWS UNBOUNDED PRECEDING) AS total FROM (
-		SELECT row_number() OVER () AS i, row_to_json(cairn_query)::text AS j FROM %s LIMIT %d
-	) AS n
-) AS r ORDER BY r.i`, maxBytes, inner, maxRows+1))
+	rows, err = run(rowsStatement(stmt, maxRows, maxBytes))
 	if err != nil {
 		return ans, err
 	}
@@ -884,6 +947,137 @@ func wrappedQuery(run func(string) (*sql.Rows, error), stmt string, maxRows, max
 		ans.Rows = append(ans.Rows, values)
 	}
 	return ans, rows.Err()
+}
+
+// innerQuery is the caller's statement as the executor's subquery.
+func innerQuery(stmt string) string { return "(\n" + stmt + "\n) AS cairn_query" }
+
+// rowsStatement is the ONE statement that reads an answer's rows — run by [wrappedQuery], and EXPLAINed,
+// byte for byte, by [preflight].
+func rowsStatement(stmt string, maxRows, maxBytes int) string {
+	return fmt.Sprintf(`SELECT CASE WHEN r.total <= %d THEN r.j END, r.total FROM (
+	SELECT n.i, n.j, sum(octet_length(n.j)) OVER (ORDER BY n.i ROWS UNBOUNDED PRECEDING) AS total FROM (
+		SELECT row_number() OVER () AS i, row_to_json(cairn_query)::text AS j FROM %s LIMIT %d
+	) AS n
+) AS r ORDER BY r.i`, maxBytes, innerQuery(stmt), maxRows+1)
+}
+
+// preflight EXPLAINs `rowsQuery` (no ANALYZE: nothing runs) and answers a [transcript.QueryRefusal] of kind
+// [transcriptwire.ErrorQueryTooBroad] when [tooBroad] says its plan reads the whole of a large units table.
+// A statement the planner refuses (a syntax error, a permission) answers that error, exactly as running it
+// would.
+func preflight(run func(string) (*sql.Rows, error), rowsQuery string, limit float64) error {
+	rows, err := run("EXPLAIN (FORMAT JSON) " + rowsQuery)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var plan []byte
+	for rows.Next() {
+		var line []byte
+		if err := rows.Scan(&line); err != nil {
+			return err
+		}
+		plan = append(plan, line...)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	cost, broad, err := tooBroad(plan, limit)
+	if err != nil {
+		return fmt.Errorf("pgstore: reading the query's plan: %w", err)
+	}
+	if broad {
+		return &transcript.QueryRefusal{Kind: transcriptwire.ErrorQueryTooBroad, Message: tooBroadMessage(cost, limit)}
+	}
+	return nil
+}
+
+// tooBroadMessage is the pre-flight's refusal. 🔴 IT IS THE STEERING: the eval's agents ignored the same
+// advice in tool text, and an error naming the remedy at the moment of failure is what this route has
+// left. Every remedy it names was MEASURED to plan without a sequential scan of the units table (the
+// Postgres tier's `TestThePreflight…` pins each shape); one that does not would turn a refusal into a loop.
+func tooBroadMessage(cost, limit float64) string {
+	return fmt.Sprintf("refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, "+
+		"estimated cost %.0f, limit %.0f, that the planner does not expect to stop early), which the %s timeout "+
+		"cuts before it answers. Narrow it so an index serves it: "+
+		"a time range on at (WHERE at >= now() - interval '7 days'), "+
+		"a session (WHERE session = '…'), "+
+		"or full-text on the indexed column (WHERE tsv_en @@ websearch_to_tsquery('english', 'your words')) "+
+		"instead of LIKE/ILIKE/~ on text or to_tsvector(text), which no index serves. "+
+		"For ranked word search with context, `cairn log search` is the faster verb.",
+		cost, limit, LogQueryStatementTimeout)
+}
+
+// unitsTable is the base relation `log_units` reads — the ONE table a scan of which the pre-flight refuses.
+const unitsTable = "transcript_units"
+
+// planNode is the part of one `EXPLAIN (FORMAT JSON)` node the rule reads.
+type planNode struct {
+	NodeType     string     `json:"Node Type"`
+	RelationName string     `json:"Relation Name"`
+	TotalCost    float64    `json:"Total Cost"`
+	Plans        []planNode `json:"Plans"`
+}
+
+// tooBroad is THE RULE, decided from the plan alone. The statement is refused iff BOTH:
+//
+//   - some node of its plan is a `Seq Scan` of [unitsTable] (parallel or not — Postgres spells both `Seq
+//     Scan` in JSON, with `Parallel Aware`) whose own estimated `Total Cost` exceeds `limit` — the units
+//     table is LARGE and this plan reads it from end to end; and
+//   - the plan's ROOT `Total Cost` exceeds `limit` too — the planner does NOT expect the read to stop early.
+//
+// It answers the largest such scan's cost.
+//
+// 🔴 WHY THE SCAN'S OWN COST: a scan node's cost is not discounted by a LIMIT above it. It is `pages ×
+// seq_page_cost + rows × (cpu_tuple_cost + its filter's cost)` — on the default settings roughly the
+// table's PAGES, i.e. its SIZE. So a small instance, where a scan is the right plan, is never refused,
+// whatever the statement.
+//
+// 🔴 WHY THE ROOT'S COST AS WELL — the first draft refused on the scan alone, and was measured WRONG. The
+// executor wraps every statement in `LIMIT <rows+1>`, and under a LIMIT the planner picks a sequential scan
+// that it expects to FILL the limit early over an index scan that must find every match first: with
+// `tsv_en @@` on a word in a few dozen units it chose `Seq Scan` + `Limit` over the GIN bitmap (PostgreSQL
+// 18.6, the Postgres tier's fixture). Refusing that plan refused the very remedy the refusal names — a loop.
+// The root's cost carries the planner's discount: a scan it expects to stop early costs a FRACTION at the
+// root, while one it expects to finish (a rare `ILIKE` match, a `count(*)`, an `ORDER BY` over the scan)
+// costs at least the whole scan there.
+//
+// ⚠ WHAT IT DOES NOT SEE: the planner's estimate is the input, so a statement it wrongly expects to stop
+// early (a pattern it thinks common that is rare) is admitted and meets the statement timeout instead; and
+// an INDEX scan repeated per outer row (a nested loop over every session) can read every unit while no node
+// is a sequential scan. The timeout bounds both. The eval's timeouts were whole-table scans.
+//
+// ⚠ AND WHAT IT REFUSES THAT USED TO ANSWER: the planner gives every `LIKE '%…%'` the same low match
+// estimate, so the root is never discounted for one, and an unbounded `ILIKE` whose matches would have
+// filled the row cap early (measured, 8–43 ms before) is refused with the rare one that reads everything.
+// That is the design (an unbounded text match on a large archive is refused); the remedies still answer.
+func tooBroad(planJSON []byte, limit float64) (float64, bool, error) {
+	var top []struct {
+		Plan planNode `json:"Plan"`
+	}
+	if err := json.Unmarshal(planJSON, &top); err != nil {
+		return 0, false, err
+	}
+	if len(top) != 1 || top[0].Plan.NodeType == "" {
+		return 0, false, fmt.Errorf("EXPLAIN answered %d plans, want one", len(top))
+	}
+	worst, found := 0.0, false
+	var walk func(n planNode)
+	walk = func(n planNode) {
+		if n.NodeType == "Seq Scan" && n.RelationName == unitsTable && n.TotalCost > limit {
+			found = true
+			worst = max(worst, n.TotalCost)
+		}
+		for _, c := range n.Plans {
+			walk(c)
+		}
+	}
+	walk(top[0].Plan)
+	if !found || top[0].Plan.TotalCost <= limit {
+		return 0, false, nil
+	}
+	return worst, true, nil
 }
 
 // orderedValues is a `row_to_json` object's values in column order — by position, so two columns of

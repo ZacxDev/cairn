@@ -209,6 +209,9 @@ DECLARED_TESTS = {
         "TestOpenForProvisioningNeverMigrates",
         # #328 audit round 2: the main role must own schema_migrations.
         "TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema",
+        # The `log query` EXPLAIN pre-flight, and full-text through the barrier on the GIN index.
+        "TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes",
+        "TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark",
     },
     "internal/pgstore/export_logquery_pgtest_test.go": set(),
     "cmd/cairn-ui/logquery_pgtest_test.go": {

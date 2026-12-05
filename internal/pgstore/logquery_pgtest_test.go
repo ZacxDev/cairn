@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -1132,5 +1133,242 @@ func TestProvisioningRefusesAMainRoleThatDoesNotOwnTheSchema(t *testing.T) {
 	}
 	if err := r.provision(sqlOwnerA); err != nil {
 		t.Errorf("POSITIVE CONTROL: the schema's owner (%s) as the main role is refused: %v", r.admin, err)
+	}
+}
+
+// ── the EXPLAIN pre-flight and full-text through the barrier ─────────────────────────────────────────
+
+// preflightNeedle is a word only some units hold — of BOTH owners, so an answer that counts B's has leaked.
+const preflightNeedle = "zqneedle"
+
+// seedForPreflight adds a units table large enough that the planner picks an index for every narrowed
+// shape: 330 sessions × 300 units (99,000), every tenth session owner B's. Unit 7 of every 25th session
+// holds [preflightNeedle] — sessions 25, 75, …, 325 are A's (7), 50, 100, …, 300 are B's (6). Session `s`
+// starts at 2000-01-01 + s hours and unit `u` is `u` seconds into it. Each text is padded with 400 bytes
+// of punctuation (no lexeme), so the table's PAGES — what a sequential scan costs — grow while the GIN
+// index does not: the scan is then several times the cost of every index-served plan, and the test's
+// limit sits between them with room on both sides rather than on a planner estimate's edge. Built in one statement by SQL, not
+// through the index writer, so it takes seconds. ANALYZEd, so the plans are the planner's real choice.
+func (r *sqlRig) seedForPreflight() {
+	r.t.Helper()
+	for _, stmt := range []string{
+		`INSERT INTO transcript_sessions (root, owner, host, runtime, first_at, last_at)
+		 SELECT 's-pgpf-' || s, CASE WHEN s % 10 = 0 THEN '` + sqlOwnerB + `' ELSE '` + sqlOwnerA + `' END, 'h', 'claude',
+		   timestamptz '2000-01-01' + s * interval '1 hour', timestamptz '2000-01-01' + s * interval '1 hour' + interval '10 minutes'
+		 FROM generate_series(1, 330) s`,
+		`INSERT INTO transcript_units (root, stream, ukey, unit, seq, at, class, text, text_bytes)
+		 SELECT 's-pgpf-' || s, 'main', u::text, 0, u, timestamptz '2000-01-01' + s * interval '1 hour' + u * interval '1 second',
+		   'assistant-text', x, octet_length(x)
+		 FROM generate_series(1, 330) s, generate_series(1, 300) u,
+		   LATERAL (SELECT 'alpha tok' || (u % 97) || ' beta tok' || ((s * u) % 1013) || ' gamma delta' ||
+		     CASE WHEN u = 7 AND s % 25 = 0 THEN ' ` + preflightNeedle + `' ELSE '' END || ' epsilon tok' || ((s + u) % 211) || repeat(' .', 200) AS x) t`,
+		`ANALYZE transcript_sessions`,
+		`ANALYZE transcript_units`,
+	} {
+		if _, err := r.db.SQL().Exec(stmt); err != nil {
+			r.t.Fatalf("seeding for the pre-flight: %v", err)
+		}
+	}
+	// POSITIVE CONTROL for every count below: the base table holds the needle in BOTH owners' units.
+	if n := countRows(r.t, r.db, `SELECT count(*) FROM transcript_units WHERE text LIKE '%`+preflightNeedle+`%'`); n != 13 {
+		r.t.Fatalf("control: the base table holds the needle %d times, want 13 (7 of A's, 6 of B's)", n)
+	}
+}
+
+// costRE is the one number the pre-flight's message carries that depends on the table.
+var costRE = regexp.MustCompile(`estimated cost [0-9]+`)
+
+// wantTooBroad is the pre-flight's refusal, pinned as a WHOLE NORMALISED STRING (its cost replaced by `N`):
+// the message IS the steering, so a reworded remedy is a reviewed change to this literal, never a drift.
+const wantTooBroad = "refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, estimated " +
+	"cost N, limit 5000, that the planner does not expect to stop early), which the 5s timeout cuts before it answers. Narrow it so an index serves it: a time range on " +
+	"at (WHERE at >= now() - interval '7 days'), a session (WHERE session = '…'), or full-text on the indexed column " +
+	"(WHERE tsv_en @@ websearch_to_tsquery('english', 'your words')) instead of LIKE/ILIKE/~ on text or to_tsvector(text), " +
+	"which no index serves. For ranked word search with context, `cairn log search` is the faster verb."
+
+// TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes — through the PRODUCTION executor
+// ([pgstore.OpenLogQuery]) over a 99,000-unit table, with the limit lowered to 5000 so a table this tier
+// builds in seconds is "large" (MEASURED here: its sequential scan is estimated at ~8,000–9,000, every
+// index-served shape below at under ~2,500):
+//   - the shapes the eval's agents wrote — `ILIKE`/`LIKE` over `text` with no bound, `to_tsvector(text) @@`,
+//     a bare `count(*)` — are REFUSED with the `query-too-broad` kind, no SQLSTATE, and the remedy
+//     message; and a refused statement NEVER RAN (one whose every row would sleep answers at once);
+//   - every remedy the message names is ADMITTED and answers correctly: a time range on `at`, a session,
+//     and `tsv_en @@` in both operand orders — and the full-text count is A's 7, never B's 6 too;
+//   - at the PRODUCTION limit the same table's unbounded `ILIKE` is admitted (a small instance is never
+//     refused), and so is the escape battery's three-unit world at the lowered limit.
+func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing.T) {
+	r := newSQLRig(t)
+	ctx := context.Background()
+	open := func() *pgstore.LogQuerier {
+		t.Helper()
+		q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { q.Close() })
+		return q
+	}
+	unbounded := `SELECT session, at FROM log_units WHERE text ILIKE '%` + preflightNeedle + `%'`
+	restore := pgstore.SetLogQueryScanCostLimitForTest(5000)
+	defer restore()
+	// The three-unit world: the same unbounded statement is admitted — a scan of a small table is the
+	// right plan, and the rule reads its cost.
+	if ans, err := open().Query(ctx, unbounded, 10, 1<<20); err != nil || len(ans.Rows) != 0 {
+		t.Fatalf("on the three-unit world: %v rows, %v; want an answer (no row holds the needle)", len(ans.Rows), err)
+	}
+	r.seedForPreflight()
+	q := open()
+	for _, stmt := range []string{
+		unbounded,
+		`SELECT count(*) FROM log_units WHERE text LIKE '%` + preflightNeedle + `%'`,
+		`SELECT count(*) FROM log_units WHERE to_tsvector('english', text) @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`,
+		`SELECT count(*) FROM log_units`,
+		// A word in EVERY unit, counted: the GIN index cannot help, the planner scans, and must finish.
+		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', 'gamma')`,
+		// Every row it read would sleep 2 s: a refusal that RAN it would take the whole timeout.
+		`SELECT session FROM log_units WHERE text ILIKE '%` + preflightNeedle + `%' AND pg_sleep(2) IS NOT NULL`,
+	} {
+		start := time.Now()
+		_, err := q.Query(ctx, stmt, 10, 1<<20)
+		elapsed := time.Since(start)
+		var rf *transcript.QueryRefusal
+		if !errors.As(err, &rf) || rf.Kind != transcriptwire.ErrorQueryTooBroad || rf.Code != "" {
+			t.Errorf("%s: %v (%T), want the pre-flight's refusal", stmt, err, err)
+			continue
+		}
+		if got := costRE.ReplaceAllString(rf.Message, "estimated cost N"); got != wantTooBroad {
+			t.Errorf("%s: the message moved:\n got %s\nwant %s", stmt, got, wantTooBroad)
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Errorf("%s: refused after %s — the statement ran before it was refused", stmt, elapsed)
+		}
+	}
+	for stmt, want := range map[string]string{
+		// Sessions 24..49 start inside the range; unit 7 of 25 (A's) holds the needle, 50 is outside.
+		`SELECT count(*) FROM log_units WHERE at >= timestamptz '2000-01-02' AND at < timestamptz '2000-01-03 02:00'
+		   AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
+		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-75' AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
+		// B's session: the view serves it nothing, and the pre-flight admits the shape.
+		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-50' AND text ILIKE '%` + preflightNeedle + `%'`:          `[[0]]`,
+		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`:      `[[7]]`,
+		`SELECT count(*) FROM log_units WHERE to_tsquery('english', '` + preflightNeedle + `') @@ tsv_en`:                `[[7]]`,
+		`SELECT min(session) FROM log_units WHERE tsv_en @@ plainto_tsquery('english', 'gamma ` + preflightNeedle + `')`: `[["s-pgpf-125"]]`,
+		// 297 of the fixture sessions are A's, plus the three-unit world's one.
+		`SELECT count(*) FROM log_sessions`: `[[298]]`,
+		`SELECT 1`:                          `[[1]]`,
+	} {
+		ans, err := q.Query(ctx, stmt, 10, 1<<20)
+		if err != nil || fmt.Sprint(ans.Rows) != want {
+			t.Errorf("%s: %v, %v; want %s", stmt, ans.Rows, err, want)
+		}
+	}
+	// ROWS, not a count, under a small row cap — the executor's `LIMIT <rows+1>` is what makes the planner
+	// prefer a scan it expects to stop early. The rare word: answered (by the index or by an early stop).
+	// The word in every unit: the scan stops at the cap, and the rule must not refuse it (the root's cost
+	// is discounted) — the first draft did, and refused the remedy it names.
+	for stmt, want := range map[string]int{
+		`SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`: 3,
+		`SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', 'gamma')`:                   3,
+		`SELECT session FROM log_units WHERE text ILIKE '%gamma%'`:                                                 3,
+	} {
+		ans, err := q.Query(ctx, stmt, 3, 1<<20)
+		if err != nil || len(ans.Rows) != want || ans.TruncatedBy != transcriptwire.TruncatedByRows {
+			t.Errorf("%s (3 rows): %d rows truncated=%q, %v; want %d, cut by rows", stmt, len(ans.Rows), ans.TruncatedBy, err, want)
+		}
+	}
+	// At the PRODUCTION limit the same table is small: its unbounded scan is admitted.
+	restore()
+	if _, err := open().Query(ctx, unbounded, 10, 1<<20); err != nil {
+		t.Errorf("at the production limit (%d), a 99,000-unit table's scan was refused: %v", pgstore.LogQueryScanCostLimit, err)
+	}
+}
+
+// explainAsTheRole is the plan the query role gets for `stmt`, as text.
+func (r *sqlRig) explainAsTheRole(stmt string) string {
+	r.t.Helper()
+	p := r.pool(r.realDSN(), true, false)
+	rows, err := p.Query(`EXPLAIN (COSTS OFF) ` + stmt)
+	if err != nil {
+		r.t.Fatalf("EXPLAIN %s: %v", stmt, err)
+	}
+	defer rows.Close()
+	var b strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			r.t.Fatal(err)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+// TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark — the GIN-through-barrier
+// measurement, kept as a test. Provisioning marks EXACTLY `ts_match_vq`/`ts_match_qv` LEAKPROOF, and with
+// the mark the role's `tsv_en @@ …` plans a Bitmap Index Scan on the GIN index BELOW the barrier. CONTROL:
+// with the mark removed the same statement plans a sequential scan with `@@` filtered ABOVE the view
+// (`Subquery Scan`) — the shape Postgres gives it out of the box — and the pre-flight refuses it; and
+// re-provisioning puts the mark back.
+func TestFullTextThroughTheBarrierUsesTheIndexBecauseOfTheLeakproofMark(t *testing.T) {
+	r := newSQLRig(t)
+	r.seedForPreflight()
+	ctx := context.Background()
+	leakproof := func() []string {
+		t.Helper()
+		rows, err := r.db.SQL().Query(`SELECT p.oid::regprocedure::text FROM pg_proc p
+			WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proleakproof AND p.proname LIKE 'ts\_%' ORDER BY 1`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var s string
+			if err := rows.Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, s)
+		}
+		return out
+	}
+	if got, want := leakproof(), []string{"ts_match_qv(tsquery,tsvector)", "ts_match_vq(tsvector,tsquery)"}; !slices.Equal(got, want) {
+		t.Fatalf("after provisioning the leakproof ts_ functions are %v, want exactly %v", got, want)
+	}
+	stmt := `SELECT session FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`
+	plan := r.explainAsTheRole(stmt)
+	if !strings.Contains(plan, "Bitmap Index Scan on transcript_units_tsv_en_idx") || strings.Contains(plan, "Seq Scan on transcript_units") {
+		t.Errorf("with the mark, the role's full-text plan does not use the GIN index:\n%s", plan)
+	}
+	defer pgstore.SetLogQueryScanCostLimitForTest(5000)()
+	for _, sig := range pgstore.LogQueryLeakproofFunctionsForTest() {
+		if _, err := r.db.SQL().Exec(`ALTER FUNCTION pg_catalog.` + sig + ` NOT LEAKPROOF`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan = r.explainAsTheRole(stmt)
+	if !strings.Contains(plan, "Seq Scan on transcript_units") || !strings.Contains(plan, "Subquery Scan on log_units") {
+		t.Errorf("CONTROL: without the mark the plan should scan and filter above the barrier:\n%s", plan)
+	}
+	q, err := pgstore.OpenLogQuery(ctx, r.realDSN(), sqlOwnerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	// A COUNT, so no LIMIT discounts the scan (rows under a small cap are the first test's: the planner may
+	// expect a scan to stop early, and the rule then admits it).
+	count := `SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`
+	var rf *transcript.QueryRefusal
+	if _, err := q.Query(ctx, count, 10, 1<<20); !errors.As(err, &rf) || rf.Kind != transcriptwire.ErrorQueryTooBroad {
+		t.Errorf("CONTROL: without the mark the full-text count scans, and the pre-flight should refuse it: %v", err)
+	}
+	if err := r.provision(sqlOwnerA); err != nil {
+		t.Fatal(err)
+	}
+	if got := leakproof(); len(got) != 2 {
+		t.Errorf("re-provisioning did not restore the mark: %v", got)
+	}
+	if ans, err := q.Query(ctx, count, 10, 1<<20); err != nil || fmt.Sprint(ans.Rows) != `[[7]]` {
+		t.Errorf("re-provisioned, the full-text count answered %v, %v; want A's 7", ans.Rows, err)
 	}
 }
