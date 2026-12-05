@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -505,6 +506,7 @@ def runs(monkeypatch):
                      "handoff": t.handoff, "slim": t.l0_slim_home, "full": t.l0_home,
                      "slim_text": (Path(t.l0_slim_home) / ENTRY_PATH).read_text() if t.l0_slim_home else None,
                      "log_env": dict(t.log_env)})
+        shutil.rmtree(cfg.scratch_root, ignore_errors=True)     # what the real run_all's `finally` does
         return []
     monkeypatch.setattr(RU, "run_all", fake)
     return seen
