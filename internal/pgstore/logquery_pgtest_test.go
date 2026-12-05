@@ -1182,7 +1182,9 @@ var costRE = regexp.MustCompile(`estimated cost [0-9]+`)
 // the message IS the steering, so a reworded remedy is a reviewed change to this literal, never a drift.
 const wantTooBroad = "refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, estimated " +
 	"cost N, limit 5000, that the planner does not expect to stop early), which the 5s timeout cuts before it answers. Narrow it so an index serves it: a time range on " +
-	"at (WHERE at >= now() - interval '7 days') or a session (WHERE session = '…'). No index serves a text match here " +
+	"at (WHERE at >= now() - interval '7 days') or a session (WHERE session = '…'). A session set chosen through a " +
+	"subquery or join on log_sessions is NOT a bound (the plan still scans every unit): list the session ids literally " +
+	"(WHERE session IN ('…', '…')). No index serves a text match here " +
 	"(LIKE/ILIKE/~ on text, to_tsvector(text) or tsv_en @@), so it needs one of those bounds. To find words across the " +
 	"whole archive, use `cairn log search`."
 
@@ -1232,6 +1234,9 @@ func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing
 		// A RARE word, counted, in both operand orders: `@@` stays above the barrier, so it scans as well.
 		`SELECT count(*) FROM log_units WHERE tsv_en @@ websearch_to_tsquery('english', '` + preflightNeedle + `')`,
 		`SELECT count(*) FROM log_units WHERE to_tsquery('english', '` + preflightNeedle + `') @@ tsv_en`,
+		// Sessions picked out THROUGH log_sessions (#337 audit F4): a semi-join over a units scan, refused —
+		// which is why the message says to list the ids literally.
+		`SELECT count(*) FROM log_units WHERE session IN (SELECT session FROM log_sessions WHERE first_at >= timestamptz '2000-01-02')`,
 		// Every row it read would sleep 2 s: a refusal that RAN it would take the whole timeout.
 		`SELECT session FROM log_units WHERE text ILIKE '%` + preflightNeedle + `%' AND pg_sleep(2) IS NOT NULL`,
 	} {
@@ -1255,6 +1260,8 @@ func TestThePreflightRefusesAnUnboundedScanAndAdmitsTheNarrowedShapes(t *testing
 		`SELECT count(*) FROM log_units WHERE at >= timestamptz '2000-01-02' AND at < timestamptz '2000-01-03 02:00'
 		   AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
 		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-75' AND text ILIKE '%` + preflightNeedle + `%'`: `[[1]]`,
+		// The F4 remedy the message names: the session ids listed LITERALLY (A's 75 and 125, B's 50 served nothing).
+		`SELECT count(*) FROM log_units WHERE session IN ('s-pgpf-75', 's-pgpf-125', 's-pgpf-50') AND text ILIKE '%` + preflightNeedle + `%'`: `[[2]]`,
 		// B's session: the view serves it nothing, and the pre-flight admits the shape.
 		`SELECT count(*) FROM log_units WHERE session = 's-pgpf-50' AND text ILIKE '%` + preflightNeedle + `%'`: `[[0]]`,
 		// Full-text under a session bound: A's session holds the needle once; B's (50) is served nothing.

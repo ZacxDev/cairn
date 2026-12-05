@@ -286,7 +286,17 @@ the executor), `cmd/cairn-ui/logquery.go` (the operator mode and the self-healin
   repairs it. A real streaming hot standby was measured by hand (the PR) — the tier has none, so its standby cases
   are the identity pair and a read-only session.
 - ⚠ **What it does not claim.** Memory (above). The role reads the catalogs PUBLIC reads (names, definitions — the
-  owner literal included — settings, `pg_class.reltuples`). It can call the volatile catalog functions not
+  owner literal included — settings, `pg_class.reltuples`). It cannot read `pg_stats` or `pg_statistic` for the
+  base tables, **but the EXPLAIN pre-flight hands those statistics back one bit per statement**: its
+  refuse/admit decision is a function of `transcript_units`' whole-table planner statistics, because a
+  leakproof comparison on a view column (`text = '…'`, `class = '…'`, a `text` range) is pushed below the
+  barrier and estimated from them. Measured in #337's audit: a string only another owner's units hold is
+  admitted, an absent one refused, both answering zero rows. This is accepted **only because the route is
+  single-user** (the gate is `logQuerySetup` in `cmd/cairn-ui/logquery.go`, pinned by
+  `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`): there the statistics describe the owner's own
+  rows, plus sessions whose deletion is still in flight. If the route is ever enabled on a multi-user
+  instance this decision must be re-opened (drop the pre-flight, or per-owner tables/partitions). It can
+  call the volatile catalog functions not
   revoked (`pg_sleep`; the timeout bounds it). `LIKE`/`ILIKE`/`~` and `to_tsvector(text)` through a view scan (no
   index serves them). The deny list's SPI entries are
   the known ones, not a proven-complete set. The PUBLIC revokes reach every non-superuser role but the main one;

@@ -88,7 +88,7 @@ const (
 	// pre-flight). Nothing ran and nothing was read.
 	//
 	// 🔴 ITS OWN CODE, NOT 2, because the remedy differs from every other refusal: the statement is valid
-	// and permitted, and the fix is to NARROW it (a time range on `at`, a session, or `tsv_en `) — which
+	// and permitted, and the fix is to NARROW it (a time range on `at`, or a session) — which
 	// the printed message names. A caller (an agent's harness) that branches on 2 for "the SQL is wrong"
 	// would otherwise read "too broad" as "malformed". 12, clear of doctor's 10 and of 11.
 	ExitQueryTooBroad = 12

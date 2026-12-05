@@ -64,9 +64,29 @@ import (
 // ⚠ WHAT IT DOES NOT CLAIM. The role can read the system catalogs PUBLIC can read: table and column
 // NAMES, function definitions (the owner literal in the views among them), settings, and per-table
 // statistics such as `pg_class.reltuples` — on a single-user instance those describe the owner's own
-// data. `pg_stats` is filtered to tables the role can SELECT (none of the base tables), and
-// `pg_statistic`/`pg_authid` are refused. It can call the volatile catalog functions not on the deny
-// list (`pg_sleep` among them — the timeout is what bounds it).
+// data. It cannot READ the base tables' column statistics directly: `pg_stats` is filtered to tables the
+// role can SELECT (none of the base tables), and `pg_statistic`/`pg_authid` are refused. It can call the
+// volatile catalog functions not on the deny list (`pg_sleep` among them — the timeout is what bounds it).
+//
+// 🔴 BUT THE EXPLAIN PRE-FLIGHT HANDS THOSE STATISTICS BACK, ONE BIT PER STATEMENT — ACCEPTED ONLY BECAUSE
+// THE ROUTE IS SINGLE-USER. The pre-flight's refuse/admit decision ([tooBroad]) is a function of the
+// planner's WHOLE-TABLE statistics: a caller's comparison on a view column with a leakproof built-in
+// (`texteq`, `text_lt`…, `starts_with`, the `timestamptz`/`int` comparisons) is pushed BELOW the barrier
+// and estimated from `transcript_units`' `pg_statistic` — MCV list and histogram over EVERY row of the
+// table, whoever owns it — and that estimate decides whether the root cost is discounted under the
+// executor's LIMIT, so whether the statement is refused. Measured (#337 audit round 1, PostgreSQL 18.6):
+// `WHERE text = '<a string only another owner's units hold>'` is ADMITTED and the same statement with an
+// absent string is REFUSED, while both answer the caller zero rows. So the decision reveals whether a
+// guessed value is common in the table, the frequency of `class`/`tool_name`/`stream` values, and
+// histogram bounds by bisection. No narrowing of the rule closes it: any rule that reads the plan of a
+// table shared across owners reads those statistics.
+//
+// It is acceptable ONLY because the route exists only on a `-transcript-single-user` instance — the gate
+// is `logQuerySetup` in `cmd/cairn-ui/logquery.go` (`db == nil || !reads.LogEnabled()` → the route is
+// ABSENT), pinned end to end by `TestAQueryRoleOnAMultiUserInstanceLeavesTheRouteAbsent`. There the
+// table's other rows are the owner's own, plus sessions whose deletion is still in flight. 🔴 IF THE ROUTE
+// IS EVER ENABLED ON A MULTI-USER INSTANCE, THIS DECISION MUST BE RE-OPENED: the options are dropping the
+// pre-flight (relying on the timeout) or per-owner tables/partitions so the statistics are per-owner.
 //
 // 🔴 FULL-TEXT THROUGH THE BARRIER DOES NOT USE THE GIN INDEX, AND MUST NOT BE MADE TO. A security-barrier
 // view is planned as a subquery, and the planner pushes a caller's predicate INTO it — where an index can
@@ -998,13 +1018,17 @@ func preflight(run func(string) (*sql.Rows, error), rowsQuery string, limit floa
 // Postgres tier's `TestThePreflight…` pins each shape); one that does not would turn a refusal into a loop.
 // That is why `tsv_en @@` is NOT offered as a remedy: `@@` is not leakproof, so through the barrier an
 // unbounded one scans and is itself refused (the tier pins that too). Word search over everything is
-// `cairn log search`, which reads the index outside these views.
+// `cairn log search`, which reads the index outside these views. A session set picked out THROUGH
+// `log_sessions` (`session IN (SELECT …)`, a join) plans as a semi/hash join over a units scan and is
+// refused (audit #337 round 1, F4), so the message says to list the ids literally — a two-step lookup.
 func tooBroadMessage(cost, limit float64) string {
 	return fmt.Sprintf("refused before running: the plan reads EVERY stored unit (a sequential scan of log_units, "+
 		"estimated cost %.0f, limit %.0f, that the planner does not expect to stop early), which the %s timeout "+
 		"cuts before it answers. Narrow it so an index serves it: "+
 		"a time range on at (WHERE at >= now() - interval '7 days') "+
 		"or a session (WHERE session = '…'). "+
+		"A session set chosen through a subquery or join on log_sessions is NOT a bound (the plan still scans "+
+		"every unit): list the session ids literally (WHERE session IN ('…', '…')). "+
 		"No index serves a text match here (LIKE/ILIKE/~ on text, to_tsvector(text) or tsv_en @@), so it needs "+
 		"one of those bounds. To find words across the whole archive, use `cairn log search`.",
 		cost, limit, LogQueryStatementTimeout)
