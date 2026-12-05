@@ -342,6 +342,10 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 
 	var text, status, exitLabel string
 	var malformed []store.MalformedEntry
+	// Phase 3a: the L2 citation pointers under the printed bullets, and the operand an
+	// explicit L0 miss tells the caller to search L2 for. See `citationBlock`, `l0MissLine`.
+	var pointers []citationPointer
+	var missQuery string
 	// recalled is the recall report, kept for `--json`; nil on the search branch.
 	var recalled *report.RecallReport
 	if isSearch {
@@ -379,6 +383,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		env.recordNamed(alias, rep.Status, rep.MalformedElsewhere)
 		text = rep.RenderText(env.host(), nil, label)
 		status, malformed = rep.Status, rep.Malformed
+		pointers, missQuery = searchPointers(rep), opts.Query
 		// 🔴 SEARCH USES ITS OWN EXIT LABEL. `SearchReport.Label()` names the scopes SEARCHED;
 		// passing the query instead made the reader's failure sentence say "`lease` holds 1
 		// entry file" — naming the search term as if it were a scope path.
@@ -447,6 +452,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		env.recordNamed(alias, rep.Status, rep.MalformedElsewhere)
 		text = rep.RenderText(env.host(), nil, label)
 		status, malformed = rep.Status, rep.Malformed
+		pointers, missQuery = recallPointers(rep), recallMissQuery(opts, scope)
 		// ⚠ THE EXIT LABEL IS DERIVED, NOT AN ATTRIBUTE. The recall report has no label field,
 		// and assuming it did was an AttributeError that took every recall to exit 1 on the
 		// Python side. Derived exactly as the pod's own `Reader.Recall` derives it.
@@ -466,7 +472,8 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if warning != "" {
 			fmt.Fprintln(env.Stderr, warning)
 		}
-		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning)); err != nil {
+		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning,
+			pointers, l0MissCommand(status, missQuery))); err != nil {
 			return 0, err
 		}
 		return code, nil
@@ -474,6 +481,15 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 
 	fmt.Fprint(env.Stdout, RecallPreamble(state.Name, state.Detail, label))
 	fmt.Fprintln(env.Stdout, text)
+	// 🔴 PHASE 3a, AFTER THE SHARED REPORT AND NEVER INSIDE IT: the renderer's bytes are the
+	// pod's too, pinned by frozen goldens, so the client's additions are lines of its own.
+	if block := citationBlock(pointers); block != "" {
+		fmt.Fprintln(env.Stdout, block)
+	}
+	if miss := l0MissLine(status, missQuery); miss != "" {
+		fmt.Fprintln(env.Stdout)
+		fmt.Fprintln(env.Stdout, miss)
+	}
 	// 🔴 THE READER'S OWN EXIT CODE, PASSED THROUGH. Hardcoding 0 here was a measured defect:
 	// on an all-malformed scope the reader exited 3 and the client exited 0. The stdout text
 	// was loud either way, so a human was not deceived — but a machine consumer branches on
@@ -506,6 +522,9 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 	}
 	worst := ExitOK
 	var unread []string
+	// anyHit is whether ANY instance answered with something other than an L0 miss; the
+	// explicit miss is printed once, only when every instance was read and none had one.
+	anyHit := false
 	for _, instance := range routing.Instances {
 		cache, cacheErr := instanceCache(opts, instance.Alias)
 		if cacheErr != nil {
@@ -539,7 +558,13 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 		fmt.Fprintln(env.Stdout, BannerNamed(state.Name, state.Detail, instance.Alias))
 		fmt.Fprintln(env.Stdout)
 		fmt.Fprintln(env.Stdout, rep.RenderText(env.host(), nil, instance.Alias))
+		if block := citationBlock(searchPointers(rep)); block != "" {
+			fmt.Fprintln(env.Stdout, block)
+		}
 		fmt.Fprintln(env.Stdout)
+		if l0MissLine(rep.Status, opts.Query) == "" {
+			anyHit = true
+		}
 		code, warning := report.ExitFor(rep.Status, rep.Label(), rep.Malformed)
 		if warning != "" {
 			fmt.Fprintln(env.Stderr, warning)
@@ -552,6 +577,8 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 			"NOT an answer about the ones that did not, and 'no matches' above does not mean "+
 			"the query matches nothing.\n", len(unread), len(routing.Instances),
 			joinComma(unread))
+	} else if !anyHit {
+		fmt.Fprintln(env.Stdout, l0MissLine(report.StatusSearchNoMatch, opts.Query))
 	}
 	return worst, nil
 }
@@ -595,6 +622,12 @@ func emptyState(state State) State {
 func Validate(env Env, opts Options) (int, error) {
 	if opts.File != "" {
 		return validateFile(env, opts)
+	}
+	// `--base` and `--json` judge ONE draft. A cached scope has no base to diff against, so
+	// neither means anything without `--file`; refused rather than ignored.
+	if opts.Base != "" || opts.JSON {
+		fmt.Fprintln(env.Stderr, "cairn: validate --base and --json apply only with --file (they judge one draft against its base)")
+		return ExitUsage, nil
 	}
 	if opts.HasRef {
 		fmt.Fprintln(env.Stderr, "cairn: validate --ref applies only with --file (it names the ref the draft will be written under)")
@@ -963,6 +996,13 @@ func Append(env Env, opts Options) (int, error) {
 			runes, write.BulletTextMax, runes-write.BulletTextMax)
 		return ExitUsage, nil
 	}
+	// 🔴 PHASE 3a, BEFORE THE NETWORK: an append is ALWAYS one new bullet, so a declared
+	// `OPEN:`/`RESOLVED` in it always ADDS a marker and is refused, and its kind is judged.
+	// There is no base to consult; closing a frozen `OPEN:` is a `put` (a flip in place).
+	if code := policyRefusal(env, "append", write.JudgeAppend(opts.Text),
+		policyBase{Source: "none", Why: "no base: an append always adds one new bullet"}); code != ExitOK {
+		return code, nil
+	}
 	alias, cfg, _, err := writeInstance(opts, scope)
 	if err != nil {
 		return 0, err
@@ -1029,6 +1069,10 @@ func Put(env Env, opts Options) (int, error) {
 		return ExitUsage, nil
 	}
 	revision := opts.IfMatch
+	// base is what the Phase 3a policy judges the draft against: the cached bytes the
+	// revision was derived from, or, with an explicit `--if-match`, the cached copy only when
+	// its bytes ARE that revision (`explicitIfMatchBase`).
+	var base policyBase
 	// 🔴 THE ROUTE IS RESOLVED BEFORE THE REVISION IS DERIVED, AND THE ORDER IS THE WHOLE
 	// POINT. The precondition is `sha256(<the ROUTED store's bytes>)`, so a sync and a glob
 	// against the DEFAULT instance's cache — which is what `opts.Cache` is — computes it from
@@ -1117,6 +1161,15 @@ func Put(env Env, opts Options) (int, error) {
 		sum := sha256.Sum256(data)
 		revision = hex.EncodeToString(sum[:])[:16]
 		fmt.Fprintf(env.Stderr, "cairn: derived If-Match %s from the live snapshot\n", revision)
+		// 🔴 THE SAME BYTES THE PRECONDITION WAS DERIVED FROM, so the base the freeze judges
+		// against is exactly the version the server will compare the `If-Match` with.
+		base = policyBase{Data: data, Source: "derived", Path: matches[0],
+			Why: "the live-synced entry at revision " + revision}
+	} else {
+		base = explicitIfMatchBase(cache, scope, opts.Ref, revision)
+	}
+	if code := policyRefusal(env, "put", write.JudgeEntry(base.Data, payload), base); code != ExitOK {
+		return code, nil
 	}
 	// 🔴 HERE, NOT ABOVE — the oracle's `cmd_put` loads the config on this line too, and the
 	// position is the whole content of the fix above.
@@ -1160,6 +1213,13 @@ func Create(env Env, opts Options) (int, error) {
 	if readErr != nil {
 		fmt.Fprintf(env.Stderr, "cairn: cannot read --file %s: %s\n", opts.File, pyOSError(readErr))
 		return ExitUsage, nil
+	}
+	// 🔴 PHASE 3a: A CREATE HAS NO BASE, so every journal bullet is new and every declared
+	// marker is ADDED. Judged before the credentials are loaded, so the refusal does not
+	// depend on this host's config.
+	if code := policyRefusal(env, "create", write.JudgeEntry(nil, payload),
+		policyBase{Source: "none", Why: "no base: a create has no prior bytes"}); code != ExitOK {
+		return code, nil
 	}
 	alias, cfg, _, err := writeInstance(opts, scope)
 	if err != nil {
@@ -1270,7 +1330,12 @@ func listedScopes(lines []string) []string {
 // IN BOTH MODES the pod's request-size cap (`write.MaxEntryBytes`) is checked first, since
 // an oversize body is refused before any parse.
 //
-// OFFLINE BY CONSTRUCTION: no sync, no cache, no network. Exit 0 when accepted, 5
+// PHASE 3a: the draft is also judged against a BASE (`validateBase`: `--base PATH`, else the
+// routed instance's cached copy of the entry, read without a sync, else none) for the bullet
+// kinds (an advisory on stderr) and the `OPEN:`/`RESOLVED` freeze (refused at 5). `--json`
+// prints the versioned document (`validateDoc`) in place of the text lines.
+//
+// OFFLINE BY CONSTRUCTION: no sync, no network; the cache is read only for the base. Exit 0 when accepted, 5
 // (`ExitCorrupt`, the same code a malformed CACHED entry gives) when refused, 2 when the
 // file cannot be read, or the scope/ref is not a path component the store accepts. The write-protocol advisories print
 // below the verdict exactly as they do for a cached scope, and move no exit code.
@@ -1313,10 +1378,23 @@ func validateFile(env Env, opts Options) (int, error) {
 		scope, filename = foldedScope, folded+".md"
 	}
 	label := opts.File
+	// 🔴 THE BASE IS RESOLVED BEFORE ANY VERDICT, so an unreadable `--base` is a usage error
+	// (2) and never a judgement made against no base, which would count every existing
+	// `OPEN:` in the draft as added.
+	base, baseErr := validateBase(opts, scope, filename)
+	if baseErr != nil {
+		fmt.Fprintf(env.Stderr, "cairn: validate --base: cannot read %s: %v\n", opts.Base, baseErr)
+		return ExitUsage, nil
+	}
 	if info.Size() > write.MaxEntryBytes {
-		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %d bytes is over the %d-byte body "+
-			"the store accepts — the write would be refused before it was read\n",
-			label, info.Size(), write.MaxEntryBytes)
+		refusal := fmt.Sprintf("%d bytes is over the %d-byte body the store accepts — the "+
+			"write would be refused before it was read", info.Size(), write.MaxEntryBytes)
+		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %s\n", label, refusal)
+		if opts.JSON {
+			doc := newValidateDoc(opts.File, scope, filename, base, write.BulletPolicy{})
+			doc.Exit, doc.Refusal = ExitCorrupt, refusal
+			return ExitCorrupt, writeJSON(env.Stdout, doc)
+		}
 		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)
 		return ExitCorrupt, nil
 	}
@@ -1325,15 +1403,35 @@ func validateFile(env Env, opts Options) (int, error) {
 		fmt.Fprintf(env.Stderr, "cairn: validate --file: cannot read %s: %v\n", opts.File, err)
 		return ExitUsage, nil
 	}
-	if checkErr := write.CheckEntryBytes(data, scope, filename); checkErr != nil {
+	// 🔴 PHASE 3a: THE BULLET POLICY, JUDGED AGAINST THE BASE (`write.JudgeEntry`). The kind
+	// finding is a stderr WARNING and moves no exit code while `write.KindEnforcement` is
+	// advisory; a newly ADDED lifecycle marker is a refusal at 5, the code a draft the write
+	// would refuse already gets here. The body check runs first and wins the refusal text:
+	// an entry the loader rejects is the more basic defect.
+	policy := write.JudgeEntry(base.Data, data)
+	printKindAdvisory(env, label, policy)
+	code, refusal := ExitOK, ""
+	checkErr := write.CheckEntryBytes(data, scope, filename)
+	switch {
+	case checkErr != nil:
+		code, refusal = ExitCorrupt, checkErr.Error()
 		fmt.Fprintf(env.Stderr, "cairn: %s: malformed: %s\n", label, checkErr)
-		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)
-		printAdvisories(env, label, []string{opts.File})
-		return ExitCorrupt, nil
+	case policy.Refusal(base.Why) != "":
+		code, refusal = ExitCorrupt, policy.Refusal(base.Why)
+		fmt.Fprintf(env.Stderr, "🔴 cairn: %s: %s\n", label, refusal)
 	}
-	fmt.Fprintf(env.Stdout, "cairn: %s: 1 of 1 entry file(s) parse, 0 malformed\n", label)
+	if opts.JSON {
+		doc := newValidateDoc(opts.File, scope, filename, base, policy)
+		doc.Exit, doc.Accepted, doc.Refusal = code, code == ExitOK, refusal
+		return code, writeJSON(env.Stdout, doc)
+	}
+	if checkErr != nil {
+		fmt.Fprintf(env.Stdout, "cairn: %s: 0 of 1 entry file(s) parse, 1 malformed\n", label)
+	} else {
+		fmt.Fprintf(env.Stdout, "cairn: %s: 1 of 1 entry file(s) parse, 0 malformed\n", label)
+	}
 	printAdvisories(env, label, []string{opts.File})
-	return ExitOK, nil
+	return code, nil
 }
 
 // printAdvisories prints the four write-protocol advisory blocks for a set of entry files, each

@@ -806,21 +806,23 @@ func openActionsBlock(nScanned int, openActions []OpenAction) []string {
 	if len(declared) > 0 {
 		out = append(out, fmt.Sprintf(
 			"  🔴 %d declared `OPEN:` — exact, the writer said so. Re-check against the "+
-				"repo; if it landed, rewrite as `RESOLVED <sha>:`.", len(declared)))
+				"repo; if it landed, rewrite as `RESOLVED <sha>:` in place.", len(declared)))
 		quote(declared)
 	}
 	if len(near) > 0 {
 		out = append(out, fmt.Sprintf(
 			"  🔴 %d bullet(s) look like an ATTEMPTED marker that did not parse — they "+
-				"declare nothing and show no badge. Fix the line: the marker follows "+
-				"`YYYY-MM-DD: `, is upper-case, carries no emphasis or parenthetical, "+
-				"and ends in `:`.", len(near)))
+				"declare nothing and show no badge. Do NOT repair the marker: "+
+				"`OPEN:`/`RESOLVED` markers are FROZEN, so a repaired one is an ADDED "+
+				"marker and the write is refused. "+freezeRemedySentence+", and reword "+
+				"the bullet without a marker (a `conclusion:` once it is done).", len(near)))
 		quote(near)
 	}
 	if len(guessed) > 0 {
 		out = append(out, fmt.Sprintf(
 			"  ⚠ %d unmarked bullet(s) that READ like an open action. AT LEAST this "+
-				"many — two measured phrasings, unknown recall.", len(guessed)))
+				"many — two measured phrasings, unknown recall. Do NOT mark them `OPEN:` "+
+				"(an added marker is refused): "+freezeRemedy+".", len(guessed)))
 		quote(guessed)
 	}
 	if len(unverifiable) > 0 {
@@ -920,7 +922,9 @@ func droppedLinesBlock(nScanned int, dropped []DroppedLineFinding) []string {
 			"  🔴 %d of them look%s like a `OPEN:`/`RESOLVED:` DECLARATION. That is "+
 				"an open action the store is actively failing to report — it raises "+
 				"no badge and is counted in no openness total, because the bullet "+
-				"that would carry it no longer exists.",
+				"that would carry it no longer exists. Restoring it WITH its marker adds "+
+				"one, which the `OPEN:`/`RESOLVED` freeze refuses: restore the text "+
+				"without the marker, and "+freezeRemedy+".",
 			marked, plural))
 	}
 	for _, d := range dropped {
@@ -943,10 +947,10 @@ func droppedLinesBlock(nScanned int, dropped []DroppedLineFinding) []string {
 
 // reachabilityBlock is the MARKER-REACHABILITY advisory.
 //
-// 🔴 ITS OWN BLOCK, BECAUSE IT IS ITS OWN SHAPE. Every remedy a near-miss advisory
-// names — "fix the LINE", "rewrite as `RESOLVED <sha>:`" — is wrong here. A marker
-// on a continuation line is spelled correctly; the edit it needs is to be PROMOTED
-// to a bullet of its own.
+// 🔴 ITS OWN BLOCK, BECAUSE IT IS ITS OWN SHAPE. A marker on a continuation line is
+// spelled correctly; before Phase 3a its remedy was to PROMOTE it to a bullet of its
+// own. Under the `OPEN:`/`RESOLVED` freeze that promotion ADDS a declared marker and is
+// refused, so the remedy is now the freeze's: track the work elsewhere, drop the marker.
 func reachabilityBlock(nScanned int, unreachable []UnreachableMarkerFinding) []string {
 	if len(unreachable) == 0 {
 		return []string{"", fmt.Sprintf(
@@ -962,9 +966,10 @@ func reachabilityBlock(nScanned int, unreachable []UnreachableMarkerFinding) []s
 			"marker pattern is anchored at position 0 of a bullet's OPENING line, so "+
 			"this declares NOTHING: it raises neither the `OPEN` badge nor "+
 			"`NEAR-MISS`. 🔴 It is NOT a near-miss and is NOT counted as one — a "+
-			"near-miss is mis-spelled where the parser looks and is fixed by editing "+
-			"the line; this is fixed by PROMOTING the line to a top-level bullet of "+
-			"its own.",
+			"near-miss is mis-spelled where the parser looks, this is spelled right "+
+			"where it does not look. Either way, do NOT promote it to a bullet of its own: that ADDS a "+
+			"declared marker, which the `OPEN:`/`RESOLVED` freeze refuses. "+
+			freezeRemedySentence+", and reword the line without the marker.",
 		len(unreachable), nScanned, ReasonUnreachableMarker)}
 	for _, u := range unreachable {
 		out = append(out,
@@ -982,6 +987,17 @@ func reachabilityBlock(nScanned int, unreachable []UnreachableMarkerFinding) []s
 		advisoryFooter)
 	return out
 }
+
+// freezeRemedy is where still-open work goes now that Phase 3a FREEZES `OPEN:`/`RESOLVED`
+// lifecycle markers (`write.BulletPolicy.MarkersAdded`; cairn #338). 🔴 Every
+// advisory remedy that used to turn a non-declaring line INTO a marker — repair a near-miss,
+// promote an out-of-reach marker, restore a dropped `OPEN:` as it was — now names this one
+// instead, because following the old advice gets the write refused. The flip `OPEN:` →
+// `RESOLVED <sha>:` in place is still allowed and is still advised.
+const freezeRemedy = "track work that is still open as a handoff next-step or an HQ task"
+
+// freezeRemedySentence is `freezeRemedy` opening a sentence.
+const freezeRemedySentence = "Track work that is still open as a handoff next-step or an HQ task"
 
 // advisoryFooter is the sentence the DROPPED-LINE and MARKER-REACHABILITY blocks end
 // on, written once because it is one claim: these findings change no verdict, and the
