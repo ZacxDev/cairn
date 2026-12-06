@@ -335,7 +335,7 @@ count as `other` and were cut, along with every other non-kind bullet.
 
 **Operator decision (2026-12-05): hold.** The kind check stays advisory (`write.KindEnforcement`
 unchanged) and the per-handoff touch write is NOT retired; the warn-now counts keep accruing. The
-marker freeze (§8 Q3) shipped independently of this gate: client in cairn#338 / devrc#3567, pod at
+marker freeze (§8 Q3) shipped independently of this gate: client in cairn#338 and the agent-config repo's skills, pod at
 `sha-710d15c`.
 
 **After rollout:** L0 bullets per week fall, with ≥90% of new bullets carrying a valid kind (checked
