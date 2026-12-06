@@ -314,6 +314,30 @@ corpus, ≥6 repeats, paired:
 - (d) cost per answer of `both-slim+route` ≤ `both-full`;
 - (e) `none` = 0 in every repeat.
 
+**Outcome (run 2026-12-05, cairn#339 harness, $12.14 of a $14 cap).** Six repeats per arm; `both`
+and `l2` pool the four baseline repeats with two top-up repeats, which the harness refuses unless
+`--pool-clients` names the reason (only `log query` changed between the two clients, and every arm
+ran `--no-query`). Paired bootstrap over questions, 20,000 resamples, differences in answers:
+
+- (a) **Held only at the edge.** `both-slim+route` − `both-full`: overall −1.33, 95% CI
+  [−4.17, +1.50]; L0-unique −1.33 [−3.17, +0.50]. Both point estimates are below full. Plain
+  `both-slim` is significantly below full overall (−2.33 [−4.67, −0.17]) and on L0-unique
+  (−1.33 [−2.67, −0.17]).
+- (b) **Met.** `l2+handoff` − `both-full` on L0-unique: −5.50 [−6.83, −4.00]. C stays off the table.
+- (c) **Not shown.** L0-trap under `+route`: +1.00 vs `both-slim` [−1.00, +2.67]; +0.33 vs full
+  [−1.17, +1.67].
+- (d) **Failed.** $0.0098 per answer for `both-slim+route` against $0.0087 for `both-full` ($0.0091
+  against the same-day top-up runs alone).
+- (e) **Met.** `none` scored 0 in all six repeats.
+
+The slim artifact cut by the literal rule (operator decision): bullets carrying `OPEN:`/`RESOLVED`
+count as `other` and were cut, along with every other non-kind bullet.
+
+**Operator decision (2026-12-05): hold.** The kind check stays advisory (`write.KindEnforcement`
+unchanged) and the per-handoff touch write is NOT retired; the warn-now counts keep accruing. The
+marker freeze (§8 Q3) shipped independently of this gate: client in cairn#338 and the agent-config repo's skills, pod at
+`sha-710d15c`.
+
 **After rollout:** L0 bullets per week fall, with ≥90% of new bullets carrying a valid kind (checked
 by `validate`, not sampled), and the next quarterly eval does not regress.
 
@@ -345,6 +369,19 @@ The arm's tool text **already** told the model to filter by time or session and 
 3. **Do not raise the timeout as the primary fix.** Memory on the standby is bounded by nothing
    but its sizing (v1 plan §6.2). Longer unfiltered scans cost more and, on this evidence, answer
    nothing new.
+⚠ **CORRECTED (2026-12-05, cairn#337): points 1 and 2 above are superseded — do not follow the
+`tsv_en @@` remedy.** The pre-flight shipped, but its refusal (400 `query-too-broad`, client exit
+12) names a different pair of remedies: bound the statement by time/session, or use `log search`.
+Point 2 was answered by a leak, not by an `EXPLAIN`: marking the full-text match functions
+(`ts_match_vq`/`ts_match_qv`) LEAKPROOF so `@@` could go below the barrier let a caller probe
+another owner's rows, because `TS_execute_recurse` short-circuits `&` and `check_stack_depth`
+then acts as an error oracle. Provisioning now sets both NOT LEAKPROOF on every run
+(`internal/pgstore/logquery.go`, guarded by `TestAFullTextProbeCannotTellWhetherAnotherOwnerHoldsAWord`
+and `TestProvisioningClearsALeakproofMarkOnFullTextMatch`). So `@@` through `log_units` cannot use
+the GIN index, and an unbounded full-text query is refused rather than scanned. The route is also
+single-user only (`-transcript-single-user`), and the planner statistics exposed by the `EXPLAIN`
+pre-flight are accepted under that gate (operator decision, documented in the same file).
+
 4. **Retire criterion.** If after (1)–(2) the §6 eval still shows no paired lift at ≥6 repeats,
    take `query` out of the agent tool text. Keep the verb, since it is cheap and useful to
    operators, and keep the battery.
@@ -387,7 +424,8 @@ The arm's tool text **already** told the model to filter by time or session and 
 ## What could not be verified here
 
 - The cause of the write-volume drop (§2.3) and the date of the 1,425-invocation telemetry figure.
-- Whether `@@` on `tsv_en` uses the GIN index through the `security_barrier` view (§7 point 2).
+- ~~Whether `@@` on `tsv_en` uses the GIN index through the `security_barrier` view (§7 point 2).~~
+  Resolved 2026-12-05 (cairn#337): it cannot, because `@@` must stay NOT LEAKPROOF; see §7.
 - How much of r07's 0/6 is the strict judge rather than the routing failure. A lenient re-grade of
   those 12 answers would settle it.
 - Whether a stronger consolidator would recover r02/r03-type conclusions (§4).
