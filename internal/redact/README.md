@@ -257,7 +257,8 @@ When two rules' spans overlap they merge, and the EARLIER rule in the table name
   **The LIVE sweeps are OPT-IN** (`-redact.live-budget`; skipped by default, so they never fail
   `go test ./...`): this repository's tracked text, enumerated in `budget_live_data_test.go`, and
   the toolchain's standard library (a 1-in-8 sample; the whole tree with `-redact.stdlib-full`),
-  a ceiling per rule exact at go1.25.14. Whether CI should run them is open (plan T1). Measured
+  a ceiling per rule exact at go1.26.11 (re-measured at the 1.25 → 1.26 move: the sample grew
+  354,088 → 386,470 lines and damaged lines 858 → 1,102, entropy 819 → 1,063, with the redactor unchanged). Whether CI should run them is open (plan T1). Measured
   with them at round 6, whole standard library (3,027,865 lines): 10,285 damaged lines at round 4,
   11,182 at round 5, 4,790 at round 6 (key-context 117 → 156 → 54 lines, `.netrc` 9 → 12 → 8);
   this repository (300,774 lines): 1,422 → 1,419 → 224, of which neutral files 31 → 31 → 19.

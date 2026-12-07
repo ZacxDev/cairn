@@ -517,14 +517,14 @@ func writeLiveBudget(t *testing.T, clean []damagedLine, fixtures int) {
 // ⚠ READ THE ENTROPY ROW FOR WHAT IT IS: almost all of it is the library's own test keys,
 // certificates and vectors — random base64 and hex, which the rule exists to take.
 var stdlibMeasured = map[string]int{
-	"lines":          858, // damaged lines, of 354,088
-	"entropy":        819,
+	"lines":          1102, // damaged lines, of 386,470 (go1.25.14 was 858 of 354,088; entropy 819)
+	"entropy":        1063,
 	"key-context":    1,
 	"netrc-password": 0,
 	"pgpass":         0,
 }
 
-const stdlibMeasuredAt = "go1.25.14"
+const stdlibMeasuredAt = "go1.26.11"
 
 // TestTheCleanDamageCeilingOverTheGoStandardLibrary — see the file doc. It SKIPS, saying so and
 // with a count of zero lines measured, when the toolchain's source tree is not on disk.

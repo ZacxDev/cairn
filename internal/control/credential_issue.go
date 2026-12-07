@@ -154,7 +154,7 @@ func IssueCredential(ctx context.Context, s Store, req NewCredential) (Issued, e
 	// fill — it either returns the full read or an error". Since Go 1.24 `crypto/rand.Read`
 	// ALWAYS fills the buffer and ALWAYS returns a nil error: an irrecoverable failure of
 	// the system source is a PANIC inside the package, not a value this call can inspect.
-	// `go.mod` says 1.25 and `flake.nix` builds with `buildGo125Module`, so on every
+	// `go.mod` says 1.26 and `flake.nix` builds with `buildGo126Module`, so on every
 	// toolchain this repository pins, `err` here is nil.
 	//
 	// 🔴 THE BRANCH STAYS, AND NOT AS DECORATION. `rand.Read` keeps the `(int, error)`

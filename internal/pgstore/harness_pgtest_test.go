@@ -224,7 +224,7 @@ func withSearchPath(dsn, schema string) string {
 //
 // ⚠ A nixpkgs bump that moved the major would redden this. That is the HONEST failure —
 // the tier really would then be measuring a server nothing else in this repo runs — and
-// it is the identical trade `pkgs.python312` and `buildGo125Module` already make.
+// it is the identical trade `pkgs.python312` and `buildGo126Module` already make.
 const wantServerMajor = 18
 
 // TestTheServerIsTheMajorThisTierPinsIsAboutTheSERVERNotTheImageTag reads the version out
