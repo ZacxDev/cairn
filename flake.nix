@@ -391,26 +391,26 @@
       };
 
       # 🔴 THE GO TOOLCHAIN IS PINNED THE SAME WAY THE INTERPRETER IS, AND FOR
-      # THE SAME REASON. `pkgs.go` follows nixpkgs and is **1.26.7** against the
-      # pinned lock, while `go.mod` declares 1.25 and the tests were run under
-      # 1.25.14 — so the default would have built the server under a compiler
+      # THE SAME REASON. `pkgs.go` follows nixpkgs and is **1.27.4** against the
+      # pinned lock, while `go.mod` declares 1.26 and the tests run under
+      # 1.26.11 — so the default would have built the server under a compiler
       # nothing in this repo had ever run the tests under, and a lock bump would
       # move it again silently. That is the exact shape of the defect
       # `pkgs.python3` produced here before the interpreter was pinned. Move
       # this, `go.mod`'s `go` directive and the CI job's `go-version` together or
       # not at all.
       #
-      # 🔴 AND IT IS `buildGo125Module`, NOT `buildGoModule` WITH THE COMPILER IN
+      # 🔴 AND IT IS `buildGo126Module`, NOT `buildGoModule` WITH THE COMPILER IN
       # `nativeBuildInputs`. That spelling was tried and is a NO-OP for the
       # pin: `buildGoModule` uses the `go` from its OWN scope, so the build
       # fetched 1.26.7 while the derivation advertised 1.25 in its inputs —
       # a pin that reads as one and is not.
       #
-      # ⚠ `go_1_25` TRACKS A SERIES, NOT A PATCH RELEASE. Measured against this
-      # lock it is exactly 1.25.14, the version the tests ran under; the property
+      # ⚠ `go_1_26` TRACKS A SERIES, NOT A PATCH RELEASE. Measured against this
+      # lock it is exactly 1.26.11, the version the tests ran under; the property
       # this pin holds is "the MINOR version", which is what a language-version
       # skew would break.
-      buildGoPinned = pkgs: pkgs.buildGo125Module;
+      buildGoPinned = pkgs: pkgs.buildGo126Module;
 
       # 🔴 ONE BINDING, READ BY ALL THREE GO DERIVATIONS, BECAUSE THERE IS ONE
       # MODULE. Three literals would be three chances for one to go stale, and a
@@ -1849,7 +1849,7 @@
             pkgs.git
             # The same toolchain the package and the CI job use — see
             # `buildGoPinned` above for why it is pinned rather than inherited.
-            pkgs.go_1_25
+            pkgs.go_1_26
             # 🔴 THE SERVER THE POSTGRES TIER RUNS AGAINST, PINNED TO A MAJOR FOR THE
             # SAME REASON THE INTERPRETER AND THE GO TOOLCHAIN ARE. `tests/pgtest/run.sh`
             # starts one of these on a unix socket in a temp dir; the tier's whole value

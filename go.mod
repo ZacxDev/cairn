@@ -29,7 +29,7 @@
 // toolchain in the CI workflow, the flake and this file together or not at all.
 module github.com/ZacxDev/cairn
 
-go 1.25
+go 1.26
 
 require maragu.dev/gomponents v1.3.0
 

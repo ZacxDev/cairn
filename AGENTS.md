@@ -143,9 +143,9 @@ capability ledger by `tests/test_go_client_ledgers.py`, and against its own spel
 `checks.go-server-declares-its-routes`. Adding a row to a dispatch table is adding an
 internet-reachable endpoint; all of those move together.
 
-🔴 **THE GO TOOLCHAIN IS PINNED, NOT INHERITED.** `go.mod` says 1.25, `flake.nix` uses
-`buildGo125Module` (nixpkgs' default `go` is **1.26** against the pinned lock), and CI pins
-`go-version: "1.25"`. Move all three together or not at all. ⚠ `buildGoModule` with the
+🔴 **THE GO TOOLCHAIN IS PINNED, NOT INHERITED.** `go.mod` says 1.26, `flake.nix` uses
+`buildGo126Module` (nixpkgs' default `go` is **1.27** against the pinned lock), and CI pins
+`go-version: "1.26"`. (Moved 1.25 → 1.26 in 2026-12: nixpkgs removed `go_1_25`.) Move all three together or not at all. ⚠ `buildGoModule` with the
 compiler in `nativeBuildInputs` is a NO-OP for the pin: it uses the `go` from its own scope.
 
 🔴 **THE SERVING PATH IS STILL STDLIB-ONLY — the import BAN measures it, not
