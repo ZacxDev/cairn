@@ -686,10 +686,11 @@ The session id rides the **query**, not the path, because a session id may conta
 component may not; it must match the write trailer's session class or the pod answers 400 before
 it reads the journal. `--scope`/`--repo` picks the **instance** only — the answer lists every arc
 visible to your credential on that instance whose members include the session, ordered by home then
-slug. Each arc carries `home`, `slug`, `status`, `closing_kind`, the member's own `role` and
-`first_seen`, `reported_at`, `registered_at`, and `summary` (`null` for a schema-1 arc): the
-summary's `commit`, `committed_at` and `repo_path`, and the first 3 `state_now` and `next_steps`
-items with each list's full count.
+slug. Each arc carries `home`, `slug`, `status`, the member's own `role`, and `summary` (`null` for
+a schema-1 arc): the summary's `commit` and `committed_at`, and the first 3 `state_now` and
+`next_steps` items with each list's full count. Everything else about an arc is one `arc-show` away;
+the per-arc fields are kept few on purpose, because adding one later is compatible and removing one
+is not.
 
 **Visibility** is the arc rule above: a session listed only by arcs you cannot see answers
 `no-membership`, byte for byte what an id no arc lists answers. Membership is pushed at handoff, so a

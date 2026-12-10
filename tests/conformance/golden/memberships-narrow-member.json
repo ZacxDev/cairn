@@ -1,0 +1,55 @@
+{
+  "body": {
+    "bytes": 243,
+    "kind": "text_lines",
+    "sha256": "25de4d6679f369eaf79edff1f6333d1938e3dc561d2998f175fec3124274541f",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"member-of\",",
+      "  \"session\": \"s-0201\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": [",
+      "    {",
+      "      \"home\": \"beta-notes\",",
+      "      \"slug\": \"widget-fix\",",
+      "      \"status\": \"unknown\",",
+      "      \"role\": \"wrote\",",
+      "      \"summary\": null",
+      "    }",
+      "  ]",
+      "}",
+      ""
+    ]
+  },
+  "case": "memberships-narrow-member",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "243"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Status",
+      "member-of"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}

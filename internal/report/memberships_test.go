@@ -69,26 +69,17 @@ func TestMembershipsListsEveryVisibleArcOnceWithItsSummaryHead(t *testing.T) {
       "home": "north-notes",
       "slug": "kettle-arc",
       "status": "open",
-      "closing_kind": "check",
       "role": "wrote",
-      "first_seen": "",
-      "reported_at": "",
-      "registered_at": "2000-01-06T07:08:09Z",
       "summary": null
     },
     {
       "home": "south-notes",
       "slug": "ladle-arc",
       "status": "closed",
-      "closing_kind": "check",
       "role": "originated",
-      "first_seen": "2000-01-02T00:00:00Z",
-      "reported_at": "2000-01-05T00:00:00Z",
-      "registered_at": "2000-01-06T07:08:09Z",
       "summary": {
         "committed_at": "2000-01-04T10:11:12Z",
         "commit": "` + strings.Repeat("ab", 20) + `",
-        "repo_path": "docs/handoff.md",
         "state_now": [
           "one",
           "two",
@@ -190,9 +181,9 @@ func TestMembershipsRenderText(t *testing.T) {
 		"  " + ArcsRegistrationLine + "\n" +
 		"\n" +
 		"arcs: 2, ordered by home scope then slug\n" +
-		"- north-notes/kettle-arc · status open · closing check · role wrote · reported at an unstated time\n" +
+		"- north-notes/kettle-arc · status open · role wrote\n" +
 		"  summary: none registered\n" +
-		"- south-notes/ladle-arc · status closed · closing check · role originated · reported at 2000-01-05T00:00:00Z\n" +
+		"- south-notes/ladle-arc · status closed · role originated\n" +
 		"  summary: the registering tool's own word, commit " + strings.Repeat("ab", 20) + " (committed 2000-01-04T10:11:12Z)\n" +
 		"  state now: 3 of 4\n" +
 		"    one\n    two\n    three\n" +

@@ -40,11 +40,7 @@ func TestTheMembershipsRouteServesTheArcsListingASession(t *testing.T) {
       "home": "alpha-notes",
       "slug": "gadget-rollout",
       "status": "open",
-      "closing_kind": "check",
       "role": "originated",
-      "first_seen": "2000-01-01T00:00:00Z",
-      "reported_at": "",
-      "registered_at": "2000-01-05T00:00:00Z",
       "summary": null
     }
   ]

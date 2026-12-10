@@ -69,20 +69,18 @@ type MembershipsReport struct {
 	Arcs []Membership `json:"arcs"`
 }
 
-// Membership is one arc the session is a member of: the arc's key and status essentials, the
-// member's own role, and the head of the arc's summary.
+// Membership is one arc the session is a member of: the arc's key and status, the member's own
+// role, and the head of the arc's summary.
+//
+// 🔴 DELIBERATELY SMALL, BECAUSE SCHEMA 1 FREEZES IT: adding a field later is compatible, removing
+// one is not. Everything else about the arc (closing kind, registration and report times, the
+// member's first-seen, the summary's source path) is one `arc/<home>/<slug>` read away.
 type Membership struct {
-	Home        string `json:"home"`
-	Slug        string `json:"slug"`
-	Status      string `json:"status"`
-	ClosingKind string `json:"closing_kind"`
-	// Role and FirstSeen are THIS MEMBER's, as the registering tool recorded them.
-	Role      string `json:"role"`
-	FirstSeen string `json:"first_seen"`
-	// ReportedAt is the tool's own "measured at" ("" when it stated none); RegisteredAt is the pod's
-	// clock when the latest registration was appended.
-	ReportedAt   string `json:"reported_at"`
-	RegisteredAt string `json:"registered_at"`
+	Home   string `json:"home"`
+	Slug   string `json:"slug"`
+	Status string `json:"status"`
+	// Role is THIS MEMBER's, as the registering tool recorded it.
+	Role string `json:"role"`
 	// Summary is nil for an arc registered without one (schema 1).
 	Summary *MembershipSummary `json:"summary"`
 }
@@ -92,7 +90,6 @@ type Membership struct {
 type MembershipSummary struct {
 	CommittedAt    string   `json:"committed_at"`
 	Commit         string   `json:"commit"`
-	RepoPath       string   `json:"repo_path"`
 	StateNow       []string `json:"state_now"`
 	StateNowCount  int      `json:"state_now_count"`
 	NextSteps      []string `json:"next_steps"`
@@ -123,11 +120,10 @@ func Memberships(session string, visible store.ScopeSet, snap *arcs.Snapshot) Me
 }
 
 func membershipOf(reg arcs.Registration, m arcs.Member) Membership {
-	out := Membership{Home: reg.Home, Slug: reg.Slug, Status: reg.Status, ClosingKind: reg.ClosingKind,
-		Role: m.Role, FirstSeen: m.FirstSeen, ReportedAt: reg.ReportedAt, RegisteredAt: reg.RegisteredAt}
+	out := Membership{Home: reg.Home, Slug: reg.Slug, Status: reg.Status, Role: m.Role}
 	if s := reg.Summary; s != nil {
 		out.Summary = &MembershipSummary{
-			CommittedAt: s.Source.CommittedAt, Commit: s.Source.Commit, RepoPath: s.Source.RepoPath,
+			CommittedAt: s.Source.CommittedAt, Commit: s.Source.Commit,
 			StateNow: summaryHead(s.StateNow), StateNowCount: len(s.StateNow),
 			NextSteps: summaryHead(s.NextSteps), NextStepsCount: len(s.NextSteps),
 		}
@@ -181,12 +177,7 @@ func (r MembershipsReport) RenderText() string {
 	}
 	fmt.Fprintf(&b, "arcs: %d, ordered by home scope then slug\n", len(r.Arcs))
 	for _, a := range r.Arcs {
-		reported := a.ReportedAt
-		if reported == "" {
-			reported = "an unstated time"
-		}
-		fmt.Fprintf(&b, "- %s/%s · status %s · closing %s · role %s · reported at %s\n",
-			a.Home, a.Slug, StatusWord(a.Status), a.ClosingKind, a.Role, reported)
+		fmt.Fprintf(&b, "- %s/%s · status %s · role %s\n", a.Home, a.Slug, StatusWord(a.Status), a.Role)
 		if a.Summary == nil {
 			b.WriteString("  summary: none registered\n")
 			continue

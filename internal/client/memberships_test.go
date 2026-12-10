@@ -29,7 +29,7 @@ func TestArcMembershipsRoundTripsThroughTheRealPod(t *testing.T) {
 	}
 	if code != ExitOK || out != rep.RenderText() || errOut != "" ||
 		!strings.HasPrefix(out, "cairn-memberships: status=member-of session=s-0007\n") ||
-		!strings.Contains(out, "\n- alpha-notes/gadget-rollout · status open · closing none · role originated · reported at an unstated time\n") {
+		!strings.Contains(out, "\n- alpha-notes/gadget-rollout · status open · role originated\n") {
 		t.Fatalf("a member: %d\n%s\n--- stderr\n%s", code, out, errOut)
 	}
 
