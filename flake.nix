@@ -1655,6 +1655,7 @@
           # not dropped, when there stopped being a second client to differ from.)
           cat > want-all-verbs.txt <<'EOF'
           append writes
+          arc-memberships reads
           arc-register writes
           arc-show reads
           arcs reads
@@ -1752,6 +1753,7 @@
           cat > want-all.txt <<'EOF'
           GET arc
           GET arcs
+          GET memberships
           GET recall
           GET search
           GET sessions
@@ -1760,6 +1762,7 @@
           GET whoami
           HEAD arc
           HEAD arcs
+          HEAD memberships
           HEAD recall
           HEAD search
           HEAD sessions

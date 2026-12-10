@@ -16,7 +16,8 @@ import (
 // its HOME scope is readable, or it opted in through a readable declared scope — Q1 as
 // `arcs.Registration.VisibleTo` widens it) is applied in this package and nowhere else, and
 // this answer lists arcs. A browser that re-derived "may this caller see this arc" would be a second
-// place deciding it.
+// place deciding it. The ARC half alone IS served: `memberships.go` answers the pod's
+// `memberships?session=<id>` through the same [visibleMemberships] walk this page uses.
 //
 // 🔴 A SESSION ID IS GLOBAL, SO THIS IS THE ONE ANSWER THAT AGGREGATES ACROSS SCOPES BY A KEY THE
 // CALLER CHOSE — and the whole safety argument is that it walks ONLY the index `visible` admits.
@@ -184,23 +185,11 @@ func walkReadable(storeRoot string, visible store.ScopeSet, snap *arcs.Snapshot,
 	}
 	if snap != nil {
 		w.base.Damaged = snap.Damaged()
-		for _, reg := range snap.Sorted() {
-			// A member list naming one session twice lists the arc ONCE, with the first role — what
-			// the single-id walk's `break` did before the two walks became one.
-			seen := map[string]bool{}
-			if !reg.VisibleTo(visible) {
-				continue
-			}
-			for _, m := range reg.Members {
-				if !want(m.Session) || seen[m.Session] {
-					continue
-				}
-				seen[m.Session] = true
-				rep := of(m.Session)
-				rep.Arcs = append(rep.Arcs, SessionArc{Home: reg.Home, Slug: reg.Slug, Status: reg.Status,
-					ClosingKind: reg.ClosingKind, Role: m.Role})
-			}
-		}
+		visibleMemberships(snap, visible, want, func(reg arcs.Registration, m arcs.Member) {
+			rep := of(m.Session)
+			rep.Arcs = append(rep.Arcs, SessionArc{Home: reg.Home, Slug: reg.Slug, Status: reg.Status,
+				ClosingKind: reg.ClosingKind, Role: m.Role})
+		})
 	}
 	for _, rep := range w.bySession {
 		rep.Coverage, rep.ScopesScanned = w.base.Coverage, w.base.ScopesScanned
@@ -215,6 +204,31 @@ func walkReadable(storeRoot string, visible store.ScopeSet, snap *arcs.Snapshot,
 		})
 	}
 	return w, nil
+}
+
+// visibleMemberships is THE ONE ARC-MEMBERSHIP WALK: `yield` is called once per (arc, member) pair
+// where the arc is visible to the caller (`reg.VisibleTo(visible)`, Q1 as schema 2 widens it) and
+// `want` admits the member's session, in `snap.Sorted()` order (home, then slug). `walkReadable` (the
+// browser's session pages) and [Memberships] (the pod's `memberships` route) both read it, so "which
+// arcs list this session" is one predicate on every surface rather than a second copy that drifts.
+//
+// A member list naming one session twice yields the arc ONCE, with the first role — what the
+// single-id walk's `break` did before the two walks became one.
+func visibleMemberships(snap *arcs.Snapshot, visible store.ScopeSet, want func(string) bool,
+	yield func(arcs.Registration, arcs.Member)) {
+	for _, reg := range snap.Sorted() {
+		if !reg.VisibleTo(visible) {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, m := range reg.Members {
+			if !want(m.Session) || seen[m.Session] {
+				continue
+			}
+			seen[m.Session] = true
+			yield(reg, m)
+		}
+	}
 }
 
 // Found is true when ANYTHING about this session is visible: a write in a readable scope, or

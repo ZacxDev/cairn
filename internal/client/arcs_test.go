@@ -147,6 +147,7 @@ func TestTheArcVerbsTakeTheirFlagsAndNothingElse(t *testing.T) {
 		{"arcs", "--repo", "."},
 		{"arc-show", "--scope", "alpha-notes", "--slug", "s"},
 		{"arc-register", "--repo", ".", "--slug", "s", "--from", "f.json"},
+		{"arc-memberships", "--scope", "alpha-notes", "--session", "s.1", "--json"},
 	} {
 		if _, _, err := Parse(argv); err != nil {
 			t.Fatalf("%v must parse: %v", argv, err)
@@ -158,6 +159,9 @@ func TestTheArcVerbsTakeTheirFlagsAndNothingElse(t *testing.T) {
 		{"arcs", "--slug", "s"},                                   // arcs takes no slug
 		{"arcs", "--no-sync"},                                     // nothing is cached to read
 		{"arc-show", "--slug", "s", "--ref", "r"},
+		{"arc-memberships", "--scope", "alpha-notes"},        // no --session
+		{"arc-memberships", "--session", "s", "--slug", "x"}, // it names no arc
+		{"arc-memberships", "--session", "s", "--no-sync"},   // nothing is cached to read
 	} {
 		if _, _, err := Parse(argv); err == nil {
 			t.Fatalf("%v must be refused", argv)

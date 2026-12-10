@@ -829,7 +829,7 @@ func TestTheDeclaredVerbSetIsTheDispatchTable(t *testing.T) {
 		"append": true, "put": true, "create": true,
 		"sync": false, "recall": false, "search": false, "validate": false,
 		"ls-entries": false, "doctor": false, "sessions": false,
-		"arcs": false, "arc-show": false, "arc-register": true,
+		"arcs": false, "arc-show": false, "arc-register": true, "arc-memberships": false,
 		"sources": false, "audit-refs": false,
 	} {
 		if writes[name] != want {

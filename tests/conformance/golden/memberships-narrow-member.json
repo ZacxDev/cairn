@@ -1,0 +1,59 @@
+{
+  "body": {
+    "bytes": 389,
+    "kind": "text_lines",
+    "sha256": "f9e27878d908ed01b4d5ef26b993f1616791f244f85f3d7994ae8ccd6173c694",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"member-of\",",
+      "  \"session\": \"s-0201\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": [",
+      "    {",
+      "      \"home\": \"beta-notes\",",
+      "      \"slug\": \"widget-fix\",",
+      "      \"status\": \"unknown\",",
+      "      \"closing_kind\": \"none\",",
+      "      \"role\": \"wrote\",",
+      "      \"first_seen\": \"2000-01-03T00:00:00Z\",",
+      "      \"reported_at\": \"\",",
+      "      \"registered_at\": \"2000-01-03T02:00:00Z\",",
+      "      \"summary\": null",
+      "    }",
+      "  ]",
+      "}",
+      ""
+    ]
+  },
+  "case": "memberships-narrow-member",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "389"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Status",
+      "member-of"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}

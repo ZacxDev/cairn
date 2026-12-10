@@ -62,6 +62,7 @@ EXPECTED_ROUTES = {
     "GET arc", "HEAD arc",
     "GET sources", "HEAD sources",
     "GET whoami", "HEAD whoami",
+    "GET memberships", "HEAD memberships",
     "POST entry",
     "PUT entry",
     "PUT arc",
@@ -593,6 +594,8 @@ class TestTheFramingClaim:
             "sources-authorized": 23,
             "whoami-authorized-head": 29,
             "whoami-authorized": 29,
+            "memberships-authorized-head": 31,
+            "memberships-authorized": 31,
         }
         suite.check_head_pairs(corpus, _records_answering(corpus, 200), outcome)
         assert len(outcome.failures) == 1
@@ -725,6 +728,9 @@ GO_RECORDED_IDS = (
     "arc-refused-home", "arc-absent-home", "arc-unauthenticated", "arc-arity-too-short",
     "put-arc-registered", "put-arc-unchanged", "put-arc-malformed", "put-arc-refused-declared",
     "put-arc-refused-home", "put-arc-absent-home", "put-arc-legacy", "put-arc-unauthenticated",
+    "memberships-authorized", "memberships-authorized-head", "memberships-narrow-member",
+    "memberships-refused-session", "memberships-absent-session", "memberships-missing-session",
+    "memberships-bad-session", "memberships-path-form", "memberships-unauthenticated",
 )
 
 

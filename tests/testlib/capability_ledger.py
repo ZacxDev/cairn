@@ -182,6 +182,16 @@ LEDGER: tuple[Capability, ...] = (
         note="a client of the route, like `scope-arcs`: the pod's body verbatim",
     ),
     Capability(
+        name="arc-memberships",
+        effect=READS,
+        cli="arc-memberships",
+        route=("GET", "/api/v1/memberships"),
+        note="a client of the route, like `arc-show`: which registered arcs list ONE session as a "
+             "member, the session id in `?session=` (a session id may contain `.`, which no path "
+             "component may). The pod serves JSON (`report.MembershipsReport`); the verb prints it "
+             "with `--json` or renders it through the same report's `RenderText`",
+    ),
+    Capability(
         name="arc-register",
         effect=WRITES,
         cli="arc-register",

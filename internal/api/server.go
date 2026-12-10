@@ -237,14 +237,15 @@ func New(storeRoot string, tokens []authz.TokenRecord, trustedProxies []netip.Pr
 		return nil, err
 	}
 	s.readRoutes = map[string]readRoute{
-		"recall":   {arity: 2, handler: s.recall},
-		"search":   {arity: 2, handler: s.search},
-		"snapshot": {arity: 1, handler: s.snapshot},
-		"sessions": {arity: 2, handler: s.sessions},
-		"arcs":     {arity: 2, handler: s.arcsList},
-		"arc":      {arity: 3, handler: s.arcShow},
-		"sources":  {arity: 2, handler: s.sourcesShow},
-		"whoami":   {arity: 1, handler: s.whoami},
+		"recall":      {arity: 2, handler: s.recall},
+		"search":      {arity: 2, handler: s.search},
+		"snapshot":    {arity: 1, handler: s.snapshot},
+		"sessions":    {arity: 2, handler: s.sessions},
+		"arcs":        {arity: 2, handler: s.arcsList},
+		"arc":         {arity: 3, handler: s.arcShow},
+		"sources":     {arity: 2, handler: s.sourcesShow},
+		"whoami":      {arity: 1, handler: s.whoami},
+		"memberships": {arity: 1, handler: s.memberships},
 	}
 	s.writeRoutes = map[writeKey]writeRoute{
 		{"POST", "entry"}: {arity: 4, tail: []string{"bullets"}, handler: s.appendBullet},

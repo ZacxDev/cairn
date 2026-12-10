@@ -66,10 +66,10 @@ type writeKey struct {
 // ⚠ A HEAD MOVES TOGETHER IN THREE PLACES: this table, the rows addressing it in
 // `tests/conformance/requests.json` (each with a golden recorded from this server, see that
 // directory's README), and `flake.nix`'s `want.txt` for `checks.go-server-declares-its-routes`.
-// `sessions`, `arcs`, `arc`, `PUT arc`, `sources` and `whoami` were added after the Python oracle
+// `sessions`, `arcs`, `arc`, `PUT arc`, `sources`, `whoami` and `memberships` were added after the Python oracle
 // stopped being extended and were declared "Go-only" until it was retired; the decisions behind
 // them are in the arcs/sessions and scope-refs plans.
-var readHeads = []string{"recall", "search", "snapshot", "sessions", "arcs", "arc", "sources", "whoami"}
+var readHeads = []string{"recall", "search", "snapshot", "sessions", "arcs", "arc", "sources", "whoami", "memberships"}
 
 var writeKeys = []writeKey{
 	{"POST", "entry"},

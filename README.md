@@ -229,6 +229,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 | `sessions --scope X` | which sessions wrote attributed bullets, with coverage | *Go* |
 | `arcs --scope X` | which registered arcs touched a scope, `declared` or `inferred`; `--check` is the orphan check | *Go* |
 | `arc-show --slug S` | one registered arc: status, coverage, members; `--outline`, `--section`/`--from`/`--limit` read it in pages | *Go* |
+| `arc-memberships --session ID` | which registered arcs list one session as a member, with each arc's status and summary head; `--json` | *Go* |
 | `arc-register --slug S --from F` | register or update an arc from a JSON payload | *Go*, writes |
 | `sources --scope X` | which code — repositories and branch — a scope declares it describes | *Go* |
 | `audit-refs --scope X` | check entries' paths, symbols, commits and PRs against the declared sources | *Go* |
@@ -673,6 +674,32 @@ you can read are checked — plus any that opted in through a declared scope you
 below), whose home is then judged only if you can read it. ⚠ One pod per run: the scope picks the instance, and a multi-instance
 host is not fanned out. `tests/arcs/e2e.sh` is the end-to-end check over both real binaries
 (`--self-test` proves it goes RED on a sabotaged build).
+
+### Which arcs is a session in: `cairn arc-memberships`
+
+```bash
+cairn arc-memberships --repo . --session <id>          # GET /api/v1/memberships?session=<id>
+cairn arc-memberships --repo . --session <id> --json   # the pod's JSON document
+```
+
+The session id rides the **query**, not the path, because a session id may contain `.` and a path
+component may not; it must match the write trailer's session class or the pod answers 400 before
+it reads the journal. `--scope`/`--repo` picks the **instance** only — the answer lists every arc
+visible to your credential on that instance whose members include the session, ordered by home then
+slug. Each arc carries `home`, `slug`, `status`, `closing_kind`, the member's own `role` and
+`first_seen`, `reported_at`, `registered_at`, and `summary` (`null` for a schema-1 arc): the
+summary's `commit`, `committed_at` and `repo_path`, and the first 3 `state_now` and `next_steps`
+items with each list's full count.
+
+**Visibility** is the arc rule above: a session listed only by arcs you cannot see answers
+`no-membership`, byte for byte what an id no arc lists answers. Membership is pushed at handoff, so a
+session that has not handed off yet is in no arc.
+
+**Exit codes**, no new one: **0** the pod answered — read the status (`member-of`, `no-membership`,
+`registrations-unconfigured`), not the code; **2** usage, or the pod refused the request (400);
+**3** nothing was read — unreachable, a 401/403, a journal the pod cannot read (503), or a pod
+without the route (404) — never "no membership"; **5** a 200 that is not a memberships answer;
+**11** the scope is unrouted. ⚠ One pod per run, like `arcs --check`.
 
 ### Reading a large arc: the outline and pages
 
@@ -1155,6 +1182,7 @@ read's output or exit code.
 | `GET /api/v1/sessions/{scope}` | which sessions wrote attributed bullets, with coverage — **Go pod only** |
 | `GET /api/v1/arcs/{scope}` | registered arcs that touched the scope; `?check=1` (`&all_scopes=1`) is the orphan check, `X-Store-Exit` on doctor's 0/9/10 — **Go pod only** |
 | `GET /api/v1/arc/{home}/{slug}` | one registered arc — **Go pod only**; `arc-unregistered` when it is not visible to you. Opt-in read views (`?view=outline`, `?view=page&section=&from=&limit=&max_bytes=&at=<token>`); a request naming a view gets `X-Arc-View` — § *Reading a large arc* |
+| `GET /api/v1/memberships?session={id}` | which registered arcs visible to you list one session as a member, as JSON (`X-Store-Status: member-of` / `no-membership` / `registrations-unconfigured`) — § *Which arcs is a session in* — **Go pod only**, and a pod without it answers `404 no-route` |
 | `PUT /api/v1/arc/{home}/{slug}` | register or update one arc (write verb on every declared scope; `409 registrations-unconfigured` with no `-arc-journal`) — **Go pod only** |
 | `GET /api/v1/sources/{scope}` | the scope's declared code sources, read from `$CAIRN_SOURCE_JOURNAL` — an environment variable with no flag, a file OUTSIDE the store root, read-only to the pod; `sources-unconfigured` when unset — **Go pod only** |
 | `GET /api/v1/whoami` | the caller's OWN authority, as JSON (`X-Store-Status: whoami`): `{"principal", "status", "groups": {"mapped", "unmapped"}, "scopes"}`. `status` is `mapped` / `groups-unmapped` / `no-groups` for a group-federated caller and `not-federated` for any other; `groups` partitions only the groups the caller's OWN token claimed, `scopes` is the scope names it may read, every list sorted and never `null`. A self-view, never an enumeration of the group map; an unauthenticated caller gets the uniform 401 — **Go pod only**, and a pod without it answers `404 no-route` |
