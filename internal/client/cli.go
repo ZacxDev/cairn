@@ -102,13 +102,20 @@ func Verbs() []Verb {
 		// no verb ledger moves, and it asks the same pod the same head (`arcs/<scope>?check=1`). It
 		// exits on doctor's 0/9/10 (operator decision Q5); `--all-scopes` widens it from arcs homed
 		// in the scope to every arc visible on that scope's instance. See `ArcsList`.
-		{Name: "arcs", Ledger: LedgerAll, Help: "which registered arcs touched the scope, declared or inferred; --check: the orphan check (asks the pod)",
-			Flags: []string{"--scope", "--repo", "--check", "--all-scopes"}, Run: ArcsList},
+		// `--json` is the same listing as a schema-versioned document, newest `registered_at` first
+		// (`report.ArcsList`): a FLAG on this verb for `--check`'s reason. See `ArcsList`.
+		{Name: "arcs", Ledger: LedgerAll, Help: "which registered arcs touched the scope, declared or inferred; --check: the orphan check; --json: the listing as JSON, newest first (asks the pod)",
+			Flags: []string{"--scope", "--repo", "--check", "--all-scopes", "--json"}, Run: ArcsList},
 		// The read views are FLAGS on this verb for `--check`'s reason: the same pod, the same head
 		// (`arc/<home>/<slug>?view=…`), no ledger moves. See `ArcShow`.
 		{Name: "arc-show", Ledger: LedgerAll, Help: "one registered arc: status, coverage, members; --outline / --section page it (--max-bytes counts item lines only) (asks the pod)",
 			Flags: []string{"--scope", "--repo", "--slug", "--outline", "--section", "--from", "--limit", "--max-bytes", "--at"},
 			Run:   ArcShow},
+		// Which arcs list ONE SESSION as a member: the pod's `memberships?session=<id>` (the id rides the
+		// query because a session id may contain `.`). The scope only picks the instance; the answer
+		// is every arc visible to the credential there, so the class is `*`. See `ArcMemberships`.
+		{Name: "arc-memberships", Ledger: LedgerAll, Help: "which registered arcs list one session as a member, with each arc's status and summary head (asks the pod)",
+			Notes: arcMembershipsNotes, Flags: []string{"--scope", "--repo", "--session", "--json"}, Run: ArcMemberships},
 		{Name: "arc-register", Ledger: LedgerResolved, Writes: true,
 			Help:  "register or update an arc from a JSON payload (writes to the pod)",
 			Flags: []string{"--scope", "--repo", "--slug", "--from"}, Run: ArcRegister},
@@ -227,8 +234,11 @@ var requiredFlags = map[string][]string{
 	"create": {"--ref", "--file"},
 	// The arc key is `(home scope, slug)`; the home comes from `--scope`/`--repo` like every other
 	// scope, so only the slug (and, to register, the payload) is required.
-	"arc-show":     {"--slug"},
-	"arc-register": {"--slug", "--from"},
+	"arc-show": {"--slug"},
+	// The session is the question; there is no default and no environment fallback, for
+	// `append --session`'s reason — a default would answer about a session nobody named.
+	"arc-memberships": {"--session"},
+	"arc-register":    {"--slug", "--from"},
 	// The memo verbs (scope-mail decision 8). `memo-check`'s `--session` is checked by the verb,
 	// because `--statuses` alone needs none; `memo-send`'s body is one of TWO flags, also the verb's.
 	"memo-send":    {"--subject"},

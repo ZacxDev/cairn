@@ -1,0 +1,41 @@
+{
+  "body": {
+    "bytes": 77,
+    "kind": "text_lines",
+    "sha256": "ab023704a88129d7ad520cee8ca299ae53b675084fd5a3a29c32bd5d2d065a9a",
+    "text_lines": [
+      "bad request: session is not a session id (^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$)",
+      ""
+    ]
+  },
+  "case": "memberships-bad-session",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Connection",
+      "close"
+    ],
+    [
+      "Content-Length",
+      "77"
+    ],
+    [
+      "Content-Type",
+      "text/plain; charset=utf-8"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Status",
+      "bad-request"
+    ]
+  ],
+  "reason": "Bad Request",
+  "recorded_from": "cmd/cairn-server",
+  "status": 400
+}

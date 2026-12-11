@@ -29,6 +29,7 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		// The machine-readable forms read exactly what their text forms read.
 		{"recall", probe{"offline", []string{"recall", "--no-sync", "--scope", "beta-notes", "--json"}, "beta-notes", nil}},
 		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}},
+		{"arcs", probe{"arc", []string{"arcs", "--json", "--scope", "alpha-notes"}, "", nil}},
 		{"hostid", probe{"offline", []string{"hostid", "--json"}, "", nil}}}
 
 	run := func(t *testing.T, verb string, class LedgerClass, p probe) {
@@ -140,6 +141,9 @@ func ledgerProbes(t *testing.T) map[string]func(home string) ledgerProbe {
 			return probe{"arc", []string{"arc-register", "--scope", "alpha-notes", "--slug", "gadget-rollout", "--from", p}, "alpha-notes", nil}
 		},
 		"arcs": func(string) probe { return probe{"arc", []string{"arcs", "--scope", "alpha-notes"}, "", nil} },
+		"arc-memberships": func(string) probe {
+			return probe{"arc-registered", []string{"arc-memberships", "--scope", "alpha-notes", "--session", "s-0007"}, "", nil}
+		},
 		"arc-show": func(string) probe {
 			return probe{"arc-registered", []string{"arc-show", "--scope", "alpha-notes", "--slug", "gadget-rollout"}, "", nil}
 		},

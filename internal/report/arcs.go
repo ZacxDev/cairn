@@ -106,6 +106,9 @@ type ArcLine struct {
 	// WHY an arc homed elsewhere is listed) and the names it may be asked for by.
 	OptIn   bool
 	Aliases []string
+	// SummaryCommittedAt is the summary source's commit date, "" for an arc with no summary. Read
+	// only by the JSON listing ([ArcsReport.JSON]); `RenderText` does not print it.
+	SummaryCommittedAt string
 }
 
 // Arcs derives the `arcs/<scope>` answer. `snap` is nil when the pod has no journal configured.
@@ -145,6 +148,7 @@ func Arcs(storeRoot, scope string, visible store.ScopeSet, snap *arcs.Snapshot) 
 			OptIn: reg.VisibleToDeclared}
 		if reg.Summary != nil {
 			line.Aliases = reg.Summary.Aliases
+			line.SummaryCommittedAt = reg.Summary.Source.CommittedAt
 		}
 		for _, d := range reg.DeclaredScopes {
 			if visible.Allows(d) {

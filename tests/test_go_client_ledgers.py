@@ -160,7 +160,7 @@ def test_the_go_clients_verbs_are_EXACTLY_the_ledgers(go_client):
     # agreement would satisfy the equality above. `==` reds when the set grows as well as when it
     # shrinks, so a legitimate verb addition is sent here to move the number in the same commit.
     # It is deliberately NOT derived from either side.
-    assert len(go_verbs) == 27, (  # 23 + `refs` + `parse` + `fold` (#326) + `hostid` (#333)
+    assert len(go_verbs) == 28, (  # 23 + `refs` + `parse` + `fold` (#326) + `hostid` (#333) + `arc-memberships`
         f"discovered {len(go_verbs)} verb(s): {sorted(go_verbs)}. If a verb was ADDED, move this "
         f"number in the same commit; if one was LOST from both the binary and the ledger at once, "
         f"the equality above cannot see it and this is the only line that can."

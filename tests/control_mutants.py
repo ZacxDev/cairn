@@ -4046,12 +4046,15 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="ui-session-report-lists-arcs-homed-in-an-unreadable-scope",
         path="internal/report/sessionacross.go",
-        # ⚠ RE-ANCHORED AT ARC SCHEMA 2 (`arcs.Registration.VisibleTo`), as the row above.
-        old="\t\t\tif !reg.VisibleTo(visible) {\n\t\t\t\tcontinue\n\t\t\t}\n\t\t\tfor _, m := range reg.Members {",
-        new="\t\t\tfor _, m := range reg.Members {",
+        # ⚠ RE-ANCHORED AT ARC SCHEMA 2 (`arcs.Registration.VisibleTo`), as the row above, and
+        # again when the arc walk was factored into `visibleMemberships` — which the pod's
+        # `memberships` route now shares, so the same mutant also names a hidden arc there.
+        old="\t\tif !reg.VisibleTo(visible) {\n\t\t\tcontinue\n\t\t}\n\t\tseen := map[string]bool{}",
+        new="\t\tseen := map[string]bool{}",
         killer="TestTheSessionAcrossAnswerGroupsReadableScopesNewestFirstAndDropsTheHiddenOne",
         extra_killers=("TestTheSessionPageAggregatesReadableScopesNewestFirstAndOmitsAnUnreadableOne",
-                       "TestASessionOnlyInAnUnreadableScopeAnswersExactlyLikeOneNeverWritten"),
+                       "TestASessionOnlyInAnUnreadableScopeAnswersExactlyLikeOneNeverWritten",
+                       "TestASessionListedOnlyByHiddenArcsAnswersLikeOneNoArcLists"),
         pkgs=PKGS + ("./internal/report/",),
         why="membership looks like a fact about the SESSION, so filtering it by scope looks "
         "redundant — but the arc rule (Q1) is about the arc's HOME, and dropping it names hidden "

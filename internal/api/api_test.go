@@ -215,6 +215,8 @@ func TestEveryDeclaredRouteIsActuallyDISPATCHED(t *testing.T) {
 		"sources":  "/api/v1/sources/alpha-notes",
 		"whoami":   "/api/v1/whoami",
 		"entry":    "/api/v1/entry/alpha-notes/gadget-one",
+		// The session id is a QUERY parameter: the route's arity is 1.
+		"memberships": "/api/v1/memberships?session=s-0042",
 	}
 	for _, route := range DeclaredRoutes() {
 		method, head, _ := strings.Cut(route, " ")
@@ -250,7 +252,7 @@ func TestTheLedgerGuardCanGoRed(t *testing.T) {
 	// not name must be an error, or the agreement test is comparing a set with itself.
 	srv := &Server{
 		readRoutes: map[string]readRoute{"recall": {}, "search": {}, "snapshot": {}, "sessions": {},
-			"arcs": {}, "arc": {}, "sources": {}, "whoami": {}, "raw_dump": {}},
+			"arcs": {}, "arc": {}, "sources": {}, "whoami": {}, "memberships": {}, "raw_dump": {}},
 		writeRoutes: map[writeKey]writeRoute{{"POST", "entry"}: {}, {"PUT", "entry"}: {}, {"PUT", "arc"}: {}},
 	}
 	err := srv.checkLedger()

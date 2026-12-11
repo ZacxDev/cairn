@@ -141,6 +141,9 @@ type Server struct {
 	// `registrations-unconfigured` (operator decision Q2). Set by `cmd/cairn-server` before
 	// serving; nothing here resolves or checks it again.
 	ArcJournal string
+	// arcCache is the decoded arc journal, re-read only when the file's (size, mtime) moves — see
+	// `arcs.Cache`. Every arc READ route goes through it (`arcSnapshot`); `PUT arc` does not.
+	arcCache arcs.Cache
 	// SourceJournal is the code-sources journal's path (`internal/codesrc`), already resolved and
 	// checked by `codesrc.ResolveJournalPath`, or "" — the designed OFF state, in which
 	// `sources/<scope>` answers `sources-unconfigured`. Set by `cmd/cairn-server` from
@@ -237,14 +240,15 @@ func New(storeRoot string, tokens []authz.TokenRecord, trustedProxies []netip.Pr
 		return nil, err
 	}
 	s.readRoutes = map[string]readRoute{
-		"recall":   {arity: 2, handler: s.recall},
-		"search":   {arity: 2, handler: s.search},
-		"snapshot": {arity: 1, handler: s.snapshot},
-		"sessions": {arity: 2, handler: s.sessions},
-		"arcs":     {arity: 2, handler: s.arcsList},
-		"arc":      {arity: 3, handler: s.arcShow},
-		"sources":  {arity: 2, handler: s.sourcesShow},
-		"whoami":   {arity: 1, handler: s.whoami},
+		"recall":      {arity: 2, handler: s.recall},
+		"search":      {arity: 2, handler: s.search},
+		"snapshot":    {arity: 1, handler: s.snapshot},
+		"sessions":    {arity: 2, handler: s.sessions},
+		"arcs":        {arity: 2, handler: s.arcsList},
+		"arc":         {arity: 3, handler: s.arcShow},
+		"sources":     {arity: 2, handler: s.sourcesShow},
+		"whoami":      {arity: 1, handler: s.whoami},
+		"memberships": {arity: 1, handler: s.memberships},
 	}
 	s.writeRoutes = map[writeKey]writeRoute{
 		{"POST", "entry"}: {arity: 4, tail: []string{"bullets"}, handler: s.appendBullet},
@@ -1388,17 +1392,24 @@ func (s *Server) sessions(rq *request, parts []string, _ url.Values) error {
 }
 
 // arcSnapshot is the journal read one arc request renders from, or nil when no journal is
-// configured — the `registrations-unconfigured` off state. Re-read on every request (no cache, the
-// `sessions` arrangement): a registration is visible the moment its append returns.
+// configured — the `registrations-unconfigured` off state. Shared by `arcs`, `arc` and
+// `memberships`.
+//
+// 🔴 CACHED ON THE FILE'S (size, mtime), NEVER ON A TIMER (`arcs.Cache`): an unchanged journal
+// costs one `stat`, and a registration is still visible the moment its append returns, because the
+// append grows the file and so moves the key. A missing or unreadable journal is never cached.
 func (s *Server) arcSnapshot() (*arcs.Snapshot, error) {
 	if s.ArcJournal == "" {
 		return nil, nil
 	}
-	snap, err := arcs.Journal{Path: s.ArcJournal}.Read()
+	snap, fresh, err := s.arcCache.Read(s.ArcJournal)
 	if err != nil {
 		return nil, err
 	}
-	if snap.Damaged() {
+	if fresh && snap.Damaged() {
+		// ONCE PER JOURNAL VERSION, not once per request: a damaged journal that nobody repairs would
+		// otherwise put this line in the log on every read.
+		//
 		// 🔴 THE OPERATOR LOG GETS THE COUNTS; THE BODY GETS ONLY THE FACT. A count of unreadable
 		// records is a count over arcs EVERY caller's home scopes, including ones this caller
 		// cannot read, so it belongs on stderr and not on the wire.
@@ -1425,10 +1436,30 @@ func (s *Server) arcSnapshot() (*arcs.Snapshot, error) {
 // predates S5 ignores the parameter and answers a LISTING — is closed client-side, where a listing
 // status in check mode is "could not look" (`report.ArcsCheckExit`). Every OTHER parameter is
 // ignored, `recall`'s rule, and `all_scopes` without `check` is one of those.
+//
+// 🔴 `?format=json` IS THE SAME LISTING AS JSON (`report.ArcsReport.List`), for the consumer that ranks
+// a scope's arcs by recency in one call: the same `report.Arcs` derivation, hence the same `VisibleTo`
+// rule and statuses, the same `X-Store-Status`/`X-Store-Exit`/`X-Store-Revision` (gated exactly as
+// `serveReport` gates it), and newest `registered_at` first. `format` is validated BEFORE the journal
+// is read: only `json` and `text` (the default) are accepted, and `json` beside `check` is refused —
+// the check has no JSON form, and a caller that asked for one must not read a text check as JSON. A
+// pod that predates the parameter ignores it and answers text; the client refuses to read that as a
+// listing (`client.ArcsList`).
 func (s *Server) arcsList(rq *request, parts []string, params url.Values) error {
+	format, formatGiven := lastValue(params, "format")
+	if formatGiven && format != "json" && format != "text" {
+		return badRequest("format must be json or text")
+	}
+	asJSON := format == "json"
+	if asJSON && flagParam(params, "check") {
+		return badRequest("format=json applies to the listing only, not to check=1")
+	}
 	snap, err := s.arcSnapshot()
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return rq.serveArcsJSON(parts[0], snap)
 	}
 	if flagParam(params, "check") {
 		rendered, err := s.Renderer.ArcsCheck(s.StoreRoot, parts[0], flagParam(params, "all_scopes"), rq.visible, snap)
@@ -1442,6 +1473,33 @@ func (s *Server) arcsList(rq *request, parts []string, params url.Values) error 
 		return err
 	}
 	return rq.serveReport(parts[0], rendered)
+}
+
+// serveArcsJSON answers `arcs/<scope>?format=json`. The headers are `serveReport`'s minus the body
+// stamp (a JSON body has no prose preamble); `X-Store-Revision` is read through the SAME gated
+// `store.ScopeRevision`, so a refused scope still answers exactly like an absent one.
+func (rq *request) serveArcsJSON(pathScope string, snap *arcs.Snapshot) error {
+	rep, err := report.Arcs(rq.srv.StoreRoot, pathScope, rq.visible, snap)
+	if err != nil {
+		return err
+	}
+	revision, err := store.ScopeRevision(rq.srv.StoreRoot, pathScope, rq.visible)
+	if err != nil {
+		return err
+	}
+	body, err := rep.JSON()
+	if err != nil {
+		return err
+	}
+	freshHeader, _ := snapshot.Freshness(rq.srv.StoreRoot)
+	rq.audit(200, rep.Status)
+	rq.respond(200, body, "application/json", map[string]string{
+		"X-Store-Status":   rep.Status,
+		"X-Store-Exit":     strconv.Itoa(rep.Exit()),
+		"X-Store-Revision": revision,
+		"X-Store-Snapshot": freshHeader,
+	})
+	return nil
 }
 
 // arcShow is the Go-only `GET`/`HEAD arc/<home>/<slug>`.

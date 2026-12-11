@@ -1,0 +1,47 @@
+{
+  "body": {
+    "bytes": 104,
+    "kind": "text_lines",
+    "sha256": "68a1dd62660b77e990adddd72e8096c4b846735145950b8e389ce764875ee636",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"no-membership\",",
+      "  \"session\": \"s-0101\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": []",
+      "}",
+      ""
+    ]
+  },
+  "case": "memberships-refused-session",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "104"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Status",
+      "no-membership"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}

@@ -1,0 +1,63 @@
+{
+  "body": {
+    "bytes": 271,
+    "kind": "text_lines",
+    "sha256": "d21ae8e7fe31496879962685104f7c54535e6a539e8842f1572e80707d08598d",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"arcs-listed\",",
+      "  \"scope\": \"beta-notes\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": [",
+      "    {",
+      "      \"home\": \"beta-notes\",",
+      "      \"slug\": \"widget-fix\",",
+      "      \"status\": \"unknown\",",
+      "      \"registered_at\": \"2000-01-03T02:00:00Z\",",
+      "      \"summary\": null",
+      "    }",
+      "  ]",
+      "}",
+      ""
+    ]
+  },
+  "case": "arcs-json-hidden-home",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "271"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Revision",
+      "unknown"
+    ],
+    [
+      "X-Store-Snapshot",
+      "seeded=2000-01-04T00:00:00Z newest=2000-01-03T00:00:00Z entry-files=11"
+    ],
+    [
+      "X-Store-Status",
+      "arcs-listed"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}

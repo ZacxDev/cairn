@@ -1,0 +1,41 @@
+{
+  "body": {
+    "bytes": 41,
+    "kind": "text_lines",
+    "sha256": "c11402b56753733b413ea83ddfeea1877f3a015f2db0e813e0cbfc308bd78496",
+    "text_lines": [
+      "bad request: format must be json or text",
+      ""
+    ]
+  },
+  "case": "arcs-json-bad-format",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Connection",
+      "close"
+    ],
+    [
+      "Content-Length",
+      "41"
+    ],
+    [
+      "Content-Type",
+      "text/plain; charset=utf-8"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Status",
+      "bad-request"
+    ]
+  ],
+  "reason": "Bad Request",
+  "recorded_from": "cmd/cairn-server",
+  "status": 400
+}

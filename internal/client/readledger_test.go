@@ -199,6 +199,7 @@ func TestTheWriteAndPodVerbsRecordWhatTheyTouched(t *testing.T) {
 			[]ledgerKey{{"arc-register", DefaultAlias, "alpha-notes"}}},
 		{[]string{"arcs", "--scope", "alpha-notes"}, ExitOK, []ledgerKey{{"arcs", DefaultAlias, star}}},
 		{[]string{"arc-show", "--scope", "alpha-notes", "--slug", "gadget-rollout"}, ExitOK, []ledgerKey{{"arc-show", DefaultAlias, star}}},
+		{[]string{"arc-memberships", "--scope", "alpha-notes", "--session", "s-0042"}, ExitOK, []ledgerKey{{"arc-memberships", DefaultAlias, star}}},
 	} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)

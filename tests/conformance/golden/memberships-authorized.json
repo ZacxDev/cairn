@@ -1,0 +1,55 @@
+{
+  "body": {
+    "bytes": 250,
+    "kind": "text_lines",
+    "sha256": "603f40b811f2eefddba60e88c0988132e8f0eefdc17bded237ac158be031493a",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"member-of\",",
+      "  \"session\": \"s-0101\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": [",
+      "    {",
+      "      \"home\": \"alpha-notes\",",
+      "      \"slug\": \"gadget-rollout\",",
+      "      \"status\": \"open\",",
+      "      \"role\": \"originated\",",
+      "      \"summary\": null",
+      "    }",
+      "  ]",
+      "}",
+      ""
+    ]
+  },
+  "case": "memberships-authorized",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "250"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Status",
+      "member-of"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}

@@ -1,0 +1,70 @@
+{
+  "body": {
+    "bytes": 438,
+    "kind": "text_lines",
+    "sha256": "b4c7da0125b3442eea95d7be3af44116ee895bb76cb08b99a5693afb9787044a",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"arcs-listed\",",
+      "  \"scope\": \"beta-notes\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": [",
+      "    {",
+      "      \"home\": \"beta-notes\",",
+      "      \"slug\": \"widget-fix\",",
+      "      \"status\": \"unknown\",",
+      "      \"registered_at\": \"2000-01-03T02:00:00Z\",",
+      "      \"summary\": null",
+      "    },",
+      "    {",
+      "      \"home\": \"alpha-notes\",",
+      "      \"slug\": \"gadget-rollout\",",
+      "      \"status\": \"open\",",
+      "      \"registered_at\": \"2000-01-03T01:00:00Z\",",
+      "      \"summary\": null",
+      "    }",
+      "  ]",
+      "}",
+      ""
+    ]
+  },
+  "case": "arcs-json-declared-elsewhere",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "438"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Revision",
+      "unknown"
+    ],
+    [
+      "X-Store-Snapshot",
+      "seeded=2000-01-04T00:00:00Z newest=2000-01-03T00:00:00Z entry-files=11"
+    ],
+    [
+      "X-Store-Status",
+      "arcs-listed"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}
