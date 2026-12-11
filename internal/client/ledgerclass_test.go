@@ -29,6 +29,7 @@ func TestEveryVerbRecordsWhatItsLedgerClassSays(t *testing.T) {
 		// The machine-readable forms read exactly what their text forms read.
 		{"recall", probe{"offline", []string{"recall", "--no-sync", "--scope", "beta-notes", "--json"}, "beta-notes", nil}},
 		{"routes", probe{"offline", []string{"routes", "--json"}, "", nil}},
+		{"arcs", probe{"arc", []string{"arcs", "--json", "--scope", "alpha-notes"}, "", nil}},
 		{"hostid", probe{"offline", []string{"hostid", "--json"}, "", nil}}}
 
 	run := func(t *testing.T, verb string, class LedgerClass, p probe) {

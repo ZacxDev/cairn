@@ -596,6 +596,8 @@ class TestTheFramingClaim:
             "whoami-authorized": 29,
             "memberships-authorized-head": 31,
             "memberships-authorized": 31,
+            "arcs-json-declared-elsewhere-head": 37,
+            "arcs-json-declared-elsewhere": 37,
         }
         suite.check_head_pairs(corpus, _records_answering(corpus, 200), outcome)
         assert len(outcome.failures) == 1
@@ -731,6 +733,8 @@ GO_RECORDED_IDS = (
     "memberships-authorized", "memberships-authorized-head", "memberships-narrow-member",
     "memberships-refused-session", "memberships-absent-session", "memberships-missing-session",
     "memberships-bad-session", "memberships-path-form", "memberships-unauthenticated",
+    "arcs-json-declared-elsewhere", "arcs-json-declared-elsewhere-head", "arcs-json-hidden-home",
+    "arcs-json-refused-scope", "arcs-json-absent-scope", "arcs-json-bad-format", "arcs-json-with-check",
 )
 
 

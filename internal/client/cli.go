@@ -102,8 +102,10 @@ func Verbs() []Verb {
 		// no verb ledger moves, and it asks the same pod the same head (`arcs/<scope>?check=1`). It
 		// exits on doctor's 0/9/10 (operator decision Q5); `--all-scopes` widens it from arcs homed
 		// in the scope to every arc visible on that scope's instance. See `ArcsList`.
-		{Name: "arcs", Ledger: LedgerAll, Help: "which registered arcs touched the scope, declared or inferred; --check: the orphan check (asks the pod)",
-			Flags: []string{"--scope", "--repo", "--check", "--all-scopes"}, Run: ArcsList},
+		// `--json` is the same listing as a schema-versioned document, newest `registered_at` first
+		// (`report.ArcsList`): a FLAG on this verb for `--check`'s reason. See `ArcsList`.
+		{Name: "arcs", Ledger: LedgerAll, Help: "which registered arcs touched the scope, declared or inferred; --check: the orphan check; --json: the listing as JSON, newest first (asks the pod)",
+			Flags: []string{"--scope", "--repo", "--check", "--all-scopes", "--json"}, Run: ArcsList},
 		// The read views are FLAGS on this verb for `--check`'s reason: the same pod, the same head
 		// (`arc/<home>/<slug>?view=…`), no ledger moves. See `ArcShow`.
 		{Name: "arc-show", Ledger: LedgerAll, Help: "one registered arc: status, coverage, members; --outline / --section page it (--max-bytes counts item lines only) (asks the pod)",

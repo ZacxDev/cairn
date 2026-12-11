@@ -227,7 +227,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 | `put --scope S --ref R --file F` | replace a whole entry behind `If-Match` | writes |
 | `create --scope S --ref R --file F` | create a new entry (refuses to overwrite) | writes |
 | `sessions --scope X` | which sessions wrote attributed bullets, with coverage | *Go* |
-| `arcs --scope X` | which registered arcs touched a scope, `declared` or `inferred`; `--check` is the orphan check | *Go* |
+| `arcs --scope X` | which registered arcs touched a scope, `declared` or `inferred`; `--check` is the orphan check; `--json` the listing as JSON, newest first | *Go* |
 | `arc-show --slug S` | one registered arc: status, coverage, members; `--outline`, `--section`/`--from`/`--limit` read it in pages | *Go* |
 | `arc-memberships --session ID` | which registered arcs list one session as a member, with each arc's status and summary head; `--json` | *Go* |
 | `arc-register --slug S --from F` | register or update an arc from a JSON payload | *Go*, writes |
@@ -674,6 +674,35 @@ you can read are checked — plus any that opted in through a declared scope you
 below), whose home is then judged only if you can read it. ⚠ One pod per run: the scope picks the instance, and a multi-instance
 host is not fanned out. `tests/arcs/e2e.sh` is the end-to-end check over both real binaries
 (`--self-test` proves it goes RED on a sabotaged build).
+
+### The arc listing as JSON: `cairn arcs --json`
+
+```bash
+cairn arcs --repo . --json        # GET /api/v1/arcs/<scope>?format=json
+```
+
+The same listing as `cairn arcs` — the same arcs, the same visibility rule, the same statuses — as one
+schema-versioned document, so a consumer can rank a repo's arcs by recency without an `arc-show` per
+arc:
+
+```json
+{"schema": 1, "status": "arcs-listed", "scope": "<scope>", "damaged": false,
+ "arcs": [{"home": "<scope>", "slug": "<slug>", "status": "open|closed|unknown",
+           "registered_at": "<RFC 3339>", "summary": {"committed_at": "<RFC 3339>"} | null}]}
+```
+
+**Order: newest `registered_at` first** (compared as instants), ties by home then slug — so the first
+N are the N most recently updated. `registered_at` is the pod's clock at the arc's latest registration;
+an identical re-push appends nothing, so it moves only when the arc changed. `summary` is `null` for an
+arc registered without one. `arcs` is never `null`: `no-arc-registered`, `scope-absent` and
+`registrations-unconfigured` carry `[]` with their own `status`. The per-arc set is kept small on
+purpose (adding a field later is compatible, removing one is not); `home` tells an arc homed in the
+scope from one homed elsewhere.
+
+**Exit codes** are the listing's: **0** the pod answered (read `status`); **3** it did not (unreachable,
+a non-200) — never an empty list; **2** usage (`--json` does not combine with `--check`); **11**
+unrouted; **5** a 200 that is not this document — a pod that predates `?format=json` answers the text
+listing, which is refused rather than printed. Nothing reaches stdout on any non-zero exit.
 
 ### Which arcs is a session in: `cairn arc-memberships`
 
@@ -1182,7 +1211,7 @@ read's output or exit code.
 | `GET /api/v1/search/{scope}?q=…` | search (`?threshold=&max_hits=&context=&all_scopes=&tag=&ref-to=`) |
 | `GET /api/v1/snapshot[?scope=]` | gzipped tar of the entry files — the sync payload, with an `ETag` |
 | `GET /api/v1/sessions/{scope}` | which sessions wrote attributed bullets, with coverage — **Go pod only** |
-| `GET /api/v1/arcs/{scope}` | registered arcs that touched the scope; `?check=1` (`&all_scopes=1`) is the orphan check, `X-Store-Exit` on doctor's 0/9/10 — **Go pod only** |
+| `GET /api/v1/arcs/{scope}` | registered arcs that touched the scope; `?check=1` (`&all_scopes=1`) is the orphan check, `X-Store-Exit` on doctor's 0/9/10; `?format=json` is the listing as JSON, newest first (§ *The arc listing as JSON*) — **Go pod only** |
 | `GET /api/v1/arc/{home}/{slug}` | one registered arc — **Go pod only**; `arc-unregistered` when it is not visible to you. Opt-in read views (`?view=outline`, `?view=page&section=&from=&limit=&max_bytes=&at=<token>`); a request naming a view gets `X-Arc-View` — § *Reading a large arc* |
 | `GET /api/v1/memberships?session={id}` | which registered arcs visible to you list one session as a member, as JSON (`X-Store-Status: member-of` / `no-membership` / `registrations-unconfigured`) — § *Which arcs is a session in* — **Go pod only**, and a pod without it answers `404 no-route` |
 | `PUT /api/v1/arc/{home}/{slug}` | register or update one arc (write verb on every declared scope; `409 registrations-unconfigured` with no `-arc-journal`) — **Go pod only** |

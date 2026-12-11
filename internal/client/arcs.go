@@ -1,6 +1,7 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,7 @@ import (
 // (malformed payload, a scope the credential may not write, a credential that writes nowhere, a pod
 // with no journal), 7 the write did not happen, 2 usage. `arcs --check` is the exception to the read
 // codes, and still no new one: it exits on DOCTOR'S 0/9/10 at its own call site (see `arcsCheck`).
+// `arcs --json` keeps the read codes and adds 5 for a 200 that is not the JSON listing (see `arcsJSON`).
 
 // maxArcPayloadBytes is the pod's own body cap (`api.maxBodyBytes`); a larger payload is refused
 // here, before the network, rather than sent to be refused there.
@@ -119,8 +121,17 @@ func ArcsList(env Env, opts Options) (int, error) {
 	if scope == "" {
 		return ExitUsage, nil
 	}
+	if opts.Check && opts.JSON {
+		// Refused rather than ignored: the check has no JSON form, and a caller that asked for one
+		// must not be handed text it will try to parse.
+		fmt.Fprintln(env.Stderr, "cairn: arcs --json is the listing only; it does not combine with --check")
+		return ExitUsage, nil
+	}
 	if opts.Check {
 		return arcsCheck(env, opts, scope)
+	}
+	if opts.JSON {
+		return arcsJSON(env, opts, scope)
 	}
 	alias, label, cfg, err := podFor(scope)
 	if err != nil {
@@ -133,6 +144,51 @@ func ArcsList(env Env, opts Options) (int, error) {
 	// `*`, NOT `scope`: the listing names arcs homed in OTHER scopes (decision 3a).
 	env.recordRead(alias, LedgerAllScopes)
 	return printPodReport(env, label, headers, body), nil
+}
+
+// arcsJSON is `cairn arcs --json`: the pod's `GET arcs/<scope>?format=json`, a `report.ArcsList`
+// document (schema 1, newest `registered_at` first), printed with `instance` added on a multi-instance
+// host.
+//
+// 🔴 EXIT CODES ARE THE TEXT LISTING'S, AND "COULD NOT LOOK" IS NEVER AN EMPTY LIST: 0 for every answer
+// the pod gave (read `status`: `no-arc-registered`, `scope-absent` and `registrations-unconfigured`
+// all carry `"arcs": []`), 3 when the pod did not answer one (unreachable, a non-200), 11 unrouted,
+// 2 usage — and 5 for a 200 that is not this document: a pod that PREDATES `?format=json` ignores it
+// and answers the text listing, which must never be read as a list (nor printed as if it were one).
+func arcsJSON(env Env, opts Options, scope string) (int, error) {
+	alias, label, cfg, err := podFor(scope)
+	if err != nil {
+		return 0, err
+	}
+	headers, body, err := FetchReport(cfg, "/api/v1/arcs/"+quoteAll(scope)+"?format=json", opts.Timeout)
+	if err != nil {
+		return 0, err
+	}
+	var doc report.ArcsList
+	known := map[string]bool{report.StatusArcsListed: true, report.StatusNoArcRegistered: true,
+		report.StatusScopeAbsent: true, report.StatusRegistrationsUnconfigured: true}
+	jsonErr := json.Unmarshal(body, &doc)
+	if jsonErr != nil || doc.Schema != report.ArcsListSchema || !known[doc.Status] ||
+		doc.Status != headers.Get("X-Store-Status") ||
+		(doc.Status == report.StatusArcsListed) != (len(doc.Arcs) > 0) {
+		fmt.Fprintf(env.Stderr, "🔴 cairn: arcs --json: %s answered 200 with something that is not a JSON arc listing "+
+			"(X-Store-Status %s; a pod that predates ?format=json answers text) — nothing was read\n",
+			cfg.URL, store.PyRepr(headers.Get("X-Store-Status")))
+		return ExitCorrupt, nil
+	}
+	if doc.Arcs == nil {
+		doc.Arcs = []report.ArcsListItem{}
+	}
+	// `*`, the listing's class: it names arcs homed in other scopes.
+	env.recordRead(alias, LedgerAllScopes)
+	out := struct {
+		report.ArcsList
+		Instance string `json:"instance,omitempty"`
+	}{doc, label}
+	if err := writeJSON(env.Stdout, out); err != nil {
+		return 0, err
+	}
+	return ExitOK, nil
 }
 
 // arcsCheck is `cairn arcs --check [--all-scopes]`: the pod's `GET arcs/<scope>?check=1`, printed

@@ -40,13 +40,14 @@ change that must be argued in review and recorded here), never a reason to regen
 **`recorded_from: cmd/cairn-server`** marks a golden recorded from the Go server itself. It is
 a **CHANGE DETECTOR, not a contract witness**: it can only say the served bytes did not MOVE,
 never that they are right, because an expectation derived from the implementation it tests
-proves nothing about that implementation. 57 goldens carry it today — the `sessions`, `arcs`,
-`arc`, `PUT arc`, `sources`, `whoami` and `memberships` rows, routes added after the oracle stopped
-being extended. Their contract witnesses are the Go tests with literal expected bodies (for
+proves nothing about that implementation. 64 goldens carry it today — the `sessions`, `arcs`
+(including its `?format=json` rows), `arc`, `PUT arc`, `sources`, `whoami` and `memberships` rows,
+routes added after the oracle stopped being extended. Their contract witnesses are the Go tests with literal expected bodies (for
 `sessions`: `internal/report/sessions_test.go`, `internal/api/sessions_test.go`; for the arc
 registry: `internal/report/arcs_test.go`, `internal/api/arcs_test.go`,
 `internal/arcs/arcs_test.go`; `internal/api/sources_test.go`; `internal/api/whoami_test.go`;
-`internal/report/memberships_test.go`, `internal/api/memberships_test.go`)
+`internal/report/memberships_test.go`, `internal/api/memberships_test.go`;
+`internal/report/arcsjson_test.go`, `internal/api/arcs_json_test.go`)
 and the relations here, which every one of those read heads joins.
 
 ### Adding a golden from now on

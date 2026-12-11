@@ -1436,10 +1436,30 @@ func (s *Server) arcSnapshot() (*arcs.Snapshot, error) {
 // predates S5 ignores the parameter and answers a LISTING — is closed client-side, where a listing
 // status in check mode is "could not look" (`report.ArcsCheckExit`). Every OTHER parameter is
 // ignored, `recall`'s rule, and `all_scopes` without `check` is one of those.
+//
+// 🔴 `?format=json` IS THE SAME LISTING AS JSON (`report.ArcsReport.List`), for the consumer that ranks
+// a scope's arcs by recency in one call: the same `report.Arcs` derivation, hence the same `VisibleTo`
+// rule and statuses, the same `X-Store-Status`/`X-Store-Exit`/`X-Store-Revision` (gated exactly as
+// `serveReport` gates it), and newest `registered_at` first. `format` is validated BEFORE the journal
+// is read: only `json` and `text` (the default) are accepted, and `json` beside `check` is refused —
+// the check has no JSON form, and a caller that asked for one must not read a text check as JSON. A
+// pod that predates the parameter ignores it and answers text; the client refuses to read that as a
+// listing (`client.ArcsList`).
 func (s *Server) arcsList(rq *request, parts []string, params url.Values) error {
+	format, formatGiven := lastValue(params, "format")
+	if formatGiven && format != "json" && format != "text" {
+		return badRequest("format must be json or text")
+	}
+	asJSON := format == "json"
+	if asJSON && flagParam(params, "check") {
+		return badRequest("format=json applies to the listing only, not to check=1")
+	}
 	snap, err := s.arcSnapshot()
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return rq.serveArcsJSON(parts[0], snap)
 	}
 	if flagParam(params, "check") {
 		rendered, err := s.Renderer.ArcsCheck(s.StoreRoot, parts[0], flagParam(params, "all_scopes"), rq.visible, snap)
@@ -1453,6 +1473,33 @@ func (s *Server) arcsList(rq *request, parts []string, params url.Values) error 
 		return err
 	}
 	return rq.serveReport(parts[0], rendered)
+}
+
+// serveArcsJSON answers `arcs/<scope>?format=json`. The headers are `serveReport`'s minus the body
+// stamp (a JSON body has no prose preamble); `X-Store-Revision` is read through the SAME gated
+// `store.ScopeRevision`, so a refused scope still answers exactly like an absent one.
+func (rq *request) serveArcsJSON(pathScope string, snap *arcs.Snapshot) error {
+	rep, err := report.Arcs(rq.srv.StoreRoot, pathScope, rq.visible, snap)
+	if err != nil {
+		return err
+	}
+	revision, err := store.ScopeRevision(rq.srv.StoreRoot, pathScope, rq.visible)
+	if err != nil {
+		return err
+	}
+	body, err := rep.JSON()
+	if err != nil {
+		return err
+	}
+	freshHeader, _ := snapshot.Freshness(rq.srv.StoreRoot)
+	rq.audit(200, rep.Status)
+	rq.respond(200, body, "application/json", map[string]string{
+		"X-Store-Status":   rep.Status,
+		"X-Store-Exit":     strconv.Itoa(rep.Exit()),
+		"X-Store-Revision": revision,
+		"X-Store-Snapshot": freshHeader,
+	})
+	return nil
 }
 
 // arcShow is the Go-only `GET`/`HEAD arc/<home>/<slug>`.

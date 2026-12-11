@@ -1,0 +1,55 @@
+{
+  "body": {
+    "bytes": 106,
+    "kind": "text_lines",
+    "sha256": "a6b35ec5994aadd41f64f3acf597cbc14fd5bae67dc0d60127ec24236cfbd764",
+    "text_lines": [
+      "{",
+      "  \"schema\": 1,",
+      "  \"status\": \"scope-absent\",",
+      "  \"scope\": \"alpha-notes\",",
+      "  \"damaged\": false,",
+      "  \"arcs\": []",
+      "}",
+      ""
+    ]
+  },
+  "case": "arcs-json-refused-scope",
+  "headers": [
+    [
+      "Cache-Control",
+      "no-store"
+    ],
+    [
+      "Content-Length",
+      "106"
+    ],
+    [
+      "Content-Type",
+      "application/json"
+    ],
+    [
+      "Server",
+      "subsystem-store"
+    ],
+    [
+      "X-Store-Exit",
+      "0"
+    ],
+    [
+      "X-Store-Revision",
+      "unknown"
+    ],
+    [
+      "X-Store-Snapshot",
+      "seeded=2000-01-04T00:00:00Z newest=2000-01-03T00:00:00Z entry-files=11"
+    ],
+    [
+      "X-Store-Status",
+      "scope-absent"
+    ]
+  ],
+  "reason": "OK",
+  "recorded_from": "cmd/cairn-server",
+  "status": 200
+}
