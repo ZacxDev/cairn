@@ -699,7 +699,8 @@ session that has not handed off yet is in no arc.
 **Exit codes**, no new one: **0** the pod answered — read the status (`member-of`, `no-membership`,
 `registrations-unconfigured`), not the code; **2** usage, or the pod refused the request (400);
 **3** nothing was read — unreachable, a 401/403, a journal the pod cannot read (503), or a pod
-without the route (404) — never "no membership"; **5** a 200 that is not a memberships answer;
+without the route (404) — never "no membership"; **5** a 200 that is not a memberships answer to
+this question (another session's id, or a status its own arc list contradicts);
 **11** the scope is unrouted. ⚠ One pod per run, like `arcs --check`.
 
 ### Reading a large arc: the outline and pages

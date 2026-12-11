@@ -11,8 +11,10 @@ import (
 
 // 🔴 "WHICH ARCS IS SESSION S A MEMBER OF" — THE POD'S `memberships?session=<id>` ANSWER, AND THE
 // CLIENT'S `arc-memberships`. Until this existed the question had one answer surface, the browser's
-// session page (`SessionAcross`), which also walks the store; this one reads ONLY the arc journal, so
-// it is cheap enough to ask once per live session.
+// session page (`SessionAcross`), which also walks the store; this one reads ONLY the arc journal and
+// touches no scope. On the pod that journal is decoded once per version and served from memory while
+// its (size, mtime) is unchanged (`arcs.Cache`), so a request costs a `stat` and a linear scan of the
+// latest registrations — not a re-read of the file.
 //
 // 🔴 IT IS THE ARC HALF OF `walkReadable`, NOT A SECOND WALK. Both call [visibleMemberships], so the
 // browser page listing an arc for a session and this answer omitting it (or the reverse) is not

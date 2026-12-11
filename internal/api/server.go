@@ -141,6 +141,9 @@ type Server struct {
 	// `registrations-unconfigured` (operator decision Q2). Set by `cmd/cairn-server` before
 	// serving; nothing here resolves or checks it again.
 	ArcJournal string
+	// arcCache is the decoded arc journal, re-read only when the file's (size, mtime) moves — see
+	// `arcs.Cache`. Every arc READ route goes through it (`arcSnapshot`); `PUT arc` does not.
+	arcCache arcs.Cache
 	// SourceJournal is the code-sources journal's path (`internal/codesrc`), already resolved and
 	// checked by `codesrc.ResolveJournalPath`, or "" — the designed OFF state, in which
 	// `sources/<scope>` answers `sources-unconfigured`. Set by `cmd/cairn-server` from
@@ -1389,17 +1392,24 @@ func (s *Server) sessions(rq *request, parts []string, _ url.Values) error {
 }
 
 // arcSnapshot is the journal read one arc request renders from, or nil when no journal is
-// configured — the `registrations-unconfigured` off state. Re-read on every request (no cache, the
-// `sessions` arrangement): a registration is visible the moment its append returns.
+// configured — the `registrations-unconfigured` off state. Shared by `arcs`, `arc` and
+// `memberships`.
+//
+// 🔴 CACHED ON THE FILE'S (size, mtime), NEVER ON A TIMER (`arcs.Cache`): an unchanged journal
+// costs one `stat`, and a registration is still visible the moment its append returns, because the
+// append grows the file and so moves the key. A missing or unreadable journal is never cached.
 func (s *Server) arcSnapshot() (*arcs.Snapshot, error) {
 	if s.ArcJournal == "" {
 		return nil, nil
 	}
-	snap, err := arcs.Journal{Path: s.ArcJournal}.Read()
+	snap, fresh, err := s.arcCache.Read(s.ArcJournal)
 	if err != nil {
 		return nil, err
 	}
-	if snap.Damaged() {
+	if fresh && snap.Damaged() {
+		// ONCE PER JOURNAL VERSION, not once per request: a damaged journal that nobody repairs would
+		// otherwise put this line in the log on every read.
+		//
 		// 🔴 THE OPERATOR LOG GETS THE COUNTS; THE BODY GETS ONLY THE FACT. A count of unreadable
 		// records is a count over arcs EVERY caller's home scopes, including ones this caller
 		// cannot read, so it belongs on stderr and not on the wire.

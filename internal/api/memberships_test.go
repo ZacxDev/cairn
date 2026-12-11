@@ -1,6 +1,7 @@
 package api
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -143,5 +144,42 @@ func TestMembershipsIsBehindTheUniform401(t *testing.T) {
 	ref := h.do(t, "GET", "/api/v1/arcs/alpha-notes", "", nil, "")
 	if got.status != 401 || got.body != ref.body || got.headers.Get("Content-Type") != ref.headers.Get("Content-Type") {
 		t.Fatalf("unauthenticated: %d %q (arcs answers %d %q)", got.status, got.body, ref.status, ref.body)
+	}
+}
+
+// TestTheArcReadsShareOneCachedJournalAndWarnOncePerVersion: every arc read route goes through the
+// cached journal, a registration is visible on the very next read (the append moves the cache key),
+// and the damaged-journal line reaches the operator log once per journal VERSION rather than once per
+// request. RED with `fresh &&` dropped from `arcSnapshot` (three warnings for one version).
+func TestTheArcReadsShareOneCachedJournalAndWarnOncePerVersion(t *testing.T) {
+	h := newHarness(t)
+	var warned []string
+	h.srv.Warn = func(line string) { warned = append(warned, line) }
+	seedMemberships(t, h)
+	// A torn tail: a partial record with no newline, as a crash mid-write leaves it.
+	f, err := os.OpenFile(h.srv.ArcJournal, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"schema":1,"home":"alpha`); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	for _, target := range []string{"/api/v1/memberships?session=s-0042", "/api/v1/arcs/alpha-notes",
+		"/api/v1/arc/alpha-notes/gadget-rollout"} {
+		if got := h.do(t, "GET", target, wideToken, nil, ""); got.status != 200 {
+			t.Fatalf("%s: %d %q", target, got.status, got.body)
+		}
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "torn tail: true") {
+		t.Fatalf("one damaged version must warn once, got %d: %q", len(warned), warned)
+	}
+	// A new registration (the PUT seals the torn tail and appends): visible at once, and a new version.
+	if got := h.do(t, "PUT", "/api/v1/arc/alpha-notes/second-arc", wideToken, nil, arcPayload); got.status != 200 {
+		t.Fatalf("register: %d %q", got.status, got.body)
+	}
+	got := h.do(t, "GET", "/api/v1/memberships?session=s-0042", wideToken, nil, "")
+	if !strings.Contains(got.body, `"slug": "second-arc"`) || !strings.Contains(got.body, `"slug": "gadget-rollout"`) {
+		t.Fatalf("a registration must be visible on the next read:\n%s", got.body)
 	}
 }

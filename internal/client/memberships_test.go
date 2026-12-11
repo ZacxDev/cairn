@@ -86,6 +86,17 @@ func TestArcMembershipsTellsNoneFromCouldNotLook(t *testing.T) {
 		{"a 200 that is not JSON", 200, "cairn-arcs: status=arcs-listed\n", map[string]string{"X-Store-Status": "arcs-listed"}, ExitCorrupt},
 		{"a 200 whose status disagrees with its header", 200, `{"schema":1,"status":"member-of","session":"s-1","arcs":[]}`,
 			map[string]string{"X-Store-Status": "no-membership"}, ExitCorrupt},
+		// Each of the next three is otherwise well-formed, so its 5 is the consistency check's alone.
+		{"an answer about another session", 200, `{"schema":1,"status":"no-membership","session":"s-2","damaged":false,"arcs":[]}`,
+			map[string]string{"X-Store-Status": "no-membership"}, ExitCorrupt},
+		{"member-of with no arc", 200, `{"schema":1,"status":"member-of","session":"s-1","damaged":false,"arcs":[]}`,
+			map[string]string{"X-Store-Status": "member-of"}, ExitCorrupt},
+		{"no-membership with an arc", 200, `{"schema":1,"status":"no-membership","session":"s-1","damaged":false,` +
+			`"arcs":[{"home":"alpha-notes","slug":"x","status":"open","role":"wrote","summary":null}]}`,
+			map[string]string{"X-Store-Status": "no-membership"}, ExitCorrupt},
+		{"CONTROL: member-of with an arc", 200, `{"schema":1,"status":"member-of","session":"s-1","damaged":false,` +
+			`"arcs":[{"home":"alpha-notes","slug":"x","status":"open","role":"wrote","summary":null}]}`,
+			map[string]string{"X-Store-Status": "member-of"}, ExitOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, hits := stand(t, tc.status, tc.body, tc.headers)

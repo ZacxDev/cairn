@@ -29,7 +29,9 @@ import (
 //	2   usage: no `--session`, an id that is not a session id, or the pod refused the request (400)
 //	3   the pod did not answer one: unreachable, a 401/403, a 503 (journal unreadable), or a pod that
 //	    predates the route (its no-route 404) — "nothing was read at all", never "none"
-//	5   the pod answered 200 with something that is not a memberships answer
+//	5   the pod answered 200 with something that is not a memberships answer to THIS question: not
+//	    JSON, an unknown schema or status, a status the header contradicts, another session's id, or
+//	    a status its own arc list contradicts (`member-of` with none, any other status with some)
 //	11  the scope that picks the instance is unrouted
 //
 // The pod serves JSON; `--json` prints it (with `instance` added on a multi-instance host) and the
@@ -60,8 +62,14 @@ func ArcMemberships(env Env, opts Options) (int, error) {
 	var rep report.MembershipsReport
 	known := map[string]bool{report.StatusMemberOf: true, report.StatusNoMembership: true,
 		report.StatusRegistrationsUnconfigured: true}
-	if jsonErr := json.Unmarshal(body, &rep); jsonErr != nil || !known[rep.Status] ||
-		rep.Status != headers.Get("X-Store-Status") || rep.Schema != report.MembershipsSchema {
+	// 🔴 A 200 IS READ AS AN ANSWER ONLY IF IT IS AN ANSWER TO THIS QUESTION, AND SELF-CONSISTENT: the
+	// session it names is the one asked about, and its status agrees with its own arc list. Anything
+	// else (a cache or proxy serving another request's body, a pod bug) is 5, never a membership.
+	jsonErr := json.Unmarshal(body, &rep)
+	consistent := (rep.Status == report.StatusMemberOf) == (len(rep.Arcs) > 0) &&
+		(rep.Status != report.StatusRegistrationsUnconfigured || len(rep.Arcs) == 0)
+	if jsonErr != nil || !known[rep.Status] || rep.Status != headers.Get("X-Store-Status") ||
+		rep.Schema != report.MembershipsSchema || rep.Session != opts.Session || !consistent {
 		fmt.Fprintf(env.Stderr, "🔴 cairn: arc-memberships: %s answered 200 with something that is not a memberships "+
 			"answer (X-Store-Status %s) — nothing was read\n", cfg.URL, store.PyRepr(headers.Get("X-Store-Status")))
 		return ExitCorrupt, nil
