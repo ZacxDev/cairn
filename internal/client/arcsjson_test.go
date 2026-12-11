@@ -97,3 +97,30 @@ func TestArcsJSONNeverReadsCouldNotLookAsAnEmptyList(t *testing.T) {
 		t.Fatalf("an unreachable pod is 3 with nothing on stdout, got %d %q", code, out)
 	}
 }
+
+// TestArcsJSONRefusesAnotherScopesListing: a well-formed 200 listing a DIFFERENT scope is 5 with
+// nothing on stdout. The POSITIVE CONTROL is the real pod asked with a spelling that only FOLDS to the
+// scope (`Alpha_Notes`): it echoes `alpha-notes`, and that real answer must be accepted — the case a
+// raw string compare would refuse. RED without the scope check (the mismatch prints at 0), and RED for
+// the control with a raw compare (5).
+func TestArcsJSONRefusesAnotherScopesListing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Store-Status", "no-arc-registered")
+		_, _ = w.Write([]byte(`{"schema":1,"status":"no-arc-registered","scope":"beta-notes","damaged":false,"arcs":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+	arcClientHost(t, srv.URL)
+	if code, out, errOut := runCLI(t, "arcs", "--scope", "alpha-notes", "--json"); code != ExitCorrupt || out != "" {
+		t.Fatalf("another scope's listing: exit %d\n%s\n--- stderr\n%s", code, out, errOut)
+	}
+
+	tsrv := arcPod(t, t.TempDir()+"/journal.jsonl")
+	home := arcClientHost(t, tsrv.URL)
+	registerGadget(t, home)
+	code, out, errOut := runCLI(t, "arcs", "--scope", "Alpha_Notes", "--json")
+	var doc report.ArcsList
+	if err := json.Unmarshal([]byte(out), &doc); err != nil || code != ExitOK || doc.Scope != "alpha-notes" ||
+		doc.Status != "arcs-listed" || len(doc.Arcs) != 1 {
+		t.Fatalf("CONTROL: a folding spelling of the scope is the same scope: exit %d err %v\n%s\n--- stderr\n%s", code, err, out, errOut)
+	}
+}

@@ -1,9 +1,12 @@
 package api
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ZacxDev/cairn/internal/arcs"
 )
 
 // 🔴 `arcs/<scope>?format=json`, MEASURED OVER THE SERVED ANSWER. All names, ids and dates are
@@ -117,5 +120,51 @@ func TestTheJSONListingRefusesABadFormatBeforeTheJournalIsRead(t *testing.T) {
 	if got := h.do(t, "GET", "/api/v1/arcs/alpha-notes?format=json", wideToken, nil, ""); got.status != 503 ||
 		got.headers.Get("X-Store-Status") != "store-unreachable" {
 		t.Fatalf("an unreadable journal is could-not-look: %d %s %q", got.status, got.headers.Get("X-Store-Status"), got.body)
+	}
+}
+
+// TestTheArcReadRoutesNeverMutateTheCachedSnapshot: the cached snapshot is SHARED by every request
+// until the file changes, so a report that sorted or appended in place would corrupt every later
+// answer. Every arc read route is driven over one cached version — members registered OUT of order,
+// which `arc` renders sorted — and the cached value must be byte-identical (as JSON) afterwards, and
+// still the cached one (not re-read).
+func TestTheArcReadRoutesNeverMutateTheCachedSnapshot(t *testing.T) {
+	h := newHarness(t)
+	withJournal(t, h)
+	payload := `{"schema":1,"status":"open","declared_scopes":["beta-notes"],"members":[` +
+		`{"session":"s-0009","role":"wrote","first_seen":""},{"session":"s-0001","role":"originated","first_seen":""}]}`
+	if got := h.do(t, "PUT", "/api/v1/arc/alpha-notes/gadget-rollout", wideToken, nil, payload); got.status != 200 {
+		t.Fatalf("seed: %d %q", got.status, got.body)
+	}
+	before, fresh, err := h.srv.arcCache.Read(h.srv.ArcJournal)
+	if err != nil || !fresh {
+		t.Fatalf("prime: fresh=%v err=%v", fresh, err)
+	}
+	snapshotJSON := func(v any) string {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	want := snapshotJSON(before.Sorted())
+	for _, target := range []string{
+		"/api/v1/arc/alpha-notes/gadget-rollout", "/api/v1/arc/alpha-notes/gadget-rollout?view=outline",
+		"/api/v1/arcs/alpha-notes", "/api/v1/arcs/beta-notes?format=json", "/api/v1/arcs/alpha-notes?check=1",
+		"/api/v1/memberships?session=s-0009",
+	} {
+		if got := h.do(t, "GET", target, wideToken, nil, ""); got.status != 200 {
+			t.Fatalf("%s: %d %q", target, got.status, got.body)
+		}
+	}
+	after, fresh, err := h.srv.arcCache.Read(h.srv.ArcJournal)
+	if err != nil || fresh {
+		t.Fatalf("the reads must have been served from the cache: fresh=%v err=%v", fresh, err)
+	}
+	if got := snapshotJSON(after.Sorted()); got != want {
+		t.Fatalf("a read route mutated the cached snapshot:\n%s\n--- before\n%s", got, want)
+	}
+	if m := after.Latest[arcs.Key{Home: "alpha-notes", Slug: "gadget-rollout"}].Members; len(m) != 2 || m[0].Session != "s-0009" {
+		t.Fatalf("CONTROL: the registered member order is what was cached: %+v", m)
 	}
 }

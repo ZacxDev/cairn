@@ -168,9 +168,14 @@ func arcsJSON(env Env, opts Options, scope string) (int, error) {
 	known := map[string]bool{report.StatusArcsListed: true, report.StatusNoArcRegistered: true,
 		report.StatusScopeAbsent: true, report.StatusRegistrationsUnconfigured: true}
 	jsonErr := json.Unmarshal(body, &doc)
+	// 🔴 AND IT MUST BE THE LISTING OF THE SCOPE ASKED ABOUT — compared FOLDED (`store.NormalizeRef`),
+	// because the pod folds the path scope before it echoes it: `Alpha_Notes` is answered as
+	// `alpha-notes`, and a raw compare would refuse that real answer. Another scope's listing (a
+	// cache or proxy serving the wrong body) is 5, never printed.
 	if jsonErr != nil || doc.Schema != report.ArcsListSchema || !known[doc.Status] ||
 		doc.Status != headers.Get("X-Store-Status") ||
-		(doc.Status == report.StatusArcsListed) != (len(doc.Arcs) > 0) {
+		(doc.Status == report.StatusArcsListed) != (len(doc.Arcs) > 0) ||
+		store.NormalizeRef(doc.Scope) != store.NormalizeRef(scope) {
 		fmt.Fprintf(env.Stderr, "🔴 cairn: arcs --json: %s answered 200 with something that is not a JSON arc listing "+
 			"(X-Store-Status %s; a pod that predates ?format=json answers text) — nothing was read\n",
 			cfg.URL, store.PyRepr(headers.Get("X-Store-Status")))
