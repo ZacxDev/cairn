@@ -381,6 +381,12 @@ func SensitivityLabel(effective, declared string) string {
 // `NO Nuance / work-history` are different facts with different next actions, and a
 // badge saying only `NO SECTION` would make them one.
 func shortHeading(heading string) string {
+	return ShortHeading(heading)
+}
+
+// ShortHeading is shortHeading, exported for the client's machine-readable search document,
+// so the JSON `heading` and the index row's heading are the same spelling by construction.
+func ShortHeading(heading string) string {
 	return pytext.StripWhitespace(strings.TrimLeft(heading, "#"))
 }
 

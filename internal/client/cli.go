@@ -76,13 +76,13 @@ func Verbs() []Verb {
 				// `RejectRecallFlags` deliberately does not name it.
 				"--mode", "--ref", "--ref-to", "--tag", "--list", "--limit", "--page", "--json"),
 			Run: func(e Env, o Options) (int, error) { return Report(e, o, false) }},
-		{Name: "search", Ledger: LedgerResolved, Help: "search the scope for hunks",
+		{Name: "search", Ledger: LedgerResolved, Help: "search the scope for hunks; --json: one JSON document of the hunks", Notes: searchNotes,
 			// The same `--ref-to` `recall` carries, for the same reason. Searching within
 			// the entries that reference one task is the narrowing a reverse lookup is
 			// usually wanted for.
 			// The same `--tag` `recall` carries. Searching within one category is the
 			// narrowing the key exists for.
-			Flags: append(append([]string{}, commonReadFlags...), "--all-scopes", "--ref-to", "--tag"),
+			Flags: append(append([]string{}, commonReadFlags...), "--all-scopes", "--ref-to", "--tag", "--json"),
 			Run:   func(e Env, o Options) (int, error) { return Report(e, o, true) }},
 		// 🔴 GO-ONLY, DECLARED: the Python client has no `sessions` (decision 3 of the
 		// arcs/sessions plan), and the `scope-sessions` row of `capability_ledger.LEDGER` plus

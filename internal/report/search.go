@@ -389,6 +389,9 @@ type Hunk struct {
 	// interleaves entries, so an override noted anywhere but on the hunk itself is an
 	// override the reader never sees next to the lines it governs.
 	DeclaredSensitivity string
+	// SensitivityDeclared is the entry's RecalledEntry.SensitivityDeclared, carried onto the
+	// hunk for the same reason: false means Sensitivity is the fail-safe default.
+	SensitivityDeclared bool
 
 	Section string
 	Start   int
@@ -799,6 +802,7 @@ func entryHunks(storeRoot string, entry store.Entry, queryTokens []string, opts 
 			Filename:            entry.Filename,
 			Sensitivity:         recalled.Sensitivity,
 			DeclaredSensitivity: recalled.DeclaredSensitivity,
+			SensitivityDeclared: recalled.SensitivityDeclared,
 			Section:             block.Section,
 			Start:               start,
 			Lines:               lines,

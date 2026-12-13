@@ -348,6 +348,10 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 	var missQuery string
 	// recalled is the recall report, kept for `--json`; nil on the search branch.
 	var recalled *report.RecallReport
+	// searched is the search report, kept for `--json`; nil on the recall branch. readState is
+	// the state BEFORE the `scope-empty` promotion below, which is what `served_from` reports.
+	var searched *report.SearchReport
+	readState := state
 	if isSearch {
 		searchOpts := report.SearchOptions{
 			Scope:     scope,
@@ -394,6 +398,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if state.Name == StateLive && isEmptyStatus(rep.Status) {
 			state = emptyState(state)
 		}
+		searched = &rep
 	} else {
 		// 🔴 THE DIGEST'S OWN FOOTER PRESCRIBES THESE FLAGS, so the client has to have
 		// them. The mapping and the refusals are NOT re-derived per caller.
@@ -478,6 +483,20 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		}
 		return code, nil
 	}
+	// `search --json`: the same contract as `recall --json` above — the report, the exit code
+	// and the stderr warning unchanged, one document replacing the banner, the hunks, the
+	// citation block and the miss line on stdout.
+	if opts.JSON && searched != nil {
+		if warning != "" {
+			fmt.Fprintln(env.Stderr, warning)
+		}
+		doc := searchJSON(searched, readState, alias, cache, code, warning,
+			l0MissCommand(status, missQuery), opts.AllScopes)
+		if err := writeJSON(env.Stdout, doc); err != nil {
+			return 0, err
+		}
+		return code, nil
+	}
 
 	fmt.Fprint(env.Stdout, RecallPreamble(state.Name, state.Detail, label))
 	fmt.Fprintln(env.Stdout, text)
@@ -520,8 +539,18 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 	if refusal := refuseSharedCache(env, routing, opts, "search --all-scopes"); refusal != 0 {
 		return refusal, nil
 	}
+	// 🔴 REFUSED, NOT IGNORED. This fan-out searches every instance WITHOUT the `--ref-to` and
+	// `--tag` narrowings (see the SearchOptions below), so a document claiming to answer a
+	// narrowed question would be an unfiltered answer wearing the filter's name.
+	if opts.JSON && (opts.HasRefTo || opts.HasTag) {
+		fmt.Fprintln(env.Stderr, "cairn: search --json --all-scopes on a multi-instance host cannot "+
+			"combine with --ref-to or --tag: the fan-out across instances does not apply those "+
+			"filters, so the document would answer an unfiltered question. Pass --scope S instead.")
+		return ExitUsage, nil
+	}
 	worst := ExitOK
 	var unread []string
+	var docs []searchDoc
 	// anyHit is whether ANY instance answered with something other than an L0 miss; the
 	// explicit miss is printed once, only when every instance was read and none had one.
 	anyHit := false
@@ -555,6 +584,18 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 			return 0, searchErr
 		}
 		env.recordRead(instance.Alias, LedgerAllScopes)
+		if opts.JSON {
+			code, warning := report.ExitFor(rep.Status, rep.Label(), rep.Malformed)
+			if warning != "" {
+				fmt.Fprintln(env.Stderr, warning)
+			}
+			worst = max(worst, code)
+			if l0MissLine(rep.Status, opts.Query) == "" {
+				anyHit = true
+			}
+			docs = append(docs, searchJSON(&rep, state, instance.Alias, cache, code, warning, "", true))
+			continue
+		}
 		fmt.Fprintln(env.Stdout, BannerNamed(state.Name, state.Detail, instance.Alias))
 		fmt.Fprintln(env.Stdout)
 		fmt.Fprintln(env.Stdout, rep.RenderText(env.host(), nil, instance.Alias))
@@ -571,13 +612,22 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 		}
 		worst = max(worst, code)
 	}
+	if opts.JSON && len(docs) > 0 {
+		missHint := ""
+		if len(unread) == 0 && !anyHit {
+			missHint = l0MissCommand(report.StatusSearchNoMatch, opts.Query)
+		}
+		if err := writeJSON(env.Stdout, mergeSearchDocs(docs, unread, worst, missHint)); err != nil {
+			return 0, err
+		}
+	}
 	if len(unread) > 0 {
 		fmt.Fprintf(env.Stderr, "🔴 cairn: PARTIAL — %d of %d instance(s) could not be read "+
 			"(%s). Anything printed above is what the instances that ANSWERED hold; it is "+
 			"NOT an answer about the ones that did not, and 'no matches' above does not mean "+
 			"the query matches nothing.\n", len(unread), len(routing.Instances),
 			joinComma(unread))
-	} else if !anyHit {
+	} else if !anyHit && !opts.JSON {
 		fmt.Fprintln(env.Stdout, l0MissLine(report.StatusSearchNoMatch, opts.Query))
 	}
 	return worst, nil

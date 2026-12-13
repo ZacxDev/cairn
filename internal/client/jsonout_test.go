@@ -184,13 +184,6 @@ func TestRecallJSONPrintsNoDocumentWhenItRefuses(t *testing.T) {
 	}
 }
 
-func TestSearchDoesNotAcceptJSON(t *testing.T) {
-	ledgerHost(t)
-	if code, _, _ := runCLI(t, "search", "synthetic", "--no-sync", "--scope", "beta-notes", "--json"); code != ExitUsage {
-		t.Fatalf("search --json is not part of the contract and must refuse at 2, got %d", code)
-	}
-}
-
 // ---------------------------------------------------------------- B2: validate --file
 
 func draft(t *testing.T, scope, name, body string) string {
