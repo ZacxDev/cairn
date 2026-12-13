@@ -1096,7 +1096,8 @@ a different axis.
 
 **Filtering:** `cairn recall --tag <name>` and `cairn search … --tag <name>`; over HTTP
 `?tag=` on both read routes. It composes with `--ref`, `--ref-to`, `--all-scopes`, `--mode` and
-`--page`.
+`--page` — on a host with more than one instance too, where `search --all-scopes` applies it on
+every instance it reads.
 
 - 🔴 **It takes ONE tag**, last-wins like every other flag and parameter here: `--tag a --tag b`
   and `?tag=a&tag=b` both mean `b`. A repeatable AND form was built and dropped because nobody

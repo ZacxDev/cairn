@@ -263,17 +263,18 @@ MUTANTS: list[Mutant] = [
         go_package="./internal/client/",
     ),
     Mutant(
-        # ⚠ THE ANCHOR CARRIES ITS SECOND LINE, AND THAT IS NOT DECORATION. The bare
-        # `rep, searchErr := report.Search(cache, report.SearchOptions{` occurs TWICE in
-        # `verbs.go` — once in `Report`'s scoped arm and once here — so it would make this
-        # harness REFUSE. `Scope: ""` is what only the fan-out spells, because only the fan-out
-        # names no scope.
+        # ⚠ THE ANCHOR CARRIES ITS PRECEDING LINES, AND THAT IS NOT DECORATION. Both search
+        # arms build their options through `searchOptionsFor` now, so the bare
+        # `rep, searchErr := report.Search(cache, searchOpts, store.Unrestricted())` occurs
+        # TWICE in `verbs.go` — once in `Report`'s scoped arm and once here — and would make
+        # this harness REFUSE. Only the fan-out reaches that call straight after the
+        # unread-instance `continue`.
         id="go-a-search-fan-out-reads-ONE-instance",
         target="internal/client/verbs.go",
-        old='\t\trep, searchErr := report.Search(cache, report.SearchOptions{\n'
-            '\t\t\tScope:     "",',
-        new='\t\trep, searchErr := report.Search(opts.Cache, report.SearchOptions{\n'
-            '\t\t\tScope:     "",',
+        old='\t\t\tcontinue\n\t\t}\n'
+            '\t\trep, searchErr := report.Search(cache, searchOpts, store.Unrestricted())',
+        new='\t\t\tcontinue\n\t\t}\n'
+            '\t\trep, searchErr := report.Search(opts.Cache, searchOpts, store.Unrestricted())',
         why="`search --all-scopes` walks every instance and searches the DEFAULT one's cache N "
             "times: every section prints the right `cairn[<alias>]` banner over the WRONG "
             "store's hits, so an entry that exists only on the second instance is reported as "
@@ -281,6 +282,35 @@ MUTANTS: list[Mutant] = [
             "KILLING TEST EXISTED — `if true { return ExitOK, nil }` at the top of "
             "`searchEveryInstance` compiled and left `./internal/client` at 51 PASS / 0 FAIL.",
         kills="TestAllScopesFANSOUTToEveryInstanceAndLABELSEachSection",
+        go_package="./internal/client/",
+    ),
+    Mutant(
+        # ⚠ THE MUTATION IS ON THE FAN-OUT'S COPY, NOT ON `searchOptionsFor`. Dropping the
+        # field inside the shared constructor would break the single-instance arm too and be
+        # killed by tests that say nothing about the fan-out; this re-creates the shipped
+        # defect at its own site, AFTER the option ladder (anchored on the line the walk
+        # opens with), so a well-formed operand still validates and the run reaches the read.
+        id="go-a-search-fan-out-DROPS-its-tag",
+        target="internal/client/verbs.go",
+        old='\t// anyHit is whether ANY instance answered',
+        new='\tsearchOpts.Tag, searchOpts.HasTag = "", false\n'
+            '\t// anyHit is whether ANY instance answered',
+        why="THE SHIPPED DEFECT: on a host with more than one instance, "
+            "`search --all-scopes --tag T` prints every unfiltered hit and exits 0, while the "
+            "same command on a one-instance host applies the filter.",
+        kills="TestAllScopesFanOutAppliesTagOnEveryInstance",
+        go_package="./internal/client/",
+    ),
+    Mutant(
+        id="go-a-search-fan-out-DROPS-its-ref-to",
+        target="internal/client/verbs.go",
+        old='\t// anyHit is whether ANY instance answered',
+        new='\tsearchOpts.RefTo, searchOpts.HasRefTo = "", false\n'
+            '\t// anyHit is whether ANY instance answered',
+        why="the same defect for `--ref-to`: the reverse lookup is silently not applied on the "
+            "multi-instance fan-out, so entries that do not reference the task print as if "
+            "they did.",
+        kills="TestAllScopesFanOutAppliesRefToOnEveryInstance",
         go_package="./internal/client/",
     ),
     Mutant(
