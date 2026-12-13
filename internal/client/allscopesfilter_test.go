@@ -119,6 +119,12 @@ func TestAllScopesFanOutRefusesAMalformedFilterBeforeReading(t *testing.T) {
 	// The single-instance branch runs the reader's option ladder; the fan-out did not, so once
 	// the filters reach it an unvalidated operand would too. Exit 2 with the reader's sentence
 	// and NOTHING on stdout — no instance section was printed for a question that was refused.
+	//
+	// 🔴 "BEFORE READING" IS PINNED BY THE `every instance unreadable` ROWS, NOT BY THE OTHERS.
+	// With both caches readable, a ladder moved INSIDE the walk (after `ResolveState` and the
+	// unread-instance `continue`) still refuses at 2 on the first instance, so those rows are
+	// green either way. With EVERY cache gone, that misplaced ladder is never reached: the run
+	// prints the PARTIAL banner and exits 3. Only a ladder that runs before the walk answers 2.
 	for _, tc := range []struct {
 		name    string
 		set     func(*Options)
@@ -128,22 +134,44 @@ func TestAllScopesFanOutRefusesAMalformedFilterBeforeReading(t *testing.T) {
 			"ref-to is not a well-formed"},
 		{"tag", func(o *Options) { o.Tag, o.HasTag = "!!!", true },
 			"normalizes to the empty string"},
+		// A blank query is the same ladder's first rung. The fan-out used to answer it with
+		// a no-match section per instance and exit 0.
+		{"blank query", func(o *Options) { o.Query = "   " },
+			"query must be a non-empty string"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			filterFanOutHost(t)
-			opts := fanOutOpts(filterQuery)
-			tc.set(&opts)
-			code, stdout, stderr := capture(t, searchRun, opts)
-			if code != ExitUsage {
-				t.Fatalf("malformed --%s on the fan-out: exit %d, want %d\n%s",
-					tc.name, code, ExitUsage, stderr)
+		for _, unreadable := range []bool{false, true} {
+			name := tc.name
+			if unreadable {
+				name += "/every instance unreadable"
 			}
-			if !strings.Contains(stderr, tc.message) {
-				t.Fatalf("stderr must carry the reader's refusal %q:\n%s", tc.message, stderr)
-			}
-			if stdout != "" {
-				t.Fatalf("a refused fan-out prints nothing on stdout, got:\n%s", stdout)
-			}
-		})
+			t.Run(name, func(t *testing.T) {
+				filterFanOutHost(t)
+				if unreadable {
+					home := os.Getenv("HOME")
+					for _, root := range []string{"subsystem-store", "subsystem-store-secondary"} {
+						if err := os.RemoveAll(filepath.Join(home, ".cache", root)); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				opts := fanOutOpts(filterQuery)
+				tc.set(&opts)
+				code, stdout, stderr := capture(t, searchRun, opts)
+				if code != ExitUsage {
+					t.Fatalf("malformed operand (%s) on the fan-out: exit %d, want %d\n%s",
+						name, code, ExitUsage, stderr)
+				}
+				if !strings.Contains(stderr, tc.message) {
+					t.Fatalf("stderr must carry the reader's refusal %q:\n%s", tc.message, stderr)
+				}
+				if strings.Contains(stderr, "PARTIAL") {
+					t.Fatalf("a refused question reads no instance, so it has no PARTIAL:\n%s",
+						stderr)
+				}
+				if stdout != "" {
+					t.Fatalf("a refused fan-out prints nothing on stdout, got:\n%s", stdout)
+				}
+			})
+		}
 	}
 }
