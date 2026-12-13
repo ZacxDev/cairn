@@ -359,18 +359,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 	var searched *report.SearchReport
 	readState := state
 	if isSearch {
-		searchOpts := report.SearchOptions{
-			Scope:     scope,
-			Query:     opts.Query,
-			Context:   report.ContextBullet,
-			Threshold: report.DefaultThreshold,
-			MaxHits:   report.DefaultMaxHits,
-			AllScopes: opts.AllScopes,
-			RefTo:     opts.RefTo,
-			HasRefTo:  opts.HasRefTo,
-			Tag:       opts.Tag,
-			HasTag:    opts.HasTag,
-		}
+		searchOpts := searchOptionsFor(opts, scope)
 		// 🔴 THE OPTION LADDER IS THE READER'S, RUN HERE — the same rule the recall branch
 		// below states, and it became REACHABLE on this branch with `--ref-to`. Every other
 		// operand here is a package constant, so `ValidateSearch` could not refuse anything
@@ -548,6 +537,18 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 	if refusal := refuseSharedCache(env, routing, opts, "search --all-scopes"); refusal != 0 {
 		return refusal, nil
 	}
+	// 🔴 `Scope: ""` WITH `AllScopes`, WHICH IS THE ORACLE'S CALL EXACTLY. The caller named no
+	// scope; passing one derived from the repo would narrow the "elsewhere" accounting of a
+	// fleet-wide search to a scope nobody asked about. Every OTHER field — the filters included
+	// — comes from `searchOptionsFor`, the same construction the single-instance branch uses.
+	searchOpts := searchOptionsFor(opts, "")
+	// 🔴 THE READER'S OPTION LADDER, RUN ONCE AND BEFORE ANY INSTANCE IS READ. The options are
+	// the same for every instance, so a malformed `--ref-to`/`--tag` is a usage error about the
+	// question, not about a store: refused at 2 with nothing on stdout.
+	if vErr := report.ValidateSearch(searchOpts); vErr != nil {
+		fmt.Fprintf(env.Stderr, "cairn: %s\n", vErr)
+		return ExitUsage, nil
+	}
 	worst := ExitOK
 	var unread []string
 	// anyHit is whether ANY instance answered with something other than an L0 miss; the
@@ -568,17 +569,7 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 			worst = max(worst, state.ExitHint)
 			continue
 		}
-		// 🔴 `Scope: ""` WITH `AllScopes`, WHICH IS THE ORACLE'S CALL EXACTLY. The caller
-		// named no scope; passing one derived from the repo would narrow the "elsewhere"
-		// accounting of a fleet-wide search to a scope nobody asked about.
-		rep, searchErr := report.Search(cache, report.SearchOptions{
-			Scope:     "",
-			Query:     opts.Query,
-			Context:   report.ContextBullet,
-			Threshold: report.DefaultThreshold,
-			MaxHits:   report.DefaultMaxHits,
-			AllScopes: true,
-		}, store.Unrestricted())
+		rep, searchErr := report.Search(cache, searchOpts, store.Unrestricted())
 		if searchErr != nil {
 			return 0, searchErr
 		}
@@ -609,6 +600,29 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 		fmt.Fprintln(env.Stdout, l0MissLine(report.StatusSearchNoMatch, opts.Query))
 	}
 	return worst, nil
+}
+
+// searchOptionsFor is the ONE construction of `search`'s reader options from the parsed flags,
+// shared by the single-instance branch of `Report` and the multi-instance fan-out
+// (`searchEveryInstance`). Only the scope differs between them, so it is the only parameter.
+//
+// 🔴 ONE CONSTRUCTION, BECAUSE TWO DRIFTED. The fan-out used to spell its own literal, and it
+// carried neither `--tag` nor `--ref-to`: on a host with more than one instance,
+// `search --all-scopes --tag T` printed every unfiltered hit and exited 0, while the same
+// command on a one-instance host applied the filter. A flag added here reaches both branches.
+func searchOptionsFor(opts Options, scope string) report.SearchOptions {
+	return report.SearchOptions{
+		Scope:     scope,
+		Query:     opts.Query,
+		Context:   report.ContextBullet,
+		Threshold: report.DefaultThreshold,
+		MaxHits:   report.DefaultMaxHits,
+		AllScopes: opts.AllScopes,
+		RefTo:     opts.RefTo,
+		HasRefTo:  opts.HasRefTo,
+		Tag:       opts.Tag,
+		HasTag:    opts.HasTag,
+	}
 }
 
 func isEmptyStatus(status string) bool {
