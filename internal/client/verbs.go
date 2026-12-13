@@ -287,6 +287,12 @@ func LsEntries(env Env, opts Options) (int, error) {
 // derivation, the banner and the exit passthrough are identical and three of them rendered
 // differently when they were separate.
 func Report(env Env, opts Options, isSearch bool) (int, error) {
+	// `search --json` answers for ONE scope. Refused BEFORE routing and the network: it is a
+	// usage error, and nothing should be fetched for a question this verb will not answer.
+	if isSearch && opts.JSON && opts.AllScopes {
+		fmt.Fprintf(env.Stderr, "cairn: %s\n", jsonAllScopesRefusal)
+		return ExitUsage, nil
+	}
 	routing, err := Discover(nil)
 	if err != nil {
 		return 0, err
@@ -490,9 +496,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if warning != "" {
 			fmt.Fprintln(env.Stderr, warning)
 		}
-		doc := searchJSON(searched, readState, alias, cache, code, warning,
-			l0MissCommand(status, missQuery), opts.AllScopes)
-		if err := writeJSON(env.Stdout, doc); err != nil {
+		if err := writeJSON(env.Stdout, searchJSON(searched, readState)); err != nil {
 			return 0, err
 		}
 		return code, nil
@@ -539,18 +543,8 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 	if refusal := refuseSharedCache(env, routing, opts, "search --all-scopes"); refusal != 0 {
 		return refusal, nil
 	}
-	// 🔴 REFUSED, NOT IGNORED. This fan-out searches every instance WITHOUT the `--ref-to` and
-	// `--tag` narrowings (see the SearchOptions below), so a document claiming to answer a
-	// narrowed question would be an unfiltered answer wearing the filter's name.
-	if opts.JSON && (opts.HasRefTo || opts.HasTag) {
-		fmt.Fprintln(env.Stderr, "cairn: search --json --all-scopes on a multi-instance host cannot "+
-			"combine with --ref-to or --tag: the fan-out across instances does not apply those "+
-			"filters, so the document would answer an unfiltered question. Pass --scope S instead.")
-		return ExitUsage, nil
-	}
 	worst := ExitOK
 	var unread []string
-	var docs []searchDoc
 	// anyHit is whether ANY instance answered with something other than an L0 miss; the
 	// explicit miss is printed once, only when every instance was read and none had one.
 	anyHit := false
@@ -584,18 +578,6 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 			return 0, searchErr
 		}
 		env.recordRead(instance.Alias, LedgerAllScopes)
-		if opts.JSON {
-			code, warning := report.ExitFor(rep.Status, rep.Label(), rep.Malformed)
-			if warning != "" {
-				fmt.Fprintln(env.Stderr, warning)
-			}
-			worst = max(worst, code)
-			if l0MissLine(rep.Status, opts.Query) == "" {
-				anyHit = true
-			}
-			docs = append(docs, searchJSON(&rep, state, instance.Alias, cache, code, warning, "", true))
-			continue
-		}
 		fmt.Fprintln(env.Stdout, BannerNamed(state.Name, state.Detail, instance.Alias))
 		fmt.Fprintln(env.Stdout)
 		fmt.Fprintln(env.Stdout, rep.RenderText(env.host(), nil, instance.Alias))
@@ -612,22 +594,13 @@ func searchEveryInstance(env Env, opts Options, routing Routing) (int, error) {
 		}
 		worst = max(worst, code)
 	}
-	if opts.JSON && len(docs) > 0 {
-		missHint := ""
-		if len(unread) == 0 && !anyHit {
-			missHint = l0MissCommand(report.StatusSearchNoMatch, opts.Query)
-		}
-		if err := writeJSON(env.Stdout, mergeSearchDocs(docs, unread, worst, missHint)); err != nil {
-			return 0, err
-		}
-	}
 	if len(unread) > 0 {
 		fmt.Fprintf(env.Stderr, "🔴 cairn: PARTIAL — %d of %d instance(s) could not be read "+
 			"(%s). Anything printed above is what the instances that ANSWERED hold; it is "+
 			"NOT an answer about the ones that did not, and 'no matches' above does not mean "+
 			"the query matches nothing.\n", len(unread), len(routing.Instances),
 			joinComma(unread))
-	} else if !anyHit && !opts.JSON {
+	} else if !anyHit {
 		fmt.Fprintln(env.Stdout, l0MissLine(report.StatusSearchNoMatch, opts.Query))
 	}
 	return worst, nil

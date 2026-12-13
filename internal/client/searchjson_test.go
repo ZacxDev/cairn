@@ -83,8 +83,10 @@ func hunksOf(t *testing.T, doc map[string]any) []any {
 	return hunks
 }
 
-var searchContractKeys = []string{
-	"entries_searched", "hunks", "hunks_total", "query", "scope", "served_from", "status", "threshold",
+// searchKeys is the WHOLE top-level key set, sorted: the contract fields plus `schema`/`verb`.
+var searchKeys = []string{
+	"entries_searched", "hunks", "hunks_total", "query", "schema", "scope", "served_from", "status",
+	"threshold", "verb",
 }
 
 func TestSearchJSONHitCarriesTheContractFieldsAndTheHunk(t *testing.T) {
@@ -99,15 +101,13 @@ func TestSearchJSONHitCarriesTheContractFieldsAndTheHunk(t *testing.T) {
 		t.Fatalf("exit %d, want 0\n%s", code, stderr)
 	}
 	doc := decodeOnly(t, stdout)
-	for _, k := range searchContractKeys {
-		if _, ok := doc[k]; !ok {
-			t.Errorf("contract field %q is missing; keys: %v", k, keysOf(doc))
-		}
+	if got := keysOf(doc); !slices.Equal(got, searchKeys) {
+		t.Fatalf("top-level keys:\n got  %v\n want %v", got, searchKeys)
 	}
 	for k, want := range map[string]string{
 		"status": "search-hit", "scope": "beta-notes", "query": "flywheel stalls quokka",
 		"threshold": "0.6", "served_from": "cache", "entries_searched": "3", "hunks_total": "1",
-		"schema": "1", "verb": "search", "exit": "0", "miss_hint": "",
+		"schema": "1", "verb": "search",
 	} {
 		if got := jsonString(doc[k]); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
@@ -128,9 +128,7 @@ func TestSearchJSONHitCarriesTheContractFieldsAndTheHunk(t *testing.T) {
 		"sensitivity_declared": true,
 		"declared_sensitivity": "",
 		"text": "- 2000-04-02: conclusion: the flywheel stalls under load. [cairn: ops-bot/ses-k4m9]",
-		"session": "ses-k4m9",
-		"sessions": ["ses-k4m9"],
-		"instance": "personal"
+		"session": "ses-k4m9"
 	}`)
 }
 
@@ -147,8 +145,7 @@ func TestSearchJSONNoHitIsADocumentNotAnEmptyStdout(t *testing.T) {
 	doc := decodeOnly(t, stdout)
 	for k, want := range map[string]string{
 		"status": "search-no-match", "scope": "beta-notes", "entries_searched": "3",
-		"hunks_total": "0", "hunks": "[]", "best_below": "",
-		"miss_hint": "cairn log search 'zygomorphic quokka' --all-repos",
+		"hunks_total": "0", "hunks": "[]", "served_from": "cache",
 	} {
 		if got := jsonString(doc[k]); got != want {
 			t.Errorf("%s = %q, want %q", k, got, want)
@@ -182,9 +179,7 @@ func TestSearchJSONSaysWhenTheSensitivityWasDefaultedRatherThanDeclared(t *testi
 		"sensitivity": "client-confidential",
 		"sensitivity_declared": false,
 		"declared_sensitivity": "",
-		"text": "- 2000-01-01: synthetic.",
-		"sessions": [],
-		"instance": "personal"
+		"text": "- 2000-01-01: synthetic."
 	}`)
 
 	// The control the pair needs: an UNKNOWN declared marker folds to the SAME label, so a
@@ -205,76 +200,61 @@ func TestSearchJSONSaysWhenTheSensitivityWasDefaultedRatherThanDeclared(t *testi
 	}
 }
 
-func TestSearchJSONAllScopesOnOneInstanceNamesEachHunksEntry(t *testing.T) {
-	ledgerHost(t)
-	code, stdout, stderr := runCLI(t, "search", "synthetic", "--all-scopes", "--no-sync", "--json")
+// The consumer's exact call shape: `--repo <path> -- <query>`. The repo fixture is the
+// `alpha-notes` worktree ledgerHost creates, and that scope holds entry `one` with "synthetic" on
+// lines 8 and 16.
+func TestSearchJSONByRepoWithDoubleDashIsTheConsumersCall(t *testing.T) {
+	home, _ := ledgerHost(t)
+	repo := filepath.Join(home, "repos", "alpha-notes")
+	code, stdout, stderr := runCLI(t, "search", "--json", "--repo", repo, "--no-sync", "--", "synthetic")
 	if code != ExitOK {
 		t.Fatalf("exit %d\n%s", code, stderr)
 	}
 	doc := decodeOnly(t, stdout)
-	if got := jsonString(doc["all_scopes"]); got != "true" {
-		t.Errorf("all_scopes = %q", got)
+	for k, want := range map[string]string{
+		"status": "search-hit", "scope": "alpha-notes", "query": "synthetic",
+		"entries_searched": "1", "hunks_total": "2",
+	} {
+		if got := jsonString(doc[k]); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
 	}
-	if got := toStrings(doc["scopes_searched"]); !slices.Equal(got, []string{"alpha-notes", "beta-notes"}) {
-		t.Errorf("scopes_searched = %v", got)
-	}
-	entries := map[string]bool{}
-	for _, h := range hunksOf(t, doc) {
-		entries[jsonString(h.(map[string]any)["entry"])] = true
-	}
-	if !entries["alpha-notes/one"] || !entries["beta-notes/two"] {
-		t.Errorf("every hunk names its own scope/entry; got %v", entries)
-	}
-}
-
-func TestSearchJSONFanOutMergesEveryInstanceIntoOneDocument(t *testing.T) {
-	twoInstanceHost(t)
-	code, stdout, stderr := runCLI(t, "search", "synthetic", "--all-scopes", "--no-sync", "--json")
-	if code != ExitOK {
-		t.Fatalf("exit %d\n%s", code, stderr)
-	}
-	doc := decodeOnly(t, stdout)
-	got := map[string]string{}
+	var at []string
 	for _, h := range hunksOf(t, doc) {
 		m := h.(map[string]any)
-		got[jsonString(m["entry"])+"@"+jsonString(m["line_start"])] = jsonString(m["instance"])
+		at = append(at, jsonString(m["path"])+":"+jsonString(m["line_start"]))
 	}
-	sameJSON(t, "hunk -> instance", got, `{
-		"alpha-notes/one@8": "personal", "alpha-notes/one@16": "personal",
-		"gamma-notes/two@8": "secondary", "gamma-notes/two@16": "secondary"
-	}`)
-	for k, want := range map[string]string{
-		"status": "search-hit", "entries_searched": "2", "hunks_total": "4",
-		"served_from": "cache", "unread_instances": "[]",
-	} {
-		if g := jsonString(doc[k]); g != want {
-			t.Errorf("%s = %q, want %q", k, g, want)
-		}
-	}
-	if n := len(doc["instances"].([]any)); n != 2 {
-		t.Errorf("instances lists %d, want 2", n)
+	if !slices.Equal(at, []string{"alpha-notes/one.md:8", "alpha-notes/one.md:16"}) {
+		t.Errorf("hunks at %v", at)
 	}
 }
 
-func TestSearchJSONFanOutRefusesAFilterItCannotApply(t *testing.T) {
-	twoInstanceHost(t)
-	// Control: the same fan-out WITHOUT the filter answers, so the 2 below is the refusal and
-	// not a broken fixture.
-	if code, _, stderr := runCLI(t, "search", "synthetic", "--all-scopes", "--no-sync", "--json"); code != ExitOK {
-		t.Fatalf("control: unfiltered fan-out exited %d\n%s", code, stderr)
-	}
-	for _, flag := range [][]string{{"--tag", "tooling"}, {"--ref-to", "gh:ZacxDev/cairn#7"}} {
-		argv := append([]string{"search", "synthetic", "--all-scopes", "--no-sync", "--json"}, flag...)
-		code, stdout, stderr := runCLI(t, argv...)
-		if code != ExitUsage {
-			t.Errorf("%v: exit %d, want 2", flag, code)
-		}
-		if strings.TrimSpace(stdout) != "" {
-			t.Errorf("%v: a refusal printed a document: %q", flag, stdout)
-		}
-		if !strings.Contains(stderr, "cannot combine with --ref-to or --tag") {
-			t.Errorf("%v: stderr does not say why: %q", flag, stderr)
-		}
+// `--json` with `--all-scopes` is refused on BOTH host shapes, before anything is read. The
+// unflagged control on each host answers, so the 2 is the refusal and not a broken fixture.
+func TestSearchJSONRefusesAllScopes(t *testing.T) {
+	for _, host := range []struct {
+		name  string
+		setup func(*testing.T)
+	}{
+		{"one instance", func(t *testing.T) { ledgerHost(t) }},
+		{"two instances", func(t *testing.T) { twoInstanceHost(t) }},
+	} {
+		t.Run(host.name, func(t *testing.T) {
+			host.setup(t)
+			if code, _, stderr := runCLI(t, "search", "synthetic", "--all-scopes", "--no-sync"); code != ExitOK {
+				t.Fatalf("control: text --all-scopes exited %d\n%s", code, stderr)
+			}
+			code, stdout, stderr := runCLI(t, "search", "synthetic", "--all-scopes", "--no-sync", "--json")
+			if code != ExitUsage {
+				t.Errorf("exit %d, want 2", code)
+			}
+			if stdout != "" {
+				t.Errorf("a refusal printed on stdout: %q", stdout)
+			}
+			if !strings.Contains(stderr, "search --json cannot combine with --all-scopes") {
+				t.Errorf("stderr does not say why: %q", stderr)
+			}
+		})
 	}
 }
 

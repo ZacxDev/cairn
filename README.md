@@ -367,37 +367,28 @@ shapes are a stable contract**, versioned by the integer field `schema` (today `
   one exception is `refs --all-scopes`, which walks several instances: it prints what it could
   walk and names what it could not, at a non-zero exit (below).
 
-`search --json` — the hunks a search found. The first five rows below (`status` through `hunks`)
-and each hunk's fields are what a consumer was built against; the rest are additive:
+`search --json` — the hunks a search found, for ONE scope (`--scope S` or `--repo R`):
 
 | field | |
 |---|---|
+| `schema`, `verb` | `1`, `"search"` |
 | `status` | the status word the text form prints: `search-hit`, `search-no-match`, `search-unreadable`, `scope-absent` |
-| `scope`, `query`, `threshold` | the scope searched (`"(all scopes)"` under `--all-scopes`, as the text prints it), the query, the score threshold |
+| `scope`, `query`, `threshold` | the scope searched, the query, the score threshold |
 | `served_from` | `"live"` when this run reached the store (fetched, or confirmed current), `"cache"` when it answered from the local cache (`--no-sync`, or the store was unreachable) |
-| `entries_searched`, `hunks_total` | entries scanned after any `--ref-to`/`--tag` narrowing; hunks that cleared the threshold BEFORE the display cap (`max_hits`), so `len(hunks) < hunks_total` means some were not shown |
+| `entries_searched`, `hunks_total` | entries scanned after any `--ref-to`/`--tag` narrowing; hunks that cleared the threshold BEFORE the display cap, so `len(hunks) < hunks_total` means some were not shown |
 | `hunks` | the hunks shown, best first (below) |
-| `schema`, `verb`, `exit`, `warning` | `1`, `"search"`, the code the command exits with, the stderr warning (`""` when none) |
-| `all_scopes`, `scopes_searched`, `max_hits`, `ref_to`, `tag` | the run's shape: whether `--all-scopes` was given, which scopes were scanned, the display cap, the narrowings (`""` when not given) |
-| `best_below` | on a no-match, the closest sub-threshold entry `{ref, score}`; `null` when nothing scored above zero |
-| `malformed`, `malformed_elsewhere`, `miss_hint` | as in `recall --json` |
-| `instances`, `unread_instances` | each instance read `{instance, cache_root, state, state_detail, served_from, status, exit, entries_searched, hunks_total}`, and the aliases that could not be read |
 
 Each hunk: `entry` (`<scope>/<ref>`), `heading` (the section heading without its `#`s), `path`
 (`<scope>/<file>`), `line_start`, `line_end` (1-based, in the entry file), `score` (two decimals,
 the value the text header prints), `kind` (`line` — the block itself cleared the threshold — or
 `entry-name` — the entry's ref/aliases did and this is its best block), `sensitivity` (effective),
 `sensitivity_declared` (`false` when the entry wrote no `sensitivity:` and the default applied),
-`declared_sensitivity` (an unknown marker the fail-safe overrode, else `""`), `text` (the hunk's
-lines joined by `\n`, without the text form's 4-space indent), `session` (the session the first
-attribution trailer names; omitted when none), `sessions` (every one, in order), `instance`.
+`declared_sensitivity` (an unknown marker the fail-safe overrode, else `""` — the text form's
+`(declared: …)`), `text` (the hunk's lines joined by `\n`, without the text form's 4-space
+indent), `session` (the session the first attribution trailer names; omitted when none).
 
 A run that answers nothing — a store unreachable with no cache (exit 3), a usage error, an
-unrouted scope — prints **no document**. With `--all-scopes` on a multi-instance host the instances
-are merged into one document (hunks by score; `served_from` is `live` only if every instance was);
-an unread instance is named in `unread_instances` and moves the exit code, and if none could be
-read nothing is printed. That fan-out does not apply `--ref-to`/`--tag`, so `--json` refuses them
-there (exit 2).
+unrouted scope — prints **no document**. `--json` refuses `--all-scopes` (exit 2).
 
 `recall --json` — the reader's answer for one scope:
 
