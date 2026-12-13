@@ -493,10 +493,15 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 	// and the stderr warning unchanged, one document replacing the banner, the hunks, the
 	// citation block and the miss line on stdout.
 	if opts.JSON && searched != nil {
+		// The banner the text form opens stdout with — whether this read is live or served
+		// from a cache, and how old — goes to stderr, so it is not lost and stdout stays one
+		// document. The warning names the document's `malformed` field, not stdout text.
+		fmt.Fprintln(env.Stderr, BannerNamed(state.Name, state.Detail, label))
+		_, warning = report.ExitForDocument(status, exitLabel, malformed)
 		if warning != "" {
 			fmt.Fprintln(env.Stderr, warning)
 		}
-		if err := writeJSON(env.Stdout, searchJSON(searched, readState)); err != nil {
+		if err := writeJSON(env.Stdout, searchJSON(searched, readState, state.Detail)); err != nil {
 			return 0, err
 		}
 		return code, nil

@@ -161,6 +161,17 @@ func (rd Reader) ArcsCheck(storeRoot, scope string, allScopes bool, visible stor
 // put it on stderr and a CLI put it wherever its own convention says. The caller that drops
 // it is the caller that loses the signal, so both callers forward it.
 func ExitFor(status, label string, malformed []store.MalformedEntry) (int, string) {
+	return exitFor(status, label, malformed, "on stdout")
+}
+
+// ExitForDocument is ExitFor for a caller whose stdout is a JSON document rather than the
+// text report: the SAME code and the SAME sentence, except that it points at the document's
+// `malformed` field, which is where the per-entry reasons are in that form.
+func ExitForDocument(status, label string, malformed []store.MalformedEntry) (int, string) {
+	return exitFor(status, label, malformed, "in the JSON document's `malformed` field")
+}
+
+func exitFor(status, label string, malformed []store.MalformedEntry, where string) (int, string) {
 	if !slices.Contains(UnreadableStatuses, status) {
 		return 0, ""
 	}
@@ -168,7 +179,7 @@ func ExitFor(status, label string, malformed []store.MalformedEntry) (int, strin
 	return 3, "subsystem-recall: " + status + ": all " + strconv.Itoa(n) + " entry file" +
 		plural(n) + " under `" + label + "` are MALFORMED — nothing could be read, so recall " +
 		"was unavailable. This is NOT an empty scope and NOT 'nothing recorded yet'. " +
-		"Per-entry reasons are on stdout; check a scope with `cairn validate --scope <scope>`, " +
+		"Per-entry reasons are " + where + "; check a scope with `cairn validate --scope <scope>`, " +
 		"which names each file that fails to parse."
 }
 

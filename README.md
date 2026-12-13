@@ -377,6 +377,8 @@ shapes are a stable contract**, versioned by the integer field `schema` (today `
 | `served_from` | `"live"` when this run reached the store (fetched, or confirmed current), `"cache"` when it answered from the local cache (`--no-sync`, or the store was unreachable) |
 | `entries_searched`, `hunks_total` | entries scanned after any `--ref-to`/`--tag` narrowing; hunks that cleared the threshold BEFORE the display cap, so `len(hunks) < hunks_total` means some were not shown |
 | `hunks` | the hunks shown, best first (below) |
+| `state_detail` | as in `recall --json`: the cache banner's detail sentence. The banner itself goes to stderr |
+| `malformed`, `malformed_elsewhere` | as in `recall --json`, `{scope, filename, reason}`: entry files in the searched scope that could not be read — a hit beside a non-empty `malformed` is a partial view of the scope — and rejects in other scopes |
 
 Each hunk: `entry` (`<scope>/<ref>`), `heading` (the section heading without its `#`s), `path`
 (`<scope>/<file>`), `line_start`, `line_end` (1-based, in the entry file), `score` (two decimals,
@@ -388,7 +390,10 @@ the value the text header prints), `kind` (`line` — the block itself cleared t
 indent), `session` (the session the first attribution trailer names; omitted when none).
 
 A run that answers nothing — a store unreachable with no cache (exit 3), a usage error, an
-unrouted scope — prints **no document**. `--json` refuses `--all-scopes` (exit 2).
+unrouted scope — prints **no document**. `--json` refuses `--all-scopes` (exit 2). The two exit-3
+shapes differ: **exit 3 and no document** = the store was unreachable and there is no cache;
+**exit 3 with a document** = the scope was read but no entry in it parsed (`status:
+search-unreadable`, the reasons in `malformed`).
 
 `recall --json` — the reader's answer for one scope:
 

@@ -15,9 +15,12 @@ const searchNotes = "--json prints ONE JSON document on stdout and nothing else 
 	"the exit code is the same as without it): schema, verb, status, scope, query, threshold,\n" +
 	"served_from (live|cache), entries_searched, hunks_total and hunks[] — each hunk with entry,\n" +
 	"heading, path, line_start, line_end, score, kind, sensitivity, sensitivity_declared,\n" +
-	"declared_sensitivity, text and, when an attribution trailer names one, session. A run that\n" +
+	"declared_sensitivity, text and, when an attribution trailer names one, session; plus\n" +
+	"state_detail, malformed and malformed_elsewhere. The cache banner goes to stderr. A run that\n" +
 	"answers nothing — a store unreachable with no cache (exit 3), a usage error (exit 2), an\n" +
 	"unrouted scope — prints NO document: an empty stdout means \"no answer\", never \"no hits\".\n" +
+	"Exit 3 WITH a document is different: the scope was read but no entry in it parsed\n" +
+	"(status search-unreadable; the reasons are in malformed).\n" +
 	"--json cannot combine with --all-scopes (exit 2): the document answers for one scope."
 
 // Served-from values: whether this run reached the store, or answered from the local cache.
@@ -53,6 +56,15 @@ type searchDoc struct {
 	EntriesSearched int        `json:"entries_searched"`
 	HunksTotal      int        `json:"hunks_total"`
 	Hunks           []jsonHunk `json:"hunks"`
+
+	// StateDetail is `recall --json`'s `state_detail`: the banner's detail sentence (how the
+	// cache was reached, its age and revision). The banner itself goes to stderr.
+	StateDetail string `json:"state_detail"`
+	// Malformed and MalformedElsewhere are `recall --json`'s fields of the same names: entry
+	// files in the searched scope that could not be read (so a hit from the rest is a partial
+	// view of the scope), and rejects in other scopes. Both are computed by the search itself.
+	Malformed          []jsonMalformed `json:"malformed"`
+	MalformedElsewhere []jsonMalformed `json:"malformed_elsewhere"`
 }
 
 // jsonHunk is one printed hunk. Every field is a fact the text header prints for the same
@@ -107,7 +119,7 @@ func hunkJSON(h report.Hunk) jsonHunk {
 }
 
 // searchJSON is the document for one scope's report.
-func searchJSON(rep *report.SearchReport, state State) searchDoc {
+func searchJSON(rep *report.SearchReport, readState State, stateDetail string) searchDoc {
 	hunks := make([]jsonHunk, 0, len(rep.Hunks))
 	for _, h := range rep.Hunks {
 		hunks = append(hunks, hunkJSON(h))
@@ -119,9 +131,13 @@ func searchJSON(rep *report.SearchReport, state State) searchDoc {
 		Scope:           rep.Scope,
 		Query:           rep.Query,
 		Threshold:       rep.Threshold,
-		ServedFrom:      servedFrom(state),
+		ServedFrom:      servedFrom(readState),
 		EntriesSearched: rep.EntriesSearched,
 		HunksTotal:      rep.TotalHits,
 		Hunks:           hunks,
+
+		StateDetail:        stateDetail,
+		Malformed:          malformedJSON(rep.Malformed),
+		MalformedElsewhere: malformedJSON(rep.MalformedElsewhere),
 	}
 }

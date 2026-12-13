@@ -2,6 +2,8 @@ package client
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -85,8 +87,8 @@ func hunksOf(t *testing.T, doc map[string]any) []any {
 
 // searchKeys is the WHOLE top-level key set, sorted: the contract fields plus `schema`/`verb`.
 var searchKeys = []string{
-	"entries_searched", "hunks", "hunks_total", "query", "schema", "scope", "served_from", "status",
-	"threshold", "verb",
+	"entries_searched", "hunks", "hunks_total", "malformed", "malformed_elsewhere", "query", "schema",
+	"scope", "served_from", "state_detail", "status", "threshold", "verb",
 }
 
 func TestSearchJSONHitCarriesTheContractFieldsAndTheHunk(t *testing.T) {
@@ -298,5 +300,169 @@ func TestSearchHelpListsJSON(t *testing.T) {
 	}
 	if !strings.Contains(stdout, "prints NO document") {
 		t.Errorf("--help does not state what an unanswered run prints:\n%s", stdout)
+	}
+}
+
+// brokenEntry has front matter but no `service:`, so the loader rejects it.
+const brokenEntry = "---\nscope: beta-notes\n---\nno service\n"
+
+func writeEntry(t *testing.T, home, scope, name, body string) {
+	t.Helper()
+	p := filepath.Join(home, ".cache", "subsystem-store", scope, name)
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A hit from a PARTLY malformed scope must say the scope was not fully read: exit 0 (the
+// text form's code too), the hit, and the broken file in `malformed`.
+func TestSearchJSONNamesTheBrokenEntryBesideAHit(t *testing.T) {
+	home, _ := ledgerHost(t)
+	seedSearchFixtures(t, home)
+	writeEntry(t, home, "beta-notes", "broken.md", brokenEntry)
+
+	code, stdout, stderr := runCLI(t, "search", "flywheel stalls quokka", "--scope", "beta-notes",
+		"--no-sync", "--json")
+	if code != ExitOK {
+		t.Fatalf("exit %d, want 0\n%s", code, stderr)
+	}
+	doc := decodeOnly(t, stdout)
+	if got := jsonString(doc["status"]); got != "search-hit" {
+		t.Errorf("status = %q", got)
+	}
+	if got := len(hunksOf(t, doc)); got != 1 {
+		t.Errorf("hunks = %d, want 1", got)
+	}
+	bad, _ := doc["malformed"].([]any)
+	if len(bad) != 1 {
+		t.Fatalf("malformed = %v, want exactly the broken file", doc["malformed"])
+	}
+	m := bad[0].(map[string]any)
+	if got := keysOf(m); !slices.Equal(got, []string{"filename", "reason", "scope"}) {
+		t.Errorf("malformed keys = %v", got)
+	}
+	if jsonString(m["scope"]) != "beta-notes" || jsonString(m["filename"]) != "broken.md" {
+		t.Errorf("malformed[0] = %v, want beta-notes/broken.md", m)
+	}
+	if !strings.Contains(jsonString(m["reason"]), "service") {
+		t.Errorf("the reason must name the missing `service`, got %q", m["reason"])
+	}
+	if got := jsonString(doc["malformed_elsewhere"]); got != "[]" {
+		t.Errorf("malformed_elsewhere = %s, want []", got)
+	}
+}
+
+// The store is unreachable (ledgerHost points CAIRN_URL at a closed port) and a cache exists:
+// the answer comes from the cache, the banner says so on stderr, and the document says so too.
+func TestSearchJSONFromACacheKeepsTheBannerOnStderr(t *testing.T) {
+	ledgerHost(t)
+	code, stdout, stderr := runCLI(t, "search", "synthetic", "--scope", "beta-notes", "--json")
+	if code != ExitOK {
+		t.Fatalf("exit %d\n%s", code, stderr)
+	}
+	doc := decodeOnly(t, stdout)
+	if got := jsonString(doc["served_from"]); got != "cache" {
+		t.Errorf("served_from = %q, want cache", got)
+	}
+	if got := jsonString(doc["state_detail"]); !strings.Contains(got, "SERVED FROM CACHE") {
+		t.Errorf("state_detail = %q, want the cached-read sentence", got)
+	}
+	if !strings.Contains(stderr, "SERVED FROM CACHE") {
+		t.Errorf("the cache banner must reach stderr, got %q", stderr)
+	}
+}
+
+// Every entry unreadable: exit 3 WITH a document (unlike exit 3 with none, which is an
+// unreachable store with no cache), status search-unreadable, and a warning that points at the
+// document rather than at stdout text that is not there.
+func TestSearchJSONAllUnreadableExits3WithADocument(t *testing.T) {
+	home, _ := ledgerHost(t)
+	writeEntry(t, home, "alpha-notes", "one.md", brokenEntry)
+	code, stdout, stderr := runCLI(t, "search", "synthetic", "--scope", "alpha-notes", "--no-sync", "--json")
+	if code != 3 {
+		t.Fatalf("exit %d, want 3\n%s", code, stderr)
+	}
+	doc := decodeOnly(t, stdout)
+	if got := jsonString(doc["status"]); got != "search-unreadable" {
+		t.Errorf("status = %q", got)
+	}
+	bad, _ := doc["malformed"].([]any)
+	if len(bad) != 1 || jsonString(bad[0].(map[string]any)["filename"]) != "one.md" {
+		t.Errorf("malformed = %v, want alpha-notes/one.md", doc["malformed"])
+	}
+	if !strings.Contains(stderr, "Per-entry reasons are in the JSON document's `malformed` field") {
+		t.Errorf("the warning must point at the document: %q", stderr)
+	}
+	if strings.Contains(stderr, "Per-entry reasons are on stdout") {
+		t.Errorf("the warning claims stdout text that --json does not print: %q", stderr)
+	}
+}
+
+// A live read end to end, against a fake pod that serves a one-entry snapshot holding
+// `alpha-notes/one.md`. Both a hit and an ABSENT scope report served_from=live: the second is
+// the case the `scope-empty` promotion renames, so it is what pins reading the state before it.
+func TestSearchJSONLiveReadSaysLiveForAHitAndForAnAbsentScope(t *testing.T) {
+	ledgerHost(t)
+	body := "---\nservice: one\nscope: alpha-notes\n---\n\n## What it is\n\nsynthetic.\n"
+	var served int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served++
+		w.Header().Set("X-Store-Entries", "1")
+		w.Header().Set("Content-Type", "application/gzip")
+		_, _ = w.Write(tinyArchive(t, "alpha-notes/one.md", body))
+	}))
+	defer srv.Close()
+	t.Setenv("CAIRN_URL", srv.URL)
+
+	code, stdout, stderr := runCLI(t, "search", "synthetic", "--scope", "alpha-notes", "--json")
+	if code != ExitOK {
+		t.Fatalf("hit: exit %d\n%s", code, stderr)
+	}
+	doc := decodeOnly(t, stdout)
+	for k, want := range map[string]string{"status": "search-hit", "served_from": "live", "hunks_total": "1"} {
+		if got := jsonString(doc[k]); got != want {
+			t.Errorf("hit: %s = %q, want %q", k, got, want)
+		}
+	}
+	if got := jsonString(doc["state_detail"]); !strings.Contains(got, "fetched from "+srv.URL) {
+		t.Errorf("hit: state_detail = %q", got)
+	}
+
+	// `beta-notes` is routed by ledgerHost's table but absent from the pod's snapshot.
+	code, stdout, stderr = runCLI(t, "search", "synthetic", "--scope", "beta-notes", "--json")
+	if code != ExitOK {
+		t.Fatalf("absent: exit %d\n%s", code, stderr)
+	}
+	doc = decodeOnly(t, stdout)
+	for k, want := range map[string]string{"status": "scope-absent", "served_from": "live"} {
+		if got := jsonString(doc[k]); got != want {
+			t.Errorf("absent scope: %s = %q, want %q", k, got, want)
+		}
+	}
+	if served != 2 {
+		t.Fatalf("control: the fake pod served %d requests, want 2 — otherwise nothing was live", served)
+	}
+}
+
+// A bullet that wraps onto a continuation line is ONE hunk, and `text` keeps the line break
+// and the continuation's own two-space indent byte for byte.
+func TestSearchJSONMultiLineHunkKeepsTheBreakAndTheIndent(t *testing.T) {
+	home, _ := ledgerHost(t)
+	writeEntry(t, home, "beta-notes", "bearing.md", "---\nservice: bearing\nscope: beta-notes\n---\n\n"+
+		"## Nuance / work-history\n\n"+
+		"- 2000-04-04: the bearing race pits\n  under sustained vibration.\n")
+	_, stdout, stderr := runCLI(t, "search", "bearing pits vibration", "--scope", "beta-notes", "--no-sync", "--json")
+	hunks := hunksOf(t, decodeOnly(t, stdout))
+	if len(hunks) != 1 {
+		t.Fatalf("want the one bearing hunk, got %v\n%s", hunks, stderr)
+	}
+	h := hunks[0].(map[string]any)
+	for k, want := range map[string]string{
+		"path": "beta-notes/bearing.md", "line_start": "8", "line_end": "9",
+		"text": "- 2000-04-04: the bearing race pits\n  under sustained vibration.",
+	} {
+		if got := jsonString(h[k]); got != want {
+			t.Errorf("%s = %q, want %q", k, got, want)
+		}
 	}
 }
