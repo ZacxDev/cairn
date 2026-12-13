@@ -287,6 +287,12 @@ func LsEntries(env Env, opts Options) (int, error) {
 // derivation, the banner and the exit passthrough are identical and three of them rendered
 // differently when they were separate.
 func Report(env Env, opts Options, isSearch bool) (int, error) {
+	// `search --json` answers for ONE scope. Refused BEFORE routing and the network: it is a
+	// usage error, and nothing should be fetched for a question this verb will not answer.
+	if isSearch && opts.JSON && opts.AllScopes {
+		fmt.Fprintf(env.Stderr, "cairn: %s\n", jsonAllScopesRefusal)
+		return ExitUsage, nil
+	}
 	routing, err := Discover(nil)
 	if err != nil {
 		return 0, err
@@ -348,6 +354,10 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 	var missQuery string
 	// recalled is the recall report, kept for `--json`; nil on the search branch.
 	var recalled *report.RecallReport
+	// searched is the search report, kept for `--json`; nil on the recall branch. readState is
+	// the state BEFORE the `scope-empty` promotion below, which is what `served_from` reports.
+	var searched *report.SearchReport
+	readState := state
 	if isSearch {
 		searchOpts := report.SearchOptions{
 			Scope:     scope,
@@ -394,6 +404,7 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		if state.Name == StateLive && isEmptyStatus(rep.Status) {
 			state = emptyState(state)
 		}
+		searched = &rep
 	} else {
 		// 🔴 THE DIGEST'S OWN FOOTER PRESCRIBES THESE FLAGS, so the client has to have
 		// them. The mapping and the refusals are NOT re-derived per caller.
@@ -474,6 +485,23 @@ func Report(env Env, opts Options, isSearch bool) (int, error) {
 		}
 		if err := writeJSON(env.Stdout, recallJSON(recalled, state, alias, cache, code, warning,
 			pointers, l0MissCommand(status, missQuery))); err != nil {
+			return 0, err
+		}
+		return code, nil
+	}
+	// `search --json`: the same contract as `recall --json` above — the report, the exit code
+	// and the stderr warning unchanged, one document replacing the banner, the hunks, the
+	// citation block and the miss line on stdout.
+	if opts.JSON && searched != nil {
+		// The banner the text form opens stdout with — whether this read is live or served
+		// from a cache, and how old — goes to stderr, so it is not lost and stdout stays one
+		// document. The warning names the document's `malformed` field, not stdout text.
+		fmt.Fprintln(env.Stderr, BannerNamed(state.Name, state.Detail, label))
+		_, warning = report.ExitForDocument(status, exitLabel, malformed)
+		if warning != "" {
+			fmt.Fprintln(env.Stderr, warning)
+		}
+		if err := writeJSON(env.Stdout, searchJSON(searched, readState, state.Detail)); err != nil {
 			return 0, err
 		}
 		return code, nil

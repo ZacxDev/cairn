@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/ZacxDev/cairn/internal/pytext"
 	"github.com/ZacxDev/cairn/internal/store"
 )
 
@@ -20,6 +21,13 @@ type RecalledEntry struct {
 	// know, which the fold overrode. "" when the marker was absent or was honoured.
 	// Printed beside the effective value so an override is never silent.
 	DeclaredSensitivity string
+
+	// SensitivityDeclared is whether the file WROTE a non-blank `sensitivity:` at all. False
+	// is the ordinary case where nobody said anything and Sensitivity is the fail-safe default;
+	// true covers both a known marker that was honoured and an unknown one the fold overrode
+	// (DeclaredSensitivity then names it). Not rendered by any text surface — it exists for
+	// the machine-readable documents, which cannot tell "defaulted" from "declared" otherwise.
+	SensitivityDeclared bool
 
 	// Sections is the surfaced headings the entry HAS. A heading present with nothing
 	// under it is a key with an empty value; an ABSENT heading is no key at all, which
@@ -207,6 +215,7 @@ func ReadEntry(storeRoot string, entry store.Entry) (RecalledEntry, error) {
 		Filename:            entry.Filename,
 		Sensitivity:         FoldSensitivity(rawSensitivity, hasSensitivity),
 		DeclaredSensitivity: DiscardedSensitivity(rawSensitivity, hasSensitivity),
+		SensitivityDeclared: hasSensitivity && pytext.StripWhitespace(rawSensitivity) != "",
 		Sections:            sections,
 		BulletCount:         len(bullets),
 		OpenCount:           populations[store.PopulationOpen],

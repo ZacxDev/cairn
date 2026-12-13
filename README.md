@@ -218,7 +218,7 @@ stdout, and `tests/test_go_client_ledgers.py` reads both out of the running bina
 |---|---|---|
 | `sync` | refresh the local cache from the pod | |
 | `recall --scope X` | the scope's digest (`--ref R`, `--list`, `--limit N`, `--page N`, `--tag`, `--ref-to`; `--json` — [*Machine-readable output*](#machine-readable-output)) | |
-| `search 'query'` | find a hunk by text (`--all-scopes`, `--tag`, `--ref-to`) | |
+| `search 'query'` | find a hunk by text (`--all-scopes`, `--tag`, `--ref-to`; `--json` — [*Machine-readable output*](#machine-readable-output)) | |
 | `validate` | the post-write check: parse, dropped lines, marker reachability; `--file F [--ref R]` checks one draft offline with the body predicate `create`/`put` apply and the store's 1 MiB body cap — with `--ref`, under the filename `create --ref R` would use (without it, under the draft's own name, which can differ); `--base B` / `--json` — [*Bullet kinds and the frozen markers*](#bullet-kinds-and-the-frozen-openresolved-markers) | |
 | `ls-entries` | what the cache actually holds — the ENTRY files, never a scope's `README.md` | |
 | `doctor` | one call of diagnostics (`--json`, `--no-sync`) | |
@@ -355,7 +355,7 @@ local one.
 
 ### Machine-readable output
 
-`recall --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json`, `fold --json`, `hostid --json` and `validate --file F --json` print one JSON document on stdout. **The
+`recall --json`, `search --json`, `associate --json`, `routes --json`, `refs --json`, `parse --json`, `fold --json`, `hostid --json` and `validate --file F --json` print one JSON document on stdout. **The
 shapes are a stable contract**, versioned by the integer field `schema` (today `1`):
 
 - **adding** a field is compatible and does not change `schema`; **removing, renaming or
@@ -366,6 +366,34 @@ shapes are a stable contract**, versioned by the integer field `schema` (today `
   so an empty stdout means "no answer", never "an empty answer". Warnings still go to stderr. The
   one exception is `refs --all-scopes`, which walks several instances: it prints what it could
   walk and names what it could not, at a non-zero exit (below).
+
+`search --json` — the hunks a search found, for ONE scope (`--scope S` or `--repo R`):
+
+| field | |
+|---|---|
+| `schema`, `verb` | `1`, `"search"` |
+| `status` | the status word the text form prints: `search-hit`, `search-no-match`, `search-unreadable`, `scope-absent` |
+| `scope`, `query`, `threshold` | the scope searched, the query, the score threshold |
+| `served_from` | `"live"` when this run reached the store (fetched, or confirmed current), `"cache"` when it answered from the local cache (`--no-sync`, or the store was unreachable) |
+| `entries_searched`, `hunks_total` | entries scanned after any `--ref-to`/`--tag` narrowing; hunks that cleared the threshold BEFORE the display cap, so `len(hunks) < hunks_total` means some were not shown |
+| `hunks` | the hunks shown, best first (below) |
+| `state_detail` | as in `recall --json`: the cache banner's detail sentence. The banner itself goes to stderr |
+| `malformed`, `malformed_elsewhere` | as in `recall --json`, `{scope, filename, reason}`: entry files in the searched scope that could not be read — a hit beside a non-empty `malformed` is a partial view of the scope — and rejects in other scopes |
+
+Each hunk: `entry` (`<scope>/<ref>`), `heading` (the section heading without its `#`s), `path`
+(`<scope>/<file>`), `line_start`, `line_end` (1-based, in the entry file), `score` (two decimals,
+the value the text header prints), `kind` (`line` — the block itself cleared the threshold — or
+`entry-name` — the entry's ref/aliases did and this is its best block), `sensitivity` (effective),
+`sensitivity_declared` (`false` when the entry wrote no `sensitivity:` and the default applied),
+`declared_sensitivity` (an unknown marker the fail-safe overrode, else `""` — the text form's
+`(declared: …)`), `text` (the hunk's lines joined by `\n`, without the text form's 4-space
+indent), `session` (the session the first attribution trailer names; omitted when none).
+
+A run that answers nothing — a store unreachable with no cache (exit 3), a usage error, an
+unrouted scope — prints **no document**. `--json` refuses `--all-scopes` (exit 2). The two exit-3
+shapes differ: **exit 3 and no document** = the store was unreachable and there is no cache;
+**exit 3 with a document** = the scope was read but no entry in it parsed (`status:
+search-unreadable`, the reasons in `malformed`).
 
 `recall --json` — the reader's answer for one scope:
 
