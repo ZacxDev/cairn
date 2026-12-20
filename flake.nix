@@ -426,7 +426,7 @@
       #
       # To move it: change the dependency, set this to
       # `lib.fakeHash`, run `nix build .#cairn-ui`, and copy the hash nix prints.
-      goVendorHash = "sha256-x06/IC+OVtpSpEYKqHW4PPnLTvyWli/oRC11eP/bqhY=";
+      goVendorHash = "sha256-j19HqQdFD8XgNm7F4CweZ09cBXPgb6bCK0E/abIHOaE=";
 
       # 🔴 THIS USED TO BE `vendorHash = null`, AND THE SENTENCE THAT STOOD HERE —
       # "this is the line that makes a new dependency a build FAILURE rather than a
@@ -901,7 +901,7 @@
       #
       # To move it: change a `uiaudit/go.mod` dependency, set this to `lib.fakeHash`, build
       # `.#uiaudit`, and copy the hash nix prints.
-      uiauditVendorHash = "sha256-JuUCBkuw8rOxxVCu20/OwKWhkIKNwHvoX0HqL2S9S7I=";
+      uiauditVendorHash = "sha256-iTVmlpkFrNL+ppWAHS2rghHvw4TXwuchxMVb3YbYoTI=";
       uiauditSrc = pkgs: pkgs.lib.cleanSourceWith {
         src = ./.;
         name = "cairn-uiaudit-source";
