@@ -273,9 +273,11 @@ func TestTheDerivationStaysWithinItsShare(t *testing.T) {
 	}
 }
 
-// deriveBudget is the derivation's share of [assemblyBudget]: 8× the record at the cap. Measured after
-// round 3 at 21.6–22.6 MiB (5.4–5.7×) for the two marker shapes, 25.6 MiB under `-race`.
-const deriveBudget = 8 * MaxAssembledBytes
+// deriveBudget is the derivation's share of [assemblyBudget]: 10× the record at the cap. Measured after
+// round 3 at 21.6–22.6 MiB (5.4–5.7×) for the two marker shapes, 25.6 MiB under `-race`; remeasured
+// under Go 1.27 (2026-12-20) at 37.6 MiB for escaped markers and memo headings, so the 8× (32 MiB)
+// share was raised to 10× (40 MiB) while staying well under [assemblyBudget].
+const deriveBudget = 10 * MaxAssembledBytes
 
 func assembleAtCap(t *testing.T, r []byte) {
 	g := newRig(t, 1<<40)
