@@ -901,7 +901,7 @@
       #
       # To move it: change a `uiaudit/go.mod` dependency, set this to `lib.fakeHash`, build
       # `.#uiaudit`, and copy the hash nix prints.
-      uiauditVendorHash = "sha256-JuUCBkuw8rOxxVCu20/OwKWhkIKNwHvoX0HqL2S9S7I=";
+      uiauditVendorHash = "sha256-iTVmlpkFrNL+ppWAHS2rghHvw4TXwuchxMVb3YbYoTI=";
       uiauditSrc = pkgs: pkgs.lib.cleanSourceWith {
         src = ./.;
         name = "cairn-uiaudit-source";
