@@ -1,6 +1,6 @@
 module github.com/ZacxDev/cairn/uiaudit
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/ZacxDev/cairn v0.0.0
