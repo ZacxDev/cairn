@@ -91,6 +91,13 @@ const (
 	exitRefused = 3
 )
 
+// captureCheckpointEvery bounds ROUTINE dirty-state saves during a pass. Every save rewrites the
+// whole state (measured 83.6 MB at 3,343 sessions); at 2s a changed 5-minute pass wrote ~1.5 GB.
+// Crash-critical decisions — a routing binding, an opencode write's plan, a re-check refusal — are
+// still saved AT ONCE by the agent; only routine progress batches to this interval, and the end
+// of the run always saves anything left.
+const captureCheckpointEvery = time.Minute
+
 type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
@@ -770,10 +777,10 @@ func runPass(c runConfig, stderr io.Writer, getenv func(string) string) int {
 		Log:                stderr,
 		// 🔴 THE AGENT SAVES THE STATE, AND ONLY WHEN IT CHANGED: at once where a crash must not lose
 		// a decision (an opencode write's plan, a re-check refusal), after a changed session at most
-		// every two seconds, and once more when the run ends with unsaved changes — including a run
-		// that ends loudly. An idle run writes nothing.
+		// every captureCheckpointEvery from the start of the pass, and once more when the run ends
+		// with unsaved changes — including a run that ends loudly. An idle run writes nothing.
 		Checkpoint:      func() error { return state.Save(c.state) },
-		CheckpointEvery: 2 * time.Second,
+		CheckpointEvery: captureCheckpointEvery,
 	}
 	sum, runErr := agent.Run()
 	fmt.Fprintf(stderr, "cairn-capture: run %s omitted=%d recheck-omitted=%d requests=%d held-backlog=%d\n",

@@ -242,7 +242,7 @@ func TestTheF1WindowStartSurvivesAStateRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := os.ReadFile(path)
-	if want := fmt.Sprintf(`"f1_since": %d`, t0.Add(5*time.Minute).Unix()); !bytes.Contains(raw, []byte(want)) {
+	if want := fmt.Sprintf(`"f1_since":%d`, t0.Add(5*time.Minute).Unix()); !bytes.Contains(raw, []byte(want)) {
 		t.Fatalf("the saved state carries no %s: %s", want, raw)
 	}
 	st, err := LoadState(path)

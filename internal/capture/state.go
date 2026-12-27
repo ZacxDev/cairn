@@ -227,8 +227,11 @@ func LoadState(path string) (*State, error) {
 }
 
 // Save writes the state atomically (a 0600 temporary file, fsynced, renamed over the old one).
+// Compact JSON, not indented: each save rewrites the whole state (measured 83.6 MB at 3,343
+// sessions; the digest maps hold almost all of it), so indentation is pure extra bytes written
+// on every checkpoint and buys nothing on a file this size.
 func (s *State) Save(path string) error {
-	raw, err := json.MarshalIndent(s, "", " ")
+	raw, err := json.Marshal(s)
 	if err != nil {
 		return err
 	}

@@ -52,10 +52,14 @@ type Agent struct {
 	// Checkpoint, when set, saves the state. It is called AT ONCE where a crash must not lose a
 	// decision — before an opencode write leaves (its plan), before a re-check placeholder is sent
 	// — and after a session whose state CHANGED, at most once per CheckpointEvery, with one last
-	// save when the run ends with unsaved changes.
+	// save when the run ends with unsaved changes. CheckpointEvery counts from the start of the
+	// RUN, so a pass shorter than the interval pays only its last save.
 	//
-	// 🔴 NOT AFTER EVERY SESSION. That was built first: an idle run over 861 sessions rewrote and
-	// fsynced the whole state 861 times (measured: 4.7 s and 196 MB per run, every minute).
+	// 🔴 NOT AFTER EVERY SESSION, AND NOT EVERY COUPLE OF SECONDS EITHER. After every session was
+	// built first: an idle run over 861 sessions rewrote and fsynced the whole state 861 times
+	// (measured: 4.7 s and 196 MB per run, every minute). A 2s interval then still rewrote the
+	// 84 MB state ~18 times in one changed pass (~1.5 GB written); routine progress batches to the
+	// configured interval, while crash-critical decisions keep their immediate save.
 	Checkpoint      func() error
 	CheckpointEvery time.Duration
 
@@ -225,6 +229,10 @@ func (a *Agent) Run() (Summary, error) {
 	var sum Summary
 	// Git's answers are cached for ONE run: an unsettled one (no git to ask) must be asked again.
 	a.repoCache = nil
+	// The routine-checkpoint clock starts with the RUN, not from the zero Time: with a zero
+	// `saved`, the first changed session always saved at once regardless of CheckpointEvery, so a
+	// short pass paid one full-state rewrite on its first change AND one at the end.
+	a.saved = time.Now()
 	sessions, refused, closeRoots, err := a.claudeSessions()
 	defer closeRoots()
 	if err != nil {
