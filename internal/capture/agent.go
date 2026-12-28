@@ -60,8 +60,13 @@ type Agent struct {
 	// (measured: 4.7 s and 196 MB per run, every minute). A 2s interval then still rewrote the
 	// 84 MB state ~18 times in one changed pass (~1.5 GB written); routine progress batches to the
 	// configured interval, while crash-critical decisions keep their immediate save.
-	Checkpoint      func() error
-	CheckpointEvery time.Duration
+	Checkpoint func() error
+	// CheckpointSessions, when set, saves ONLY the named roots' state (an append to the delta
+	// journal, [State.SaveSessions]) instead of rewriting the whole snapshot. The agent tracks
+	// which roots changed since the last checkpoint and passes them here; [Agent.Checkpoint]
+	// remains the whole-state fallback (and the compaction path).
+	CheckpointSessions func(roots []string) error
+	CheckpointEvery    time.Duration
 
 	// ListCap is the `-n` each `session list` is asked with; 0 is [SessionListCap]. Only a test
 	// sets it, so the at-cap refusal can be reached without a million-row fixture.
@@ -75,6 +80,8 @@ type Agent struct {
 	// dirty is whether the state holds a change no checkpoint has saved; saved is when it last was.
 	dirty bool
 	saved time.Time
+	// dirtyRoots are the sessions changed since the last checkpoint, for CheckpointSessions.
+	dirtyRoots map[string]bool
 	// sawDeleted is set when a write of the session being captured was answered 410 ([ErrDeleted]),
 	// whichever of its failures the session reports; [Agent.isolate] turns it into the session's
 	// final mark.
@@ -100,15 +107,39 @@ func (a *Agent) now() time.Time {
 	return time.Now()
 }
 
-// checkpoint saves the state now.
+// markDirty records that one root's state changed since the last checkpoint.
+func (a *Agent) markDirty(root string) {
+	a.dirty = true
+	if a.dirtyRoots == nil {
+		a.dirtyRoots = map[string]bool{}
+	}
+	a.dirtyRoots[root] = true
+}
+
+// checkpoint saves the state now. With CheckpointSessions set it writes only the roots changed
+// since the last checkpoint (a delta-journal append); otherwise it falls back to the whole-state
+// Checkpoint (tests, callers that do not split state).
 func (a *Agent) checkpoint() error {
+	if a.CheckpointSessions != nil && len(a.dirtyRoots) > 0 {
+		roots := make([]string, 0, len(a.dirtyRoots))
+		for r := range a.dirtyRoots {
+			roots = append(roots, r)
+		}
+		sort.Strings(roots)
+		if err := a.CheckpointSessions(roots); err != nil {
+			return err
+		}
+		a.dirty, a.saved, a.dirtyRoots = false, time.Now(), nil
+		return nil
+	}
 	if a.Checkpoint == nil {
+		a.dirty, a.saved, a.dirtyRoots = false, time.Now(), nil
 		return nil
 	}
 	if err := a.Checkpoint(); err != nil {
 		return err
 	}
-	a.dirty, a.saved = false, time.Now()
+	a.dirty, a.saved, a.dirtyRoots = false, time.Now(), nil
 	return nil
 }
 
@@ -309,6 +340,7 @@ func (a *Agent) isolate(root string, sum *Summary, run func() error) {
 		a.logf("HOLD %s: instance %s answered 410 for a session this agent withdrew from there — held, not marked "+
 			"deleted; nothing more of it is sent", root, ss.Instance)
 		sum.Held++
+		a.markDirty(root)
 		if cerr := a.checkpoint(); cerr != nil && a.fatal == nil {
 			a.fatal = fmt.Errorf("capture: the state could not be saved: %w", cerr)
 		}
@@ -321,6 +353,7 @@ func (a *Agent) isolate(root string, sum *Summary, run func() error) {
 		a.logf("DELETED %s: instance %s answered that this session's transcript was deleted there; nothing more of it "+
 			"is read or sent", root, ss.Instance)
 		sum.Deleted++
+		a.markDirty(root)
 		if cerr := a.checkpoint(); cerr != nil && a.fatal == nil {
 			a.fatal = fmt.Errorf("capture: the state could not be saved: %w", cerr)
 		}
@@ -339,7 +372,7 @@ func (a *Agent) isolate(root string, sum *Summary, run func() error) {
 		}
 	}
 	if !bytes.Equal(before, a.sessionImage(root)) {
-		a.dirty = true
+		a.markDirty(root)
 	}
 	if a.dirty && time.Since(a.saved) >= a.CheckpointEvery {
 		if err := a.checkpoint(); err != nil && a.fatal == nil {
@@ -365,6 +398,7 @@ func (a *Agent) rechecks(up *Upload, st *StreamState, recs []Record) {
 			st.Rechecked = map[string]string{}
 		}
 		st.Rechecked[src] = byDigest[src]
+		a.markDirty(up.Root)
 		return a.checkpoint()
 	}
 }
@@ -770,6 +804,7 @@ func probeRuntime(ss *SessionState) string {
 // saveRouting checkpoints a routing decision at once. A decision that cannot be saved is not acted
 // on: the session's error for this run, and nothing of it is sent.
 func (a *Agent) saveRouting(root string) error {
+	a.markDirty(root)
 	if err := a.checkpoint(); err != nil {
 		return fmt.Errorf("capture: where %s ships could not be saved, so nothing of it is sent: %w", root, err)
 	}
@@ -1041,6 +1076,7 @@ func (a *Agent) runClaude(cs claudeSession, sum *Summary) error {
 			// and, finding this digest, sends the placeholder at once.
 			prev.Rechecked, next.Rechecked = next.Digest, next.Digest
 			ss.Blobs[n] = prev
+			a.markDirty(cs.Root)
 			return a.checkpoint()
 		}
 		if prev.Rechecked == next.Digest {
@@ -1337,6 +1373,7 @@ func (a *Agent) shipUnits(up Upload, s ocStream, st *StreamState) (int, error) {
 		plan = append(plan, PendingUnit{Key: u.Key, Digest: digest(u.Raw), End: cur})
 	}
 	st.Pending = plan
+	a.markDirty(up.Root)
 	if err := a.checkpoint(); err != nil {
 		return 0, fmt.Errorf("capture: the write's plan could not be saved, so it is not sent: %w", err)
 	}

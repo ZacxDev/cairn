@@ -11,9 +11,11 @@
 package capture
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -192,13 +194,40 @@ type BlobState struct {
 	Rechecked string `json:"rechecked,omitempty"`
 }
 
-// State is the agent's whole local state: one 0600 file.
+// State is the agent's whole local state: one 0600 snapshot file, plus the append-only delta
+// journal beside it (see [State.SaveSessions]).
 type State struct {
 	Schema   int                      `json:"schema"`
 	Sessions map[string]*SessionState `json:"sessions"`
+	// Generation tags the snapshot. Journal records carry the generation of the snapshot they
+	// apply to; records from an older generation (left by a crash between compaction's rename and
+	// the journal's removal) are ignored on load.
+	Generation uint64 `json:"gen,omitempty"`
 }
 
-// LoadState reads the state file, or returns an empty state when there is none.
+// journalCompactBytes is the journal size above which [State.SaveSessions] compacts into a full
+// snapshot. The whole state is tens of MB (an 84 MB snapshot at ~5,700 sessions), so rewriting it
+// per crash-critical save (one per stream write plan / binding — 14 in a measured pass) was
+// ~1.2 GB written in one 5-minute pass. Deltas keep a pass to its changed sessions; compaction
+// bounds both the journal and the read done by LoadState.
+var journalCompactBytes int64 = 16 << 20
+
+// journalRecord is one appended journal line: the full SessionState of every root changed by one
+// checkpoint. Full per-session states (not field patches) keep replay a plain map assignment.
+type journalRecord struct {
+	Gen      uint64           `json:"gen"`
+	Sessions []journalSession `json:"sessions"`
+}
+
+type journalSession struct {
+	Root  string        `json:"root"`
+	State *SessionState `json:"state"`
+}
+
+func journalPath(path string) string { return path + ".journal" }
+
+// LoadState reads the state snapshot and replays the delta journal, or returns an empty state
+// when neither exists.
 //
 // 🔴 AN UNREADABLE OR MALFORMED STATE IS AN ERROR, NOT A FRESH START. Starting over would re-ship
 // every session from offset 0 under watermarks nobody can see — the duplicate the watermark exists
@@ -206,7 +235,11 @@ type State struct {
 func LoadState(path string) (*State, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		return &State{Schema: 1, Sessions: map[string]*SessionState{}}, nil
+		s := &State{Schema: 1, Sessions: map[string]*SessionState{}}
+		if jerr := loadJournal(path, s); jerr != nil {
+			return nil, jerr
+		}
+		return s, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("capture: the state file %s could not be opened: %w", path, err)
@@ -223,39 +256,184 @@ func LoadState(path string) (*State, error) {
 	if s.Sessions == nil {
 		s.Sessions = map[string]*SessionState{}
 	}
+	if err := loadJournal(path, &s); err != nil {
+		return nil, err
+	}
 	return &s, nil
 }
 
-// Save writes the state atomically (a 0600 temporary file, fsynced, renamed over the old one).
-// Compact JSON, not indented: each save rewrites the whole state (measured 83.6 MB at 3,343
-// sessions; the digest maps hold almost all of it), so indentation is pure extra bytes written
-// on every checkpoint and buys nothing on a file this size.
+// loadJournal applies the delta journal's complete lines for this snapshot generation. A trailing
+// line without its newline is a write torn by a crash and is ignored; a later append truncates it
+// first ([appendJournal]).
+func loadJournal(path string, s *State) error {
+	jp := journalPath(path)
+	data, err := os.ReadFile(jp)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("capture: the state journal %s could not be read: %w", jp, err)
+	}
+	for len(data) > 0 {
+		i := bytes.IndexByte(data, '\n')
+		if i < 0 {
+			break // torn tail from a killed append: never applied
+		}
+		line := data[:i]
+		data = data[i+1:]
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var rec journalRecord
+		if err := json.Unmarshal(line, &rec); err != nil {
+			return fmt.Errorf("capture: the state journal %s is malformed (%v); refusing rather than re-shipping everything", jp, err)
+		}
+		if rec.Gen != s.Generation {
+			continue // a record for an older snapshot generation
+		}
+		for _, js := range rec.Sessions {
+			s.Sessions[js.Root] = js.State
+		}
+	}
+	return nil
+}
+
+// Save writes the FULL state snapshot atomically (a 0600 temporary file, fsynced, renamed over the
+// old one), bumps the generation, and removes the delta journal. Compact JSON, not indented: the
+// digest maps dominate the file, so indentation is pure extra bytes on every rewrite.
 func (s *State) Save(path string) error {
+	oldGen := s.Generation
+	s.Generation = oldGen + 1
 	raw, err := json.Marshal(s)
 	if err != nil {
+		s.Generation = oldGen
 		return err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".state-*")
 	if err != nil {
+		s.Generation = oldGen
 		return err
 	}
 	defer os.Remove(tmp.Name())
 	if err := tmp.Chmod(0o600); err != nil {
 		tmp.Close()
+		s.Generation = oldGen
 		return err
 	}
 	if _, err := tmp.Write(raw); err != nil {
 		tmp.Close()
+		s.Generation = oldGen
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
+		s.Generation = oldGen
 		return err
 	}
 	if err := tmp.Close(); err != nil {
+		s.Generation = oldGen
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		s.Generation = oldGen
+		return err
+	}
+	// After the rename the journal's old-generation records are ignored by LoadState, so removing
+	// it is cleanup rather than part of crash safety; a failure to remove it cannot lose state.
+	_ = os.Remove(journalPath(path))
+	return nil
+}
+
+// SaveSessions appends ONLY the named roots' current state to the delta journal (fsynced), then
+// compacts via [State.Save] once the journal exceeds [journalCompactBytes]. This is what crash-
+// critical checkpoints and routine checkpoints call: writing the whole 75–84 MB state per stream
+// plan/binding was measured at ~1.2 GB per 5-minute pass. An empty root set saves nothing.
+func (s *State) SaveSessions(path string, roots []string) error {
+	if len(roots) == 0 {
+		return nil
+	}
+	// A snapshot must exist for a journal record to attach to: a fresh state (or one whose
+	// snapshot the operator removed) compacts first instead of journaling against nothing.
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return s.Save(path)
+	} else if err != nil {
+		return err
+	}
+	rec := journalRecord{Gen: s.Generation}
+	for _, root := range roots {
+		ss := s.Sessions[root]
+		if ss == nil {
+			continue
+		}
+		rec.Sessions = append(rec.Sessions, journalSession{Root: root, State: ss})
+	}
+	if len(rec.Sessions) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	jp := journalPath(path)
+	if err := appendJournal(jp, raw); err != nil {
+		return err
+	}
+	if fi, err := os.Stat(jp); err == nil && fi.Size() > journalCompactBytes {
+		return s.Save(path)
+	}
+	return nil
+}
+
+// appendJournal appends one complete JSON line (fsynced). A torn trailing line left by a killed
+// append is truncated to the last newline first, so it cannot corrupt the new record.
+func appendJournal(path string, raw []byte) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if size := fi.Size(); size > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], size-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			keep := int64(0)
+			const chunk = 64 * 1024
+			for end := size; end > 0 && keep == 0; {
+				start := end - chunk
+				if start < 0 {
+					start = 0
+				}
+				buf := make([]byte, end-start)
+				if _, err := f.ReadAt(buf, start); err != nil {
+					return err
+				}
+				if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
+					keep = start + int64(i) + 1
+				}
+				end = start
+			}
+			if err := f.Truncate(keep); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	return f.Sync()
 }
 
 // HeldEntry is one held session, as an operator listing shows it: enough to decide what to do with

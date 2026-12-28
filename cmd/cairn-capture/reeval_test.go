@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,11 +40,20 @@ func legacyHeldWorld(t *testing.T) repoWorld {
 
 func stateSum(t *testing.T, w repoWorld) [32]byte {
 	t.Helper()
-	raw, err := os.ReadFile(w.statePath())
-	if err != nil {
-		t.Fatal(err)
+	h := sha256.New()
+	for _, p := range []string{w.statePath(), w.statePath() + ".journal"} {
+		raw, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.Write(raw)
 	}
-	return sha256.Sum256(raw)
+	var out [32]byte
+	copy(out[:], h.Sum(nil))
+	return out
 }
 
 func reevalRun(t *testing.T, w repoWorld, args ...string) (int, string, string) {

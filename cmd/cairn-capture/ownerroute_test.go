@@ -163,11 +163,8 @@ func TestAMovedSessionIsNotReplacedWhenALaterRunLacksItsWorker(t *testing.T) {
 	}
 	appendLine(5)
 	log3 := pass(3, defaultOnly)
-	state, err := os.ReadFile(filepath.Join(w.home, "xdg", "cairn", "capture", "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(log3, "HOLD s-0001") || strings.Contains(string(state), `"held": true`) {
+	held := sessionOf(t, readState(t, w))["held"] == true
+	if strings.Contains(log3, "HOLD s-0001") || held {
 		t.Fatalf("run 3, without client's worker, HELD the moved session for good:\n%s", log3)
 	}
 	if !strings.Contains(log3, "no worker listener is configured for instance client") {

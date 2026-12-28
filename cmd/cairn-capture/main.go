@@ -117,7 +117,7 @@ func run(args []string, stdout, stderr io.Writer, getenv func(string) string) in
 		listHeld   = fs.Bool("list-held", false, "print the sessions the state marks HELD — the capture gap, which `held=` cannot report; write nothing")
 		clearHeld  = fs.Bool("clear-held", false, "clear the holds that carry no withdrawable prefix (under the run lock), so the next pass reads them again")
 		host       = fs.String("host", "", "--run: this host's label, the one its capture token was minted for (-worker-host)")
-		statePath  = fs.String("state", "", "--run: the 0600 state file (default $XDG_STATE_HOME/cairn/capture/state.json); --dry-run reads it, never writes it")
+		statePath  = fs.String("state", "", "--run: the 0600 state file (default $XDG_STATE_HOME/cairn/capture/state.json; an append-only .journal beside it holds delta checkpoints until compaction); --dry-run reads both, never writes them")
 		hostKey    = fs.String("host-key", "", "--run: the 0600 per-host redaction tag key (default $XDG_STATE_HOME/cairn/capture/host.key)")
 		maxRequest = fs.Int("max-request-bytes", capture.DefaultMaxRequest, "--run: the largest request body; a larger record is sent as frames")
 		workers    multi
@@ -779,8 +779,9 @@ func runPass(c runConfig, stderr io.Writer, getenv func(string) string) int {
 		// a decision (an opencode write's plan, a re-check refusal), after a changed session at most
 		// every captureCheckpointEvery from the start of the pass, and once more when the run ends
 		// with unsaved changes — including a run that ends loudly. An idle run writes nothing.
-		Checkpoint:      func() error { return state.Save(c.state) },
-		CheckpointEvery: captureCheckpointEvery,
+		Checkpoint:         func() error { return state.Save(c.state) },
+		CheckpointSessions: func(roots []string) error { return state.SaveSessions(c.state, roots) },
+		CheckpointEvery:    captureCheckpointEvery,
 	}
 	sum, runErr := agent.Run()
 	fmt.Fprintf(stderr, "cairn-capture: run %s omitted=%d recheck-omitted=%d requests=%d held-backlog=%d\n",

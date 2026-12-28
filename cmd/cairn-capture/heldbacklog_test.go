@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -46,18 +47,41 @@ func holdSession(t *testing.T, w repoWorld, instance string) {
 	})
 }
 
-// readState returns the state file as a generic map.
+// readState returns the effective state (snapshot + delta journal, via LoadState) as a generic
+// map. Tests that inspect the store must not read state.json raw: recent checkpoints live in the
+// journal beside it until compaction.
 func readState(t *testing.T, w repoWorld) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(w.statePath())
+	st, err := capture.LoadState(w.statePath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var st map[string]any
-	if err := json.Unmarshal(raw, &st); err != nil {
+	raw, err := json.Marshal(st)
+	if err != nil {
 		t.Fatal(err)
 	}
-	return st
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// writeStateMap replaces the state with a full snapshot (removing any journal), for tests that
+// edit a fixture state directly.
+func writeStateMap(t *testing.T, path string, m map[string]any) {
+	t.Helper()
+	out, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(path + ".journal")
 }
 
 func sessionOf(t *testing.T, st map[string]any) map[string]any {
