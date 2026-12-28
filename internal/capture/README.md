@@ -288,8 +288,13 @@ placed elsewhere from that instance and re-ships it whole to the default.
 
 ## Deviations from the plan, and why
 
-- **One state file, not one per instance.** A session's watermarks travel with it when it moves
+- **One state per host, not one per instance.** A session's watermarks travel with it when it moves
   (they are reset on a move anyway), and "which instance holds the prefix" is per session.
+  On disk it is a snapshot (`state.json`) plus an append-only delta journal (`state.json.journal`)
+  beside it: crash-critical checkpoints append only the changed sessions' state, [LoadState]
+  replays it, and a save compacts into a new snapshot generation once the journal exceeds 16 MiB.
+  Keep both files together when copying or backing up the state — the snapshot alone can lag the
+  journal.
 - **The opencode watermark is `(unit key, digest)`**, not `(part id, time_updated)`: measured above.
 - **Session info and message info are shipped as records too**, beside the parts.
 - **A Claude Code stream resumes only when its 4 KiB head fingerprint matches AND the byte before
@@ -350,8 +355,9 @@ means something else).
 | 1 | the state cannot be read or saved, a session tree cannot be listed, or an instance refused the capture token (401/403); wins over 3 |
 | 2 | usage, and `--self-test`'s "could not vouch" |
 
-`--dry-run` talks to no instance and writes nothing — it READS the state file, when there is one,
-for where each session is bound; one that cannot be read or is malformed exits 1, as for `--run`. No
+`--dry-run` talks to no instance and writes nothing — it READS the state (snapshot plus delta
+journal), when there is one, for where each session is bound; one that cannot be read or is
+malformed exits 1, as for `--run`. No
 session refusal here can arise in it; a refused `-opencode-discover` is the one 3 it shares — reported the same way, after everything else
 it could read was printed.
 

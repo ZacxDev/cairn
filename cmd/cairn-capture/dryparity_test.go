@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,26 +42,13 @@ func mustRunPass(t *testing.T, w repoWorld, args []string) string {
 // answer or an earlier read would have recorded there.
 func editSession(t *testing.T, w repoWorld, edit func(map[string]any)) {
 	t.Helper()
-	raw, err := os.ReadFile(w.statePath())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var st map[string]any
-	if err := json.Unmarshal(raw, &st); err != nil {
-		t.Fatal(err)
-	}
+	st := readState(t, w)
 	ss, ok := st["sessions"].(map[string]any)["s-0001"].(map[string]any)
 	if !ok {
-		t.Fatalf("CONTROL: the state holds no s-0001: %s", raw)
+		t.Fatalf("CONTROL: the state holds no s-0001")
 	}
 	edit(ss)
-	out, err := json.Marshal(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(w.statePath(), out, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeStateMap(t, w.statePath(), st)
 }
 
 // boundToClient is a two-instance world whose session a real `--run` has bound to `client` (the
